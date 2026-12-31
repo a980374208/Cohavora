@@ -4,7 +4,7 @@
     <string name="model_lang_zh_cn">简体中文</string>
     <string name="model_lang_en_us">English</string>
     <string name="model_error_format">%1$s: %2$s</string>
-    <string name="model_appearance_system">Sistemi takip et</string>
+    <string name="model_appearance_system">Sistemi izle</string>
     <string name="model_appearance_obsidian">Obsidyen Koyu</string>
     <string name="model_appearance_teal">Qinglan Turkuaz</string>
     <string name="model_appearance_business_light">Kurumsal Açık</string>
@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">Sunucu yanıt verisi ayrıştırılamadı</string>
     <string name="model_err_code_fallback">Hata kodu %1$d</string>
     <string name="model_dtmf_target_required">DTMF tonları göndermek için hedef bir SIP katılımcısı gereklidir.</string>
+    <string name="model_ws_mode_meeting_title">Toplantı Modu</string>
+    <string name="model_ws_mode_channel_title">Topluluk Kanal Modu</string>
+    <string name="model_ws_mode_meeting_sub">Planlı toplantılar, anlık video odaları, kurumsal rehber ve yapay zeka tutanakları</string>
+    <string name="model_ws_mode_channel_sub">Kalıcı sunucular, düşük gecikmeli ses kanalları, HD ekran paylaşımı ve DM\'ler</string>
+    <string name="model_voice_input_vad">Ses Etkinliği</string>
+    <string name="model_voice_input_ptt">Bas-Konuş (PTT)</string>
+    <string name="model_dnd_15m">15 Dakika</string>
+    <string name="model_dnd_1h">1 Saat</string>
+    <string name="model_dnd_8h">8 Saat</string>
+    <string name="model_dnd_24h">24 Saat</string>
+    <string name="model_dnd_until_off">Ben tekrar açana kadar</string>
 </resources>

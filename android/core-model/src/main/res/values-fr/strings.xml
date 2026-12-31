@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">Impossible d\'analyser les données de réponse du serveur</string>
     <string name="model_err_code_fallback">Code d\'erreur %1$d</string>
     <string name="model_dtmf_target_required">Un participant SIP cible est requis pour envoyer des tonalités DTMF.</string>
+    <string name="model_ws_mode_meeting_title">Mode Réunion</string>
+    <string name="model_ws_mode_channel_title">Mode Salon Communautaire</string>
+    <string name="model_ws_mode_meeting_sub">Réunions planifiées, salles vidéo instantanées, annuaire d\'entreprise et comptes rendus IA</string>
+    <string name="model_ws_mode_channel_sub">Serveurs permanents, salons vocaux basse latence, scène HD partagée et MP</string>
+    <string name="model_voice_input_vad">Détection de la voix</string>
+    <string name="model_voice_input_ptt">Appuyer pour parler (PTT)</string>
+    <string name="model_dnd_15m">15 minutes</string>
+    <string name="model_dnd_1h">1 heure</string>
+    <string name="model_dnd_8h">8 heures</string>
+    <string name="model_dnd_24h">24 heures</string>
+    <string name="model_dnd_until_off">Jusqu\'à réactivation manuelle</string>
 </resources>

@@ -17,6 +17,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import org.json.JSONArray
 
 /**
@@ -37,6 +38,14 @@ class LiveTranscriptAggregator(
     )
 
     private var nativeHandle: Long = ProtocolNative.transcriptCreate(maxEntries)
+    // Core merges by (speaker identity, segment ID). Scope the in-memory key
+    // only, keeping the public ID and outgoing caption packets unchanged.
+    private val instanceSeparator = "/${UUID.randomUUID()}/"
+
+    internal fun segmentKey(segmentId: String, speakerSid: String?): String =
+        if (speakerSid == null || segmentId.isBlank()) segmentId
+        else segmentId.trim() + instanceSeparator + speakerSid
+
     private var exportSeq: Long = 0L
     private var cachedEntries: List<MeetingCaptionEntry> = emptyList()
     private var cacheDirty: Boolean = true
@@ -121,7 +130,7 @@ class LiveTranscriptAggregator(
             }
             out.add(
                 MeetingCaptionEntry(
-                    segmentId = obj.optString("segmentId", ""),
+                    segmentId = obj.optString("segmentId", "").substringBefore(instanceSeparator),
                     speakerIdentity = speakerId,
                     speakerName = displayName,
                     text = obj.optString("text", ""),

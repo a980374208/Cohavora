@@ -136,6 +136,8 @@
     <string name="settings_camera_lens_sub">在前置自拍相機與後置主相機之間切換</string>
     <string name="settings_cam_mirror_title">鏡像翻轉本機預覽</string>
     <string name="settings_cam_mirror_sub">僅套用至本機前置預覽；遠端與會者將看到正常畫面</string>
+    <string name="settings_channel_show_camera_btn_title">在語音頻道控制台顯示攝影機按鈕</string>
+    <string name="settings_channel_show_camera_btn_sub">頻道模式預設隱藏，開啟後可在語音控制台中快速開關攝影機</string>
     <string name="settings_video_codec_section">視訊編碼 (MediaCodec / NativeFramePainter)</string>
     <string name="settings_video_codec_title">硬體編碼器偏好設定</string>
     <string name="settings_select_btn">選擇</string>
@@ -715,4 +717,14 @@
     <string name="settings_fx_panel_opacity_simple_hint">簡約模式下固定為不透明表面；切換動態背景特效後生效</string>
     <string name="settings_search_panel_opacity_title">面板不透明度</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">調整玻璃卡片、標題列、輸入框與導覽列的半透明度（40%–100%）</string>
+    <string name="settings_ws_back_cd">返回</string>
+    <string name="settings_ws_restart_pending">待重新啟動</string>
+    <string name="settings_ws_mode_title">應用程式工作區模式</string>
+    <string name="settings_ws_mode_search_sub">在會議模式與 頻道模式之間切換（重新啟動後生效）</string>
+    <string name="settings_ws_mode_select_hint">選擇用戶端啟動工作區模式</string>
+    <string name="settings_ws_mode_active_process">目前執行：%1$s</string>
+    <string name="settings_ws_mode_active_badge">在職</string>
+    <string name="settings_ws_mode_restart_notice">已設定為「%1$s」。請重新啟動應用程式以套用；進行中的會議或語音頻道將先安全中斷連線。</string>
+    <string name="settings_ws_mode_restart_btn">立即重新啟動應用程式</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s（%2$s）</string>
 </resources>

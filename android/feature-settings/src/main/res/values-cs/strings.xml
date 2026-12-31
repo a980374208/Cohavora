@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">V jednoduchém režimu pevně neprůhledné povrchy; projeví se s dynamickými efekty</string>
     <string name="settings_search_panel_opacity_title">Neprůhlednost panelu</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Upravte průsvitnost skleněných karet, záhlaví, vstupních polí a navigační lišty (40%–100%)</string>
+    <string name="settings_ws_back_cd">Zpět</string>
+    <string name="settings_ws_restart_pending">Čeká na restart</string>
+    <string name="settings_ws_mode_title">Režim pracovního prostoru aplikace</string>
+    <string name="settings_ws_mode_search_sub">Přepínejte mezi Režimem schůzek a Režimem kanálů (projeví se po restartu)</string>
+    <string name="settings_ws_mode_select_hint">Vyberte výchozí režim pracovního prostoru</string>
+    <string name="settings_ws_mode_active_process">Aktivní: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Aktivní</string>
+    <string name="settings_ws_mode_restart_notice">Nastaveno na „%1$s“. Pro použití restartujte aplikaci; aktivní schůzky nebo hlasové kanály se nejprve bezpečně odpojí.</string>
+    <string name="settings_ws_mode_restart_btn">Restartovat aplikaci nyní</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Zobrazit tlačítko kamery na panelu hlasového kanálu</string>
+    <string name="settings_channel_show_camera_btn_sub">V režimu kanálu je tlačítko ve výchozím nastavení skryté. Po zobrazení můžete kameru zapínat a vypínat přímo na panelu.</string>
 </resources>

@@ -147,6 +147,8 @@
     <string name="settings_camera_lens_sub">切换前置自拍或后置主摄进行预览自检</string>
     <string name="settings_cam_mirror_title">本地预览画面镜像翻转</string>
     <string name="settings_cam_mirror_sub">仅影响本地前置自拍，不影响远端观看</string>
+    <string name="settings_channel_show_camera_btn_title">在语音频道控制台显示摄像头按钮</string>
+    <string name="settings_channel_show_camera_btn_sub">频道模式默认隐藏，开启后可在语音控制台中快速开关摄像头</string>
     <string name="settings_video_codec_section">视频编码 (MediaCodec / NativeFramePainter)</string>
     <string name="settings_video_codec_title">硬件编码偏好</string>
     <string name="settings_select_btn">选择</string>
@@ -740,4 +742,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">简约模式下固定为不透明背景；切换动态背景特效后生效</string>
     <string name="settings_search_panel_opacity_title">面板不透明度</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">调节卡片、顶栏、输入框与底栏的半透明玻璃通透度（40%–100%）</string>
+
+    <!-- Workspace mode settings -->
+    <string name="settings_ws_back_cd">返回</string>
+    <string name="settings_ws_restart_pending">待重启</string>
+    <string name="settings_ws_mode_title">应用运行模式</string>
+    <string name="settings_ws_mode_search_sub">在会议模式与 频道模式之间切换（重启应用生效）</string>
+    <string name="settings_ws_mode_select_hint">选择客户端启动运行形态</string>
+    <string name="settings_ws_mode_active_process">当前进程：%1$s</string>
+    <string name="settings_ws_mode_active_badge">生效中</string>
+    <string name="settings_ws_mode_restart_notice">已配置为「%1$s」，需重启应用以切换主工作台。重启前将自动安全断开活跃会议或语音频道。</string>
+    <string name="settings_ws_mode_restart_btn">立即重启应用</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s（%2$s）</string>
 </resources>

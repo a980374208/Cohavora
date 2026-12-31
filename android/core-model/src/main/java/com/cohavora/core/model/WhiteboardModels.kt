@@ -85,6 +85,10 @@ data class WhiteboardPageProjection(
     val strokes: List<WhiteboardStrokeUi>
 )
 
+// Page identity includes read-only views. Returning to a page must
+// never revive a gesture or accept a late export from its previous visit.
+class WhiteboardPageTarget
+
 data class WhiteboardProjectionState(
     val connectedToKernel: Boolean = false,
     val stateLabel: String = AppStrings.get(S.model_wb_local_board),
@@ -100,8 +104,15 @@ data class WhiteboardProjectionState(
     val sequence: Long = 0L,
     val authorityIdentity: String = "",
     val pages: List<WhiteboardPageProjection> = emptyList(),
-    val lastRejectedCommandId: String? = null
-)
+    val lastRejectedCommandId: String? = null,
+    val pageTarget: WhiteboardPageTarget? = null
+) {
+    val editTarget: WhiteboardPageTarget?
+        get() = if (canEdit && !isFrozen) pageTarget else null
+
+    fun isSamePage(current: WhiteboardProjectionState): Boolean =
+        this === current || (pageTarget != null && pageTarget === current.pageTarget)
+}
 
 enum class AnnotationSyncAction(val wire: String) {
     Add("add"),

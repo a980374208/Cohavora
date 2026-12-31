@@ -89,12 +89,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -166,12 +168,19 @@ import com.cohavora.core.model.MeetingEndedNotice
 import com.cohavora.core.model.MeetingLiveTickerUi
 import com.cohavora.core.model.MeetingPipPolicy
 import com.cohavora.core.model.MeetingRoomUiState
+import com.cohavora.core.model.RoomSessionKey
 import com.cohavora.core.model.ScreenShareSessionState
 import com.cohavora.core.model.VideoFrameSize
 import com.cohavora.core.model.VideoRendererMetrics
 import com.cohavora.core.model.VisualEffectMode
 import com.cohavora.core.model.VoiceInputPhase
 import com.cohavora.core.model.VoiceInputTarget
+import com.cohavora.core.model.WorkspaceMode
+import com.cohavora.feature.channel.ChannelWorkspaceScreen
+import com.cohavora.feature.channel.ChannelWorkspaceUiState
+import com.cohavora.feature.channel.GuildMainStageMode
+import com.cohavora.kernel.GuildPolicyNative
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import com.cohavora.core.storage.AppSettingsStore
@@ -191,6 +200,7 @@ import com.cohavora.feature.settings.SettingsScreen
 import com.cohavora.feature.whiteboard.WhiteboardScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -220,6 +230,22 @@ private enum class SettingsReturnTarget {
 
 private fun isMainTabRoute(route: String?): Boolean =
     route == Routes.Home || route == Routes.Contacts || route == Routes.Settings
+
+internal fun ChannelWorkspaceUiState.visibleVoiceStageSession(expanded: Boolean): RoomSessionKey? {
+    if (!isVoiceConnected || (!expanded && !compactShowStagePane)) return null
+    val guild = activeGuild?.takeIf { it.guildId == connectedGuildId } ?: return null
+    val stage = activeGuildStage(guild) as? GuildMainStageMode.VoiceStage ?: return null
+    return voiceSessionKey?.takeIf { stage.channelId == connectedVoiceChannelId }
+}
+
+internal data class MeetingVideoRoute(val meetingVisible: Boolean, val channelStage: RoomSessionKey?)
+
+internal fun meetingVideoRoute(
+    route: String, inPip: Boolean, room: RoomSessionKey?, channelStage: RoomSessionKey?,
+) = MeetingVideoRoute(
+    meetingVisible = inPip || route == Routes.Meeting,
+    channelStage = channelStage?.takeIf { route == Routes.Home && it === room },
+)
 
 private fun isSecondaryPushRoute(route: String?): Boolean =
     route == Routes.Meeting || route == Routes.Whiteboard || route == Routes.Annotation
@@ -263,11 +289,10 @@ private data class NavRootSessionSlice(
 }
 
 private data class NavRootRoomSlice(
+    val sessionKey: RoomSessionKey?,
     val isRealMeetingActive: Boolean,
     val operationalReady: Boolean,
-    val meetingTitle: String,
     val micEnabled: Boolean,
-    val camEnabled: Boolean,
     val activeScreenShareSize: VideoFrameSize?
 ) {
     val hasActiveMeeting: Boolean
@@ -275,11 +300,10 @@ private data class NavRootRoomSlice(
 
     companion object {
         fun from(state: MeetingRoomUiState) = NavRootRoomSlice(
+            sessionKey = state.sessionKey,
             isRealMeetingActive = state.isRealMeetingActive,
             operationalReady = state.operationalReady,
-            meetingTitle = state.meetingTitle,
             micEnabled = state.micEnabled,
-            camEnabled = state.camEnabled,
             activeScreenShareSize = state.activeScreenShareSize
         )
     }
@@ -297,13 +321,72 @@ private data class NavRootShareSlice(
     }
 }
 
+/** The data URI participates in PendingIntent identity, unlike extras. It contains no meeting ID. */
+internal class PipActionSession(val key: RoomSessionKey) {
+    private val instance = UUID.randomUUID()
+    val requestCode = instance.hashCode()
+    val data = "$SCHEME:$instance"
+
+    fun resolve(actionData: String?, room: MeetingRoomUiState): RoomSessionKey? =
+        key.takeIf { actionData == data && room.sessionKey === key && room.hasActiveMeeting }
+
+    companion object {
+        const val SCHEME = "cohavora-pip"
+    }
+}
+
+/** OpenDocument has no request ID. Keep the slot reserved until its result is consumed. */
+internal class ChatAttachmentPicker private constructor(private var awaitingResult: Boolean) {
+    constructor() : this(false)
+
+    companion object {
+        // A recreated Activity drains the outstanding result. Neither the URI nor
+        // the original room/recipient can be restored into a new UI instance.
+        val saver = Saver<ChatAttachmentPicker, Boolean>(
+            save = { it.awaitingResult },
+            restore = { ChatAttachmentPicker(it) },
+        )
+    }
+
+    class Request(val session: RoomSessionKey, val recipient: String) {
+        fun current(room: MeetingRoomUiState, latest: RoomSessionKey?): Boolean =
+            session === latest && session === room.sessionKey && room.hasActiveMeeting
+    }
+
+    private var pending: Request? = null
+
+    fun begin(session: RoomSessionKey?, recipient: String, room: MeetingRoomUiState, latest: RoomSessionKey?): Request? {
+        if (awaitingResult || session == null) return null
+        val request = Request(session, recipient)
+        if (!request.current(room, latest)) return null
+        pending = request
+        awaitingResult = true
+        return request
+    }
+
+    fun retireStale(room: MeetingRoomUiState, latest: RoomSessionKey?) {
+        if (pending?.current(room, latest) == false) pending = null
+    }
+
+    fun launchFailed(request: Request): Boolean {
+        if (pending !== request) return false
+        take()
+        return true
+    }
+
+    fun take(): Request? {
+        awaitingResult = false
+        return pending.also { pending = null }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private val inPipModeState = mutableStateOf(false)
-    private val pipLeaveTriggerState = mutableStateOf(0)
+    private var pipActionSession: PipActionSession? = null
     private var callMediaSession: android.media.session.MediaSession? = null
     @Volatile private var mediaSessionHasIncomingCall: Boolean = false
     @Volatile private var mediaSessionHasOutgoingCall: Boolean = false
-    @Volatile private var mediaSessionInMeeting: Boolean = false
+    private var mediaSessionKey: RoomSessionKey? = null
     private val openMeetingTriggerState = mutableStateOf(0)
     private val systemLocaleState = mutableStateOf(AppLocale.currentSystemLocale())
     private val pipEligibleState = AtomicBoolean(false)
@@ -326,18 +409,12 @@ class MainActivity : ComponentActivity() {
                 intent.action = null
                 return
             }
+            intent.action = null
+            val room = meetingEngineRef?.uiState?.value ?: return
+            val key = pipActionSession?.resolve(intent.dataString, room) ?: return
             when (action) {
-                ACTION_PIP_TOGGLE_MIC -> {
-                    intent.action = null
-                    val engine = meetingEngineRef ?: return
-                    val currentMic = engine.uiState.value.micEnabled
-                    engine.setMicrophone(!currentMic)
-                }
-                ACTION_PIP_LEAVE -> {
-                    intent.action = null
-                    sessionControllerRef?.leaveActiveMeeting()
-                    pipLeaveTriggerState.value += 1
-                }
+                ACTION_PIP_TOGGLE_MIC -> sessionControllerRef?.toggleSystemMicrophone(key)
+                ACTION_PIP_LEAVE -> sessionControllerRef?.leaveFromMediaSession(key)
             }
         }
     }
@@ -379,6 +456,7 @@ class MainActivity : ComponentActivity() {
         val filter = IntentFilter().apply {
             addAction(ACTION_PIP_TOGGLE_MIC)
             addAction(ACTION_PIP_LEAVE)
+            addDataScheme(PipActionSession.SCHEME)
         }
         androidx.core.content.ContextCompat.registerReceiver(
             this,
@@ -464,16 +542,11 @@ class MainActivity : ComponentActivity() {
                             sessionController = sessionController,
                             orientationController = orientationCtrl,
                             isInPipMode = inPipModeState.value,
-                            pipLeaveTrigger = pipLeaveTriggerState.value,
                             openMeetingTrigger = openMeetingTriggerState.value,
-                            onSyncPipPolicy = { eligible, micOn, shareSize, sourceRect ->
-                                syncPipParams(eligible, micOn, shareSize, sourceRect)
-                            },
+                            onSyncPipPolicy = ::syncPipParams,
                             onEnterPip = { enterMeetingPip() },
                             onSyncLockscreenCallWake = { active -> setLockscreenCallWake(active) },
-                            onSyncCallMediaSession = { hasIn, hasOut, inMeeting ->
-                                syncCallMediaSession(hasIn, hasOut, inMeeting)
-                            },
+                            onSyncCallMediaSession = ::syncCallMediaSession,
                             onSelectLanguage = { lang ->
                                 settingsStore.setAppLanguage(lang)
                                 AppLocale.setSelectedLanguage(lang)
@@ -638,6 +711,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        sessionControllerRef?.takeIf { it.activeWorkspaceMode == WorkspaceMode.CHANNEL }
+            ?.channelWorkspaceController?.setPttPressed(false)
         isActivityStarted = false
         (application as CohavoraApplication).onActivityStopped(System.identityHashCode(this))
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
@@ -702,11 +777,12 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun syncCallMediaSession(hasIncoming: Boolean, hasOutgoing: Boolean, inMeeting: Boolean) {
+    private fun syncCallMediaSession(hasIncoming: Boolean, hasOutgoing: Boolean, key: RoomSessionKey?) {
+        if (mediaSessionKey !== key) releaseCallMediaSession()
+        mediaSessionKey = key
         mediaSessionHasIncomingCall = hasIncoming
         mediaSessionHasOutgoingCall = hasOutgoing
-        mediaSessionInMeeting = inMeeting
-        if (!hasIncoming && !hasOutgoing && !inMeeting) {
+        if (!hasIncoming && !hasOutgoing && key == null) {
             releaseCallMediaSession()
             return
         }
@@ -714,6 +790,7 @@ class MainActivity : ComponentActivity() {
             android.media.session.MediaSession(this, "CohavoraCallSession").apply {
                 setCallback(object : android.media.session.MediaSession.Callback() {
                     override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                        if (this@apply !== callMediaSession) return false
                         val keyEvent: android.view.KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java)
                         } else {
@@ -733,11 +810,8 @@ class MainActivity : ComponentActivity() {
                                         sessionControllerRef?.acceptIncomingCall()
                                         true
                                     }
-                                    mediaSessionInMeeting -> {
-                                        val eng = meetingEngineRef
-                                        if (eng != null) {
-                                            eng.setMicrophone(!eng.uiState.value.micEnabled)
-                                        }
+                                    key != null -> {
+                                        sessionControllerRef?.toggleSystemMicrophone(key)
                                         true
                                     }
                                     else -> super.onMediaButtonEvent(mediaButtonIntent)
@@ -754,8 +828,8 @@ class MainActivity : ComponentActivity() {
                                         sessionControllerRef?.cancelOutgoingCall()
                                         true
                                     }
-                                    mediaSessionInMeeting -> {
-                                        meetingEngineRef?.leaveRoom()
+                                    key != null -> {
+                                        sessionControllerRef?.leaveFromMediaSession(key)
                                         true
                                     }
                                     else -> super.onMediaButtonEvent(mediaButtonIntent)
@@ -799,12 +873,14 @@ class MainActivity : ComponentActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     private fun syncPipParams(
+        key: RoomSessionKey?,
         eligible: Boolean,
         micEnabled: Boolean,
         shareSize: VideoFrameSize?,
         sourceRect: android.graphics.Rect? = null
     ) {
-        pipEligibleState.set(eligible)
+        if (key !== pipActionSession?.key) pipActionSession = key?.let(::PipActionSession)
+        pipEligibleState.set(eligible && key != null)
         pipMicEnabledState.set(micEnabled)
         pipShareSizeState.set(shareSize)
         if (sourceRect != null && !sourceRect.isEmpty) {
@@ -816,8 +892,9 @@ class MainActivity : ComponentActivity() {
                 setPictureInPictureParams(
                     Api26PipHelper.buildParams(
                         context = this,
+                        session = pipActionSession,
                         micEnabled = micEnabled,
-                        autoEnter = eligible,
+                        autoEnter = pipEligibleState.get(),
                         shareSize = shareSize,
                         sourceRect = pipSourceRectState.get()
                     )
@@ -828,11 +905,15 @@ class MainActivity : ComponentActivity() {
 
     private fun enterMeetingPip(): Boolean {
         if (!canUseSystemPip()) return false
+        val session = pipActionSession ?: return false
+        val engine = meetingEngineRef ?: return false
+        if (session.key !== engine.latestSessionKey || session.key !== engine.uiState.value.sessionKey) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return runCatchingLogged(LOG_TAG, "enter_pip_mode") {
                 enterPictureInPictureMode(
                     Api26PipHelper.buildParams(
                         context = this,
+                        session = session,
                         micEnabled = pipMicEnabledState.get(),
                         autoEnter = pipEligibleState.get(),
                         shareSize = pipShareSizeState.get(),
@@ -846,25 +927,18 @@ class MainActivity : ComponentActivity() {
 
     @RequiresApi(Build.VERSION_CODES.O)
     private object Api26PipHelper {
-        fun buildParams(
+        private fun buildActions(
             context: Context,
+            session: PipActionSession,
             micEnabled: Boolean,
-            autoEnter: Boolean,
-            shareSize: VideoFrameSize?,
-            sourceRect: android.graphics.Rect? = null
-        ): PictureInPictureParams {
-            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            val micIntent = PendingIntent.getBroadcast(
+        ): List<RemoteAction> {
+            fun actionIntent(action: String) = PendingIntent.getBroadcast(
                 context,
-                3101,
-                InternalIntentAuth.attach(Intent(ACTION_PIP_TOGGLE_MIC).setPackage(context.packageName)),
-                piFlags
-            )
-            val leaveIntent = PendingIntent.getBroadcast(
-                context,
-                3102,
-                InternalIntentAuth.attach(Intent(ACTION_PIP_LEAVE).setPackage(context.packageName)),
-                piFlags
+                session.requestCode,
+                InternalIntentAuth.attach(
+                    Intent(action).setPackage(context.packageName).setData(android.net.Uri.parse(session.data))
+                ),
+                PendingIntent.FLAG_IMMUTABLE
             )
             val micTitle = AppStrings.get(if (micEnabled) S.app_pip_mute else S.app_pip_unmute)
             val micIcon = AndroidDrawableIcon.createWithResource(
@@ -875,6 +949,25 @@ class MainActivity : ComponentActivity() {
                 context,
                 android.R.drawable.ic_menu_close_clear_cancel
             )
+            return listOf(
+                RemoteAction(micIcon, micTitle, micTitle, actionIntent(ACTION_PIP_TOGGLE_MIC)),
+                RemoteAction(
+                    leaveIcon,
+                    AppStrings.get(S.app_pip_leave),
+                    AppStrings.get(S.app_pip_leave_desc),
+                    actionIntent(ACTION_PIP_LEAVE)
+                )
+            )
+        }
+
+        fun buildParams(
+            context: Context,
+            session: PipActionSession?,
+            micEnabled: Boolean,
+            autoEnter: Boolean,
+            shareSize: VideoFrameSize?,
+            sourceRect: android.graphics.Rect? = null
+        ): PictureInPictureParams {
             val (wRatio, hRatio) = MeetingPipPolicy.aspectRatioForPip(
                 sourceWidth = shareSize?.width ?: 0,
                 sourceHeight = shareSize?.height ?: 0,
@@ -882,17 +975,7 @@ class MainActivity : ComponentActivity() {
             )
             val builder = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(wRatio, hRatio))
-                .setActions(
-                    listOf(
-                        RemoteAction(micIcon, micTitle, micTitle, micIntent),
-                        RemoteAction(
-                            leaveIcon,
-                            AppStrings.get(S.app_pip_leave),
-                            AppStrings.get(S.app_pip_leave_desc),
-                            leaveIntent
-                        )
-                    )
-                )
+                .setActions(if (session == null) emptyList() else buildActions(context, session, micEnabled))
             if (sourceRect != null && !sourceRect.isEmpty) {
                 builder.setSourceRectHint(sourceRect)
             }
@@ -933,6 +1016,42 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val startupPermissionSaver = Saver<StartupPermissionRouter, LongArray>(
+    save = { it.save() },
+    restore = { StartupPermissionRouter.restore(it) },
+)
+
+@Composable
+private fun rememberStartupPermissionDialogPending(meetingEngine: MeetingRoomEngine): Boolean {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val router = rememberSaveable(saver = startupPermissionSaver) { StartupPermissionRouter() }
+    val slot by router.slot.collectAsState()
+    val registration = slot.registration
+    fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    val launcher = key(registration) {
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            router.finish(registration, results, ::granted, meetingEngine::resolveStartupPermissions)
+        }
+    }
+    LaunchedEffect(meetingEngine, lifecycle, registration, context) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // A result rotates the registration and restarts collection, even if the flow
+            // last changed while another room's system dialog was still open.
+            val pending = meetingEngine.pendingStartupPermissions
+            pending.collect {
+                router.offer(
+                    registration, pending.value, ::granted,
+                    launch = { launcher.launch(it) },
+                    resolve = meetingEngine::resolveStartupPermissions,
+                )
+            }
+        }
+    }
+    return slot.owner != 0L
+}
+
 @Composable
 private fun CohavoraNavRoot(
     settingsStore: AppSettingsStore,
@@ -940,9 +1059,9 @@ private fun CohavoraNavRoot(
     sessionController: AppSessionController,
     orientationController: MeetingOrientationController,
     isInPipMode: Boolean,
-    pipLeaveTrigger: Int,
     openMeetingTrigger: Int,
     onSyncPipPolicy: (
+        key: RoomSessionKey?,
         eligible: Boolean,
         micEnabled: Boolean,
         shareSize: VideoFrameSize?,
@@ -950,7 +1069,7 @@ private fun CohavoraNavRoot(
     ) -> Unit,
     onEnterPip: () -> Unit,
     onSyncLockscreenCallWake: (active: Boolean) -> Unit = {},
-    onSyncCallMediaSession: (hasIncoming: Boolean, hasOutgoing: Boolean, inMeeting: Boolean) -> Unit = { _, _, _ -> },
+    onSyncCallMediaSession: (hasIncoming: Boolean, hasOutgoing: Boolean, key: RoomSessionKey?) -> Unit = { _, _, _ -> },
     onSelectLanguage: (AppLanguage) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -1007,70 +1126,7 @@ private fun CohavoraNavRoot(
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    val pendingStartupPerms by meetingEngine.pendingStartupPermissions.collectWithLifecycle()
-    var startupPermissionDialogPending by remember { mutableStateOf(false) }
-    var inFlightStartupPermEpoch by remember { mutableLongStateOf(0L) }
-    var handledStartupPermEpoch by remember { mutableLongStateOf(0L) }
-    val startupPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        startupPermissionDialogPending = false
-        val epoch = inFlightStartupPermEpoch
-        inFlightStartupPermEpoch = 0L
-        if (epoch > 0L) {
-            val micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ||
-                (results[Manifest.permission.RECORD_AUDIO] == true)
-            val camGranted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ||
-                (results[Manifest.permission.CAMERA] == true)
-            meetingEngine.resolveStartupPermissions(epoch, micGranted, camGranted)
-        }
-    }
-    LaunchedEffect(pendingStartupPerms) {
-        val req = pendingStartupPerms
-        if (req == null) {
-            if (inFlightStartupPermEpoch == 0L) {
-                startupPermissionDialogPending = false
-            }
-            return@LaunchedEffect
-        }
-        if (req.sessionGeneration == handledStartupPermEpoch) return@LaunchedEffect
-        handledStartupPermEpoch = req.sessionGeneration
-        val toRequest = buildList {
-            if (req.requestMic &&
-                context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-            ) {
-                add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (req.requestCamera &&
-                context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
-            ) {
-                add(Manifest.permission.CAMERA)
-            }
-        }
-        if (toRequest.isEmpty()) {
-            startupPermissionDialogPending = false
-            inFlightStartupPermEpoch = 0L
-            meetingEngine.resolveStartupPermissions(
-                sessionGeneration = req.sessionGeneration,
-                micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-                camGranted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-            )
-        } else {
-            inFlightStartupPermEpoch = req.sessionGeneration
-            startupPermissionDialogPending = true
-            runCatching {
-                startupPermLauncher.launch(toRequest.toTypedArray())
-            }.onFailure {
-                startupPermissionDialogPending = false
-                inFlightStartupPermEpoch = 0L
-                meetingEngine.resolveStartupPermissions(
-                    sessionGeneration = req.sessionGeneration,
-                    micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-                    camGranted = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                )
-            }
-        }
-    }
+    val startupPermissionDialogPending = rememberStartupPermissionDialogPending(meetingEngine)
     var sawActiveShare by remember { mutableStateOf(false) }
     val overlayPermissionGranted = remember(appInForeground, currentRoute) {
         OverlayAnnotationContract.canDrawOverlays(context)
@@ -1112,13 +1168,18 @@ private fun CohavoraNavRoot(
     var pipStageRect by remember { mutableStateOf<android.graphics.Rect?>(null) }
     LaunchedEffect(
         pipEligible,
+        rootRoom.sessionKey,
+        rootRoom.hasActiveMeeting,
         rootRoom.micEnabled,
         rootRoom.activeScreenShareSize,
         pipStageRect,
         effectiveLanguage,
         settings.appLanguage
     ) {
-        onSyncPipPolicy(pipEligible, rootRoom.micEnabled, rootRoom.activeScreenShareSize, pipStageRect)
+        onSyncPipPolicy(
+            rootRoom.sessionKey.takeIf { rootRoom.hasActiveMeeting },
+            pipEligible, rootRoom.micEnabled, rootRoom.activeScreenShareSize, pipStageRect
+        )
     }
     LaunchedEffect(rootSession.incomingCall != null, rootRoom.hasActiveMeeting) {
         if (rootSession.incomingCall != null) {
@@ -1127,11 +1188,11 @@ private fun CohavoraNavRoot(
             onSyncLockscreenCallWake(false)
         }
     }
-    LaunchedEffect(rootSession.incomingCall != null, rootSession.outgoingCall != null, rootRoom.hasActiveMeeting) {
+    LaunchedEffect(rootSession.incomingCall != null, rootSession.outgoingCall != null, rootRoom.hasActiveMeeting, rootRoom.sessionKey) {
         onSyncCallMediaSession(
             rootSession.incomingCall != null,
             rootSession.outgoingCall != null,
-            rootRoom.hasActiveMeeting
+            rootRoom.sessionKey.takeIf { rootRoom.hasActiveMeeting }
         )
     }
     LaunchedEffect(currentRoute, isInPipMode) {
@@ -1143,9 +1204,6 @@ private fun CohavoraNavRoot(
             active = currentRoute == Routes.Meeting || currentRoute == Routes.Whiteboard,
             currentlyLandscape = isLand,
             inPipMode = isInPipMode
-        )
-        sessionController.updateMeetingVideoRouteVisible(
-            isInPipMode || currentRoute == Routes.Meeting
         )
     }
     val appVersionName = remember(context) {
@@ -1636,12 +1694,10 @@ private fun CohavoraNavRoot(
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
-    var pendingAttachmentRecipient by remember { mutableStateOf("") }
-    val pickAttachmentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val recipientSnapshot = pendingAttachmentRecipient
-        pendingAttachmentRecipient = ""
-        if (uri == null) return@rememberLauncherForActivityResult
-        exportScope.launch {
+    val attachmentReadScope = key(meetingEngine, rootRoom.sessionKey) { rememberCoroutineScope() }
+    fun readChatAttachment(request: ChatAttachmentPicker.Request, uri: android.net.Uri) {
+        if (!request.current(meetingEngine.uiState.value, meetingEngine.latestSessionKey)) return
+        attachmentReadScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatchingLogged(LOG_TAG, "pick_chat_attachment") {
                     var displayName = "attachment.bin"
@@ -1664,6 +1720,7 @@ private fun CohavoraNavRoot(
                     var total = 0
                     stream.use { input ->
                         while (true) {
+                            coroutineContext.ensureActive()
                             val n = input.read(chunk)
                             if (n <= 0) break
                             total += n
@@ -1676,8 +1733,9 @@ private fun CohavoraNavRoot(
                     Triple(if (isImage) "image" else "file", displayName, data)
                 }
             }
+            if (!request.current(meetingEngine.uiState.value, meetingEngine.latestSessionKey)) return@launch
             loaded.onSuccess { (mediaType, name, bytes) ->
-                meetingEngine.sendChatAttachment(mediaType, name, bytes, recipientIdentity = recipientSnapshot)
+                meetingEngine.sendChatAttachmentForSession(request.session, mediaType, name, bytes, request.recipient)
             }.onFailure { err ->
                 val text = AppStrings.get(
                     when (err.message) {
@@ -1687,6 +1745,26 @@ private fun CohavoraNavRoot(
                     }
                 )
                 Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    // Keep both contract and registration stable across room changes. Only the
+    // target expires; the next room must wait for the old result or cancellation.
+    val picker = rememberSaveable(saver = ChatAttachmentPicker.saver) { ChatAttachmentPicker() }
+    val attachmentContract = remember { ActivityResultContracts.OpenDocument() }
+    val pickAttachmentLauncher = rememberLauncherForActivityResult(attachmentContract) { uri ->
+        val request = picker.take()
+        if (uri != null && request != null) readChatAttachment(request, uri)
+    }
+    LaunchedEffect(meetingEngine, rootRoom.sessionKey, rootRoom.hasActiveMeeting) {
+        picker.retireStale(meetingEngine.uiState.value, meetingEngine.latestSessionKey)
+    }
+    fun pickChatAttachment(session: RoomSessionKey?, recipient: String) {
+        val request = picker.begin(session, recipient, meetingEngine.uiState.value, meetingEngine.latestSessionKey)
+            ?: return
+        runCatching { pickAttachmentLauncher.launch(arrayOf("*/*")) }.onFailure {
+            if (picker.launchFailed(request)) {
+                Toast.makeText(context, AppStrings.get(S.app_attachment_picker_failed), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1756,14 +1834,6 @@ private fun CohavoraNavRoot(
         }.getOrElse { ex ->
             AppStrings.get(S.app_diag_summary_copy_failed, ex.message ?: ex.javaClass.simpleName)
         }
-    }
-
-    LaunchedEffect(rootRoom.isRealMeetingActive, rootRoom.meetingTitle, rootRoom.micEnabled, rootRoom.camEnabled, appInForeground, effectiveLanguage) {
-        MeetingForegroundService.sync(
-            context = context,
-            active = rootRoom.isRealMeetingActive,
-            title = rootRoom.meetingTitle
-        )
     }
 
     LaunchedEffect(rootRoom.isRealMeetingActive, overlayRunning) {
@@ -1879,15 +1949,17 @@ private fun CohavoraNavRoot(
         }
     }
 
-    LaunchedEffect(pipLeaveTrigger) {
-        if (pipLeaveTrigger > 0 && navController.currentDestination?.route == Routes.Meeting) {
-            navigateHomeOnce()
-        }
-    }
-
     LaunchedEffect(openMeetingTrigger) {
-        if (openMeetingTrigger > 0 && rootRoom.hasActiveMeeting && navController.currentDestination?.route != Routes.Meeting) {
-            navigateMeetingOnce()
+        if (openMeetingTrigger > 0 && rootRoom.hasActiveMeeting) {
+            val isChannelVoiceOnly = sessionController.activeWorkspaceMode == WorkspaceMode.CHANNEL &&
+                !sessionController.uiState.value.isActiveDirectCall &&
+                sessionController.channelWorkspaceController.uiState.value.isVoiceConnected
+            if (isChannelVoiceOnly) {
+                navigateHomeOnce()
+                sessionController.channelWorkspaceController.openConnectedVoiceStage()
+            } else if (navController.currentDestination?.route != Routes.Meeting) {
+                navigateMeetingOnce()
+            }
         }
     }
 
@@ -1900,6 +1972,15 @@ private fun CohavoraNavRoot(
         }
     }
 
+    val activeWorkspaceMode = sessionController.activeWorkspaceMode
+    val isChannelWorkspaceActive = activeWorkspaceMode == WorkspaceMode.CHANNEL && !rootSession.isGuestSession
+    val needsWorkspaceModeRestart = remember(activeWorkspaceMode, settings.configuredWorkspaceMode) {
+        GuildPolicyNative.needsWorkspaceModeRestart(
+            activeWorkspaceMode.code,
+            settings.configuredWorkspaceMode.code
+        )
+    }
+
     val currentMainTab = when (currentRoute) {
         Routes.Home -> MainNavTab.Home
         Routes.Contacts -> MainNavTab.Contacts
@@ -1908,8 +1989,21 @@ private fun CohavoraNavRoot(
     }
 
     val useNavRail = rememberIsExpandedLayout()
+    val visibleChannelStage = if (isChannelWorkspaceActive && currentRoute == Routes.Home) {
+        val workspace = sessionController.channelWorkspaceController.uiState
+        val stageFlow = remember(workspace, useNavRail) {
+            workspace.map { it.visibleVoiceStageSession(expanded = useNavRail) }.distinctUntilChanged()
+        }
+        val stage by stageFlow.collectWithLifecycle(workspace.value.visibleVoiceStageSession(expanded = useNavRail))
+        stage
+    } else null
+    val videoRoute = meetingVideoRoute(currentRoute, isInPipMode, rootRoom.sessionKey, visibleChannelStage)
+    LaunchedEffect(sessionController, videoRoute) {
+        sessionController.updateMeetingVideoRouteVisible(videoRoute.meetingVisible, videoRoute.channelStage)
+    }
+
     val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val navBarInset = if (useNavRail) {
+    val navBarInset = if (useNavRail || isChannelWorkspaceActive) {
         PaddingValues(bottom = navBarsBottom)
     } else {
         PaddingValues(bottom = navBarsBottom + 78.dp)
@@ -1988,7 +2082,7 @@ private fun CohavoraNavRoot(
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
             AnimatedVisibility(
-                visible = useNavRail && currentMainTab != null,
+                visible = !isChannelWorkspaceActive && useNavRail && currentMainTab != null,
                 enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
                     slideInHorizontally(
                         initialOffsetX = { -it },
@@ -2005,6 +2099,7 @@ private fun CohavoraNavRoot(
                     showMeetingTab = rootRoom.hasActiveMeeting,
                     showContactsTab = !rootSession.isGuestSession,
                     contactsBadgeCount = rootSession.pendingContactRequestCount,
+                    settingsRestartPending = needsWorkspaceModeRestart,
                     onSelectTab = onSelectMainTab
                 )
             }
@@ -2127,6 +2222,60 @@ private fun CohavoraNavRoot(
                 val userRole = sessionState.userProfile.jobTitle.trim()
                 val userMeetingCode = resolvedAccount.ifBlank { "-" }
                 val activeAiProfile = settings.activeAiProfile()
+                if (activeWorkspaceMode == WorkspaceMode.CHANNEL && currentUser?.effectiveIsGuest != true) {
+                    val shareState by meetingEngine.screenShareState.collectWithLifecycle()
+                    LaunchedEffect(currentUser?.userId, currentUser?.serverBaseUrl) {
+                        if (currentUser != null) {
+                            sessionController.channelWorkspaceController.bindAuthenticatedSession(currentUser)
+                        }
+                    }
+                    ChannelWorkspaceScreen(
+                        controller = sessionController.channelWorkspaceController,
+                        roomState = roomState,
+                        shareState = shareState,
+                        settings = settings,
+                        currentUserId = currentUser?.userId.orEmpty(),
+                        currentUserName = displayName,
+                        currentUserAccount = resolvedAccount,
+                        currentUserInitials = initials,
+                        needsWorkspaceModeRestart = needsWorkspaceModeRestart,
+                        contacts = sessionState.contacts,
+                        blockedContacts = sessionState.blockedContacts,
+                        contactRequests = sessionState.contactRequests,
+                        directoryResults = sessionState.directoryResults,
+                        onOpenSettings = {
+                            navController.navigate(Routes.Settings) {
+                                popUpTo(Routes.Home) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onStartDirectCall = sessionController::startCall,
+                        onSearchDirectory = sessionController::searchDirectory,
+                        onSendFriendRequest = sessionController::sendContactRequest,
+                        onHandleFriendRequest = sessionController::handleContactRequest,
+                        onToggleContactIntimate = { c ->
+                            sessionController.setContactIntimate(c.userId, !c.isIntimate)
+                        },
+                        onSetContactBlocked = sessionController::setContactBlocked,
+                        onStartScreenShareWithProjection = { resultCode, data, shareSysAudio, quality ->
+                            ScreenShareForegroundService.start(
+                                context = context,
+                                resultCode = resultCode,
+                                data = data,
+                                shareSystemAudio = shareSysAudio,
+                                qualityMode = quality
+                            )
+                        },
+                        onStopScreenShare = {
+                            meetingEngine.stopScreenShare()
+                            ScreenShareForegroundService.stop(context)
+                        },
+                        onAttachVideoSurface = meetingEngine::attachVideoSurface,
+                        onResizeVideoSurface = meetingEngine::resizeVideoSurface,
+                        onDetachVideoSurface = meetingEngine::detachVideoSurface
+                    )
+                } else {
                 HomeScreen(
                     userName = displayName,
                     userRole = userRole,
@@ -2401,6 +2550,7 @@ private fun CohavoraNavRoot(
                     onRevokeRemoteSession = sessionController::revokeRemoteSession,
                     bottomBarPadding = navBarInset
                 )
+                }
             }
 
             composable(Routes.Contacts) {
@@ -2441,6 +2591,7 @@ private fun CohavoraNavRoot(
             composable(Routes.Meeting) {
                 val sessionState by sessionController.uiState.collectWithLifecycle()
                 val roomState by meetingEngine.uiState.collectWithLifecycle()
+                val chatSession = roomState.sessionKey
                 val assistantUiState by sessionController.assistantState.collectWithLifecycle()
                 val shareState by meetingEngine.screenShareState.collectWithLifecycle()
                 val danmakuState by meetingEngine.danmakuState.collectWithLifecycle()
@@ -2524,29 +2675,8 @@ private fun CohavoraNavRoot(
                     },
                     onSendChatMessage = { txt -> meetingEngine.sendChatMessage(txt) },
                     onSendChatMessageTo = { txt, recipient -> meetingEngine.sendChatMessage(txt, recipient) },
-                    onPickChatAttachment = {
-                        pendingAttachmentRecipient = ""
-                        runCatching { pickAttachmentLauncher.launch(arrayOf("*/*")) }
-                            .onFailure {
-                                Toast.makeText(
-                                    context,
-                                    AppStrings.get(S.app_attachment_picker_failed),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                    },
-                    onPickChatAttachmentForRecipient = { recipient ->
-                        pendingAttachmentRecipient = recipient
-                        runCatching { pickAttachmentLauncher.launch(arrayOf("*/*")) }
-                            .onFailure {
-                                pendingAttachmentRecipient = ""
-                                Toast.makeText(
-                                    context,
-                                    AppStrings.get(S.app_attachment_picker_failed),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                    },
+                    onPickChatAttachment = { pickChatAttachment(chatSession, "") },
+                    onPickChatAttachmentForRecipient = { recipient -> pickChatAttachment(chatSession, recipient) },
                     onRecallChatMessage = meetingEngine::recallChatMessage,
                     onCancelChatAttachment = meetingEngine::cancelChatAttachment,
                     onOpenChatAttachment = openAttachmentCallback,
@@ -3040,14 +3170,16 @@ private fun CohavoraNavRoot(
             }
 
             composable(Routes.Whiteboard) {
-                val wbState by meetingEngine.whiteboardState.collectWithLifecycle()
+                val wbState = meetingEngine.whiteboardState.collectWithLifecycle().value
+                val editTarget = wbState.editTarget
                 WhiteboardScreen(
                     wbState = wbState,
                     onOpenWhiteboardSession = meetingEngine::openWhiteboardSession,
-                    onSubmitStroke = meetingEngine::submitWhiteboardStroke,
+                    isProjectionCurrent = { wbState.isSamePage(meetingEngine.whiteboardState.value) },
+                    onSubmitStroke = { meetingEngine.submitWhiteboardStroke(it, editTarget) },
                     onUndo = meetingEngine::undoWhiteboard,
                     onRedo = meetingEngine::redoWhiteboard,
-                    onEraseObject = meetingEngine::eraseWhiteboardObject,
+                    onEraseObject = { meetingEngine.eraseWhiteboardObject(it, editTarget) },
                     onClearPage = meetingEngine::clearWhiteboardPage,
                     onAddPage = meetingEngine::addWhiteboardPage,
                     onSelectPage = meetingEngine::selectWhiteboardPage,
@@ -3222,6 +3354,21 @@ private fun CohavoraNavRoot(
                     onAcquirePreviewVideoSource = meetingEngine::acquireSettingsPreviewVideoSource,
                     onReleasePreviewVideoSource = meetingEngine::releaseSettingsPreviewVideoSource,
                     suppressInlineCameraPreview = showSettingsVideoEffects,
+                    activeWorkspaceMode = activeWorkspaceMode,
+                    needsWorkspaceModeRestart = needsWorkspaceModeRestart,
+                    onSelectWorkspaceMode = settingsStore::setConfiguredWorkspaceMode,
+                    onRestartForWorkspaceMode = {
+                        sessionController.restartApplicationForWorkspaceMode(
+                            context.findActivity() ?: context
+                        )
+                    },
+                    onReturnToWorkspaceRoot = if (isChannelWorkspaceActive) {
+                        {
+                            if (!navController.popBackStack(Routes.Home, inclusive = false)) {
+                                navigateHomeOnce()
+                            }
+                        }
+                    } else null,
                     navRequest = settingsNavRequest,
                     onConsumeNavRequest = { settingsNavRequest = null },
                     onSubPageActiveChanged = { settingsInSubPage = it },
@@ -3464,7 +3611,7 @@ private fun CohavoraNavRoot(
         }
 
         AnimatedVisibility(
-            visible = !useNavRail && currentMainTab != null && !(currentRoute == Routes.Settings && settingsInSubPage),
+            visible = !isChannelWorkspaceActive && !useNavRail && currentMainTab != null && !(currentRoute == Routes.Settings && settingsInSubPage),
             enter = fadeIn(tween(200, delayMillis = 60, easing = FastOutSlowInEasing)) +
                 slideInVertically(
                     initialOffsetY = { it / 2 },
@@ -3482,6 +3629,7 @@ private fun CohavoraNavRoot(
                 showMeetingTab = rootRoom.hasActiveMeeting,
                 showContactsTab = !rootSession.isGuestSession,
                 contactsBadgeCount = rootSession.pendingContactRequestCount,
+                settingsRestartPending = needsWorkspaceModeRestart,
                 onSelectTab = onSelectMainTab
             )
         }

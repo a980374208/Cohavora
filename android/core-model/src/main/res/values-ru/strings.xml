@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">Не удалось разобрать данные ответа сервера</string>
     <string name="model_err_code_fallback">Код ошибки %1$d</string>
     <string name="model_dtmf_target_required">Для отправки сигналов DTMF требуется указать целевого участника SIP.</string>
+    <string name="model_ws_mode_meeting_title">Режим встреч</string>
+    <string name="model_ws_mode_channel_title">Режим каналов сообщества</string>
+    <string name="model_ws_mode_meeting_sub">Запланированные встречи, видеокомнаты, корпоративный справочник и ИИ-протоколы</string>
+    <string name="model_ws_mode_channel_sub">Постоянные серверы, голосовые каналы с низкой задержкой, HD-демонстрация экрана и ЛС</string>
+    <string name="model_voice_input_vad">Активация по голосу</string>
+    <string name="model_voice_input_ptt">Режим рации (PTT)</string>
+    <string name="model_dnd_15m">15 минут</string>
+    <string name="model_dnd_1h">1 час</string>
+    <string name="model_dnd_8h">8 часов</string>
+    <string name="model_dnd_24h">24 часа</string>
+    <string name="model_dnd_until_off">Пока не включу снова</string>
 </resources>

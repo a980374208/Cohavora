@@ -23,6 +23,10 @@ import com.cohavora.core.model.AudioRoute
 import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.core.model.VideoCodecPreference
 import com.cohavora.core.model.CameraVideoPreset
+import com.cohavora.core.model.ParticipantLocalAudioPref
+import com.cohavora.core.model.VoiceInputActivationMode
+import com.cohavora.core.model.WorkspaceMode
+import com.cohavora.kernel.GuildPolicyNative
 import com.cohavora.kernel.runCatchingLogged
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,7 +105,20 @@ class AppSettingsStore internal constructor(
             effectiveVoicePrompt = ""
         }
 
+        val storedModeWire = prefs.getString(KEY_WORKSPACE_MODE, WorkspaceMode.MEETING.wire)
+            .orEmpty()
+            .ifBlank { WorkspaceMode.MEETING.wire }
+        val resolvedWorkspaceMode = WorkspaceMode.fromCode(
+            GuildPolicyNative.workspaceModeFromString(storedModeWire)
+        )
+
         return AppSettingsState(
+            configuredWorkspaceMode = resolvedWorkspaceMode,
+            channelVoiceInputMode = VoiceInputActivationMode.fromWire(
+                prefs.getString(KEY_CHANNEL_VOICE_INPUT_MODE, VoiceInputActivationMode.VOICE_ACTIVITY.wire)
+            ),
+            channelStatusOverlayEnabled = prefs.getBoolean(KEY_CHANNEL_STATUS_OVERLAY, false),
+            showChannelCameraButton = prefs.getBoolean(KEY_CHANNEL_SHOW_CAMERA_BUTTON, false),
             visualEffectMode = VisualEffectMode.fromKey(prefs.getString(KEY_EFFECT, VisualEffectMode.Simple.key)),
             backgroundIdlePowerSave = prefs.getBoolean(KEY_BG_IDLE_POWER_SAVE, true),
             panelOpacityDelta = AppSettingsState.clampPanelOpacityDelta(
@@ -248,7 +265,130 @@ class AppSettingsStore internal constructor(
         }
     }
 
+    fun setConfiguredWorkspaceMode(mode: WorkspaceMode) {
+        val wire = GuildPolicyNative.workspaceModeToString(mode.code)
+        synchronized(this) {
+            prefs.edit().putString(KEY_WORKSPACE_MODE, wire).apply()
+            lastPersistedValues?.set(KEY_WORKSPACE_MODE, wire)
+            mutableState.update { it.copy(configuredWorkspaceMode = mode) }
+        }
+    }
+
+    fun setChannelVoiceInputMode(mode: VoiceInputActivationMode) {
+        update { it.copy(channelVoiceInputMode = mode) }
+    }
+
+    fun setChannelStatusOverlayEnabled(enabled: Boolean) {
+        update { it.copy(channelStatusOverlayEnabled = enabled) }
+    }
+
+    fun setShowChannelCameraButton(enabled: Boolean) {
+        update { it.copy(showChannelCameraButton = enabled) }
+    }
+
+    private fun participantAudioPrefsStorageKey(serverUrl: String, accountUserId: String): String {
+        val cleanUser = accountUserId.trim()
+        val cleanUrl = serverUrl.trim()
+        if (cleanUser.isEmpty() && cleanUrl.isEmpty()) {
+            return KEY_PARTICIPANT_AUDIO_PREFS_JSON
+        }
+        val derived = if (cleanUrl.isNotEmpty() && cleanUser.isNotEmpty()) {
+            accountScope(cleanUrl, cleanUser)
+        } else null
+        val scopeToken = derived?.takeIf { it.isNotBlank() } ?: "${cleanUrl.lowercase()}|$cleanUser"
+        return "${KEY_PARTICIPANT_AUDIO_PREFS_JSON}_$scopeToken"
+    }
+
+    fun getParticipantAudioPref(
+        userId: String,
+        serverUrl: String = "",
+        accountUserId: String = ""
+    ): ParticipantLocalAudioPref {
+        val clean = userId.trim()
+        if (clean.isEmpty()) return ParticipantLocalAudioPref()
+        val storageKey = participantAudioPrefsStorageKey(serverUrl, accountUserId)
+        val raw = synchronized(this) { prefs.getString(storageKey, "").orEmpty() }
+        if (raw.isBlank()) return ParticipantLocalAudioPref()
+        return runCatchingLogged(LOG_TAG, "getParticipantAudioPref") {
+            val obj = JSONObject(raw).optJSONObject(clean) ?: return@runCatchingLogged ParticipantLocalAudioPref()
+            ParticipantLocalAudioPref(
+                volumePercent = GuildPolicyNative.clampParticipantVolumePercent(obj.optInt("vol", 100)),
+                locallyMuted = obj.optBoolean("muted", false)
+            )
+        }.getOrDefault(ParticipantLocalAudioPref())
+    }
+
+    fun loadAllParticipantAudioPrefs(
+        serverUrl: String = "",
+        accountUserId: String = ""
+    ): Map<String, ParticipantLocalAudioPref> {
+        val storageKey = participantAudioPrefsStorageKey(serverUrl, accountUserId)
+        val raw = synchronized(this) { prefs.getString(storageKey, "").orEmpty() }
+        if (raw.isBlank()) return emptyMap()
+        return runCatchingLogged(LOG_TAG, "loadAllParticipantAudioPrefs") {
+            val root = JSONObject(raw)
+            val out = LinkedHashMap<String, ParticipantLocalAudioPref>(root.length())
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next().trim()
+                if (k.isEmpty()) continue
+                val sub = root.optJSONObject(k) ?: continue
+                out[k] = ParticipantLocalAudioPref(
+                    volumePercent = GuildPolicyNative.clampParticipantVolumePercent(sub.optInt("vol", 100)),
+                    locallyMuted = sub.optBoolean("muted", false)
+                )
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun setParticipantAudioPref(
+        userId: String,
+        volumePercent: Int,
+        locallyMuted: Boolean,
+        serverUrl: String = "",
+        accountUserId: String = ""
+    ) {
+        val clean = userId.trim()
+        if (clean.isEmpty()) return
+        val clamped = GuildPolicyNative.clampParticipantVolumePercent(volumePercent)
+        val storageKey = participantAudioPrefsStorageKey(serverUrl, accountUserId)
+        synchronized(this) {
+            val raw = prefs.getString(storageKey, "").orEmpty()
+            val root = if (raw.isNotBlank()) {
+                runCatchingLogged(LOG_TAG, "parseParticipantAudioPrefs") { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            } else {
+                JSONObject()
+            }
+            if (clamped == 100 && !locallyMuted) {
+                root.remove(clean)
+            } else {
+                root.put(clean, JSONObject().put("vol", clamped).put("muted", locallyMuted))
+            }
+            prefs.edit().putString(storageKey, root.toString()).apply()
+        }
+    }
+
+    fun flushSynchronously(): Boolean = synchronized(this) {
+        val snapshot = buildPersistedSnapshot(mutableState.value)
+        val editor = prefs.edit()
+        for ((key, value) in snapshot) {
+            when (value) {
+                null -> editor.remove(key)
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is String -> editor.putString(key, value)
+            }
+        }
+        lastPersistedValues = snapshot
+        editor.commit()
+    }
+
     private fun buildPersistedSnapshot(state: AppSettingsState): MutableMap<String, Any?> = linkedMapOf(
+        KEY_WORKSPACE_MODE to GuildPolicyNative.workspaceModeToString(state.configuredWorkspaceMode.code),
+        KEY_CHANNEL_VOICE_INPUT_MODE to state.channelVoiceInputMode.wire,
+        KEY_CHANNEL_STATUS_OVERLAY to state.channelStatusOverlayEnabled,
+        KEY_CHANNEL_SHOW_CAMERA_BUTTON to state.showChannelCameraButton,
         KEY_EFFECT to state.visualEffectMode.key,
         KEY_BG_IDLE_POWER_SAVE to state.backgroundIdlePowerSave,
         KEY_PANEL_OPACITY_DELTA to state.panelOpacityDelta,
@@ -1179,6 +1319,11 @@ class AppSettingsStore internal constructor(
     private companion object {
         const val LOG_TAG = "AppSettingsStore"
         const val PREFS_NAME = "cohavora_app_settings"
+        const val KEY_WORKSPACE_MODE = "workspace_mode"
+        const val KEY_CHANNEL_VOICE_INPUT_MODE = "channel_voice_input_mode"
+        const val KEY_CHANNEL_STATUS_OVERLAY = "channel_status_overlay_enabled"
+        const val KEY_CHANNEL_SHOW_CAMERA_BUTTON = "channel_show_camera_button"
+        const val KEY_PARTICIPANT_AUDIO_PREFS_JSON = "channel_participant_audio_prefs_json"
         const val KEY_EFFECT = "visual_effect_mode"
         const val KEY_BG_IDLE_POWER_SAVE = "background_idle_power_save"
         const val KEY_PANEL_OPACITY_DELTA = "panel_opacity_delta"

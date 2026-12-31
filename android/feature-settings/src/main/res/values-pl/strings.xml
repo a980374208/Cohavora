@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Nieprzezroczyste powierzchnie w trybie prostym; działa z efektami dynamicznymi</string>
     <string name="settings_search_panel_opacity_title">Krycie panelu</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Dostosuj przezroczystość szklanych kart, nagłówków, pól tekstowych i paska nawigacji (40%–100%)</string>
+    <string name="settings_ws_back_cd">Wstecz</string>
+    <string name="settings_ws_restart_pending">Wymagane ponowne uruchomienie</string>
+    <string name="settings_ws_mode_title">Tryb obszaru roboczego aplikacji</string>
+    <string name="settings_ws_mode_search_sub">Przełącz między Trybem spotkań a Trybem kanałów (po ponownym uruchomieniu)</string>
+    <string name="settings_ws_mode_select_hint">Wybierz startowy tryb obszaru roboczego</string>
+    <string name="settings_ws_mode_active_process">Aktywny: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Aktywny</string>
+    <string name="settings_ws_mode_restart_notice">Ustawiono „%1$s”. Uruchom ponownie aplikację, aby zastosować; aktywne spotkania lub kanały głosowe zostaną najpierw bezpiecznie rozłączone.</string>
+    <string name="settings_ws_mode_restart_btn">Uruchom ponownie teraz</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Pokaż przycisk kamery w panelu kanału głosowego</string>
+    <string name="settings_channel_show_camera_btn_sub">W trybie kanału przycisk jest domyślnie ukryty. Pokaż go, aby włączać i wyłączać kamerę z panelu.</string>
 </resources>

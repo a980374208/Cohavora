@@ -6,14 +6,23 @@ package com.cohavora.core.network
 import com.cohavora.core.model.ActiveSessionInfo
 import com.cohavora.core.model.CallAcceptedPayload
 import com.cohavora.core.model.CallSessionUi
+import com.cohavora.core.model.ChannelMessageDeletedEventUi
+import com.cohavora.core.model.ChannelMessageUi
+import com.cohavora.core.model.DmMessageCreatedEventUi
 import com.cohavora.core.model.EventStreamConnectionState
+import com.cohavora.core.model.GuildJoinedEventUi
+import com.cohavora.core.model.GuildLeftEventUi
+import com.cohavora.core.model.GuildMemberRoleUpdatedEventUi
+import com.cohavora.core.model.GuildStructureUpdatedEventUi
 import com.cohavora.core.model.PresenceStatus
 import com.cohavora.core.model.UserPresenceItem
+import com.cohavora.core.model.VoiceStateUpdatedEventUi
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 import com.cohavora.kernel.CohavoraLog
+import com.cohavora.kernel.GuildPolicyNative
 import com.cohavora.kernel.UserEventRetryNative
 import com.cohavora.kernel.runCatchingLogged
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +78,16 @@ sealed class UserStreamEvent {
         val action: String,
         val handledSessionId: String
     ) : UserStreamEvent()
+
+    data class GuildJoined(val event: GuildJoinedEventUi) : UserStreamEvent()
+    data class GuildLeft(val event: GuildLeftEventUi) : UserStreamEvent()
+    data class GuildStructureUpdated(val event: GuildStructureUpdatedEventUi) : UserStreamEvent()
+    data class GuildMemberRoleUpdated(val event: GuildMemberRoleUpdatedEventUi) : UserStreamEvent()
+    data class GuildVoiceStateUpdated(val event: VoiceStateUpdatedEventUi) : UserStreamEvent()
+    data class ChannelMessageCreated(val message: ChannelMessageUi) : UserStreamEvent()
+    data class ChannelMessageUpdated(val message: ChannelMessageUi) : UserStreamEvent()
+    data class ChannelMessageDeleted(val event: ChannelMessageDeletedEventUi) : UserStreamEvent()
+    data class DmMessageCreated(val event: DmMessageCreatedEventUi) : UserStreamEvent()
 }
 
 /**
@@ -246,6 +265,9 @@ class UserEventStreamClient internal constructor(
     private var cachedViewportWatch: List<String>? = null
 
     @Volatile
+    private var cachedGuildWatch: List<String>? = null
+
+    @Volatile
     var onRecoverableAccessExpired: (suspend (failedToken: String) -> TokenRefreshOutcome)? = null
 
     @Synchronized
@@ -276,6 +298,7 @@ class UserEventStreamClient internal constructor(
         if (activeAuthGen != authGeneration || activeBaseUrl != httpBaseUrl || activeToken != token) {
             cachedFixedWatch = null
             cachedViewportWatch = null
+            cachedGuildWatch = null
         }
         cancelBackgroundJobs()
         val prevWs = activeWs.also { activeWs = null }
@@ -362,6 +385,7 @@ class UserEventStreamClient internal constructor(
         prevWs?.close(1000, "client_stop")
         cachedFixedWatch = null
         cachedViewportWatch = null
+        cachedGuildWatch = null
         activeToken = ""
         mutableState.value = EventStreamConnectionState.Disconnected
     }
@@ -383,6 +407,23 @@ class UserEventStreamClient internal constructor(
         if (mutableState.value != EventStreamConnectionState.Connected) return
 
         writePresenceWatch(activeWs, fixedUserIds, viewportUserIds)
+    }
+
+    @Synchronized
+    fun sendGuildWatch(guildIds: List<String>) {
+        val cleaned = guildIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleaned == cachedGuildWatch) return
+        cachedGuildWatch = cleaned
+        if (mutableState.value != EventStreamConnectionState.Connected) return
+        writeGuildWatch(activeWs, cleaned)
+    }
+
+    private fun writeGuildWatch(socket: WebSocket?, guildIds: List<String>?) {
+        val ids = guildIds ?: return
+        val frameJson = GuildPolicyNative.buildGuildWatchFrameJson(ids.toTypedArray())
+        if (frameJson.isNotBlank()) {
+            socket?.send(frameJson)
+        }
     }
 
     private fun sendCallAcceptedAck(serial: Long, authGen: Long, callId: String) {
@@ -440,6 +481,9 @@ class UserEventStreamClient internal constructor(
                     lastInboundAtMonoMs = monoClockMs()
                     if (cachedFixedWatch != null || cachedViewportWatch != null) {
                         writePresenceWatch(webSocket, cachedFixedWatch, cachedViewportWatch)
+                    }
+                    if (cachedGuildWatch != null) {
+                        writeGuildWatch(webSocket, cachedGuildWatch)
                     }
                     mutableState.value = EventStreamConnectionState.Connected
                     startHeartbeat(serial)
@@ -703,8 +747,8 @@ class UserEventStreamClient internal constructor(
             frameDelivered = true
             deliver(serial, authGen, event, seq, advanceSeqTo = seq)
         }
-        when (type) {
-            "hello_ok" -> {
+        when (GuildPolicyNative.classifyEventStreamFrameType(type)) {
+            GuildPolicyNative.EVENT_FRAME_HELLO_OK -> {
                 val latestSeq = payload.safeLong("latestSeq", 0L)
                 val syncReset = payload.optBoolean("syncResetRequired", false)
                 val selfPresence = payload.optJSONObject("selfPresence")?.let { OpenMeetingJsonParsers.parseUserPresence(it) }
@@ -719,7 +763,8 @@ class UserEventStreamClient internal constructor(
                 if (missed != null) {
                     for (i in 0 until missed.length()) {
                         val sub = missed.optJSONObject(i) ?: continue
-                        if (sub.safeString("type") != "hello_ok") {
+                        val subFrameType = GuildPolicyNative.classifyEventStreamFrameType(sub.safeString("type").trim())
+                        if (subFrameType != GuildPolicyNative.EVENT_FRAME_HELLO_OK) {
                             dispatchSingleFrame(sub, serial, authGen)
                         }
                     }
@@ -729,13 +774,13 @@ class UserEventStreamClient internal constructor(
                 return
             }
 
-            "pong" -> {
+            GuildPolicyNative.EVENT_FRAME_PONG -> {
                 payload.optJSONObject("selfPresence")?.let {
                     deliverFrame(UserStreamEvent.PresenceBatch(listOf(OpenMeetingJsonParsers.parseUserPresence(it))))
                 }
             }
 
-            "session.kicked" -> {
+            GuildPolicyNative.EVENT_FRAME_SESSION_KICKED -> {
                 if (!isSupportedSessionEventFrame(root)) return
                 val reason = payload.safeString("reason", "duplicated_login")
                 synchronized(this@UserEventStreamClient) {
@@ -752,18 +797,18 @@ class UserEventStreamClient internal constructor(
                 return
             }
 
-            "session.devices_changed" -> {
+            GuildPolicyNative.EVENT_FRAME_SESSION_DEVICES_CHANGED -> {
                 if (!isSupportedSessionEventFrame(root)) return
                 val arr = payload.optJSONArray("activeSessions") ?: return
                 deliverFrame(UserStreamEvent.SessionDevicesChanged(OpenMeetingJsonParsers.parseActiveSessionArray(arr)))
             }
 
-            "contact.relation_updated" -> deliverFrame(UserStreamEvent.ContactRelationUpdated)
-            "contact.request_received" -> deliverFrame(UserStreamEvent.ContactRequestReceived)
-            "contact.request_handled" -> deliverFrame(UserStreamEvent.ContactRequestHandled)
-            "org.tree_updated" -> deliverFrame(UserStreamEvent.OrgTreeUpdated(payload.safeLong("treeVersion", 0L)))
-            "meeting.invited" -> deliverFrame(UserStreamEvent.MeetingInvited)
-            "presence.changed_batch" -> {
+            GuildPolicyNative.EVENT_FRAME_CONTACT_RELATION_UPDATED -> deliverFrame(UserStreamEvent.ContactRelationUpdated)
+            GuildPolicyNative.EVENT_FRAME_CONTACT_REQUEST_RECEIVED -> deliverFrame(UserStreamEvent.ContactRequestReceived)
+            GuildPolicyNative.EVENT_FRAME_CONTACT_REQUEST_HANDLED -> deliverFrame(UserStreamEvent.ContactRequestHandled)
+            GuildPolicyNative.EVENT_FRAME_ORG_TREE_UPDATED -> deliverFrame(UserStreamEvent.OrgTreeUpdated(payload.safeLong("treeVersion", 0L)))
+            GuildPolicyNative.EVENT_FRAME_MEETING_INVITED -> deliverFrame(UserStreamEvent.MeetingInvited)
+            GuildPolicyNative.EVENT_FRAME_PRESENCE_CHANGED_BATCH -> {
                 val arr = payload.optJSONArray("items") ?: return
                 val list = ArrayList<UserPresenceItem>(arr.length())
                 for (i in 0 until arr.length()) {
@@ -772,8 +817,8 @@ class UserEventStreamClient internal constructor(
                 if (list.isNotEmpty()) deliverFrame(UserStreamEvent.PresenceBatch(list))
             }
 
-            "call.incoming" -> deliverFrame(UserStreamEvent.CallIncoming(OpenMeetingJsonParsers.parseCallSession(payload)))
-            "call.accepted" -> {
+            GuildPolicyNative.EVENT_FRAME_CALL_INCOMING -> deliverFrame(UserStreamEvent.CallIncoming(OpenMeetingJsonParsers.parseCallSession(payload)))
+            GuildPolicyNative.EVENT_FRAME_CALL_ACCEPTED -> {
                 val accepted = OpenMeetingJsonParsers.parseAcceptCallResponse(payload)
                 val callId = accepted.session.callId.ifBlank { payload.safeString("callID") }.trim()
                 if (callId.isNotBlank()) {
@@ -781,15 +826,42 @@ class UserEventStreamClient internal constructor(
                 }
                 deliverFrame(UserStreamEvent.CallAccepted(accepted))
             }
-            "call.rejected" -> deliverFrame(UserStreamEvent.CallRejected(OpenMeetingJsonParsers.parseCallSession(payload)))
-            "call.cancelled" -> deliverFrame(UserStreamEvent.CallCancelled(OpenMeetingJsonParsers.parseCallSession(payload)))
-            "call.timeout" -> deliverFrame(UserStreamEvent.CallTimeout(OpenMeetingJsonParsers.parseCallSession(payload)))
-            "call.handled_elsewhere" -> deliverFrame(
+            GuildPolicyNative.EVENT_FRAME_CALL_REJECTED -> deliverFrame(UserStreamEvent.CallRejected(OpenMeetingJsonParsers.parseCallSession(payload)))
+            GuildPolicyNative.EVENT_FRAME_CALL_CANCELLED -> deliverFrame(UserStreamEvent.CallCancelled(OpenMeetingJsonParsers.parseCallSession(payload)))
+            GuildPolicyNative.EVENT_FRAME_CALL_TIMEOUT -> deliverFrame(UserStreamEvent.CallTimeout(OpenMeetingJsonParsers.parseCallSession(payload)))
+            GuildPolicyNative.EVENT_FRAME_CALL_HANDLED_ELSEWHERE -> deliverFrame(
                 UserStreamEvent.CallHandledElsewhere(
                     callId = payload.safeString("callID"),
                     action = payload.safeString("action"),
                     handledSessionId = payload.safeString("handledSessionID")
                 )
+            )
+            GuildPolicyNative.EVENT_FRAME_GUILD_JOINED -> deliverFrame(
+                UserStreamEvent.GuildJoined(GuildJsonParsers.parseGuildJoinedEvent(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_GUILD_LEFT -> deliverFrame(
+                UserStreamEvent.GuildLeft(GuildJsonParsers.parseGuildLeftEvent(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_GUILD_STRUCTURE_UPDATED -> deliverFrame(
+                UserStreamEvent.GuildStructureUpdated(GuildJsonParsers.parseGuildStructureUpdatedEvent(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_GUILD_MEMBER_ROLE_UPDATED -> deliverFrame(
+                UserStreamEvent.GuildMemberRoleUpdated(GuildJsonParsers.parseGuildMemberRoleUpdatedEvent(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_GUILD_VOICE_STATE_UPDATED -> deliverFrame(
+                UserStreamEvent.GuildVoiceStateUpdated(GuildJsonParsers.parseVoiceStateUpdatedEvent(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_CHANNEL_MESSAGE_CREATED -> deliverFrame(
+                UserStreamEvent.ChannelMessageCreated(GuildJsonParsers.parseChannelMessage(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_CHANNEL_MESSAGE_UPDATED -> deliverFrame(
+                UserStreamEvent.ChannelMessageUpdated(GuildJsonParsers.parseChannelMessage(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_CHANNEL_MESSAGE_DELETED -> deliverFrame(
+                UserStreamEvent.ChannelMessageDeleted(GuildJsonParsers.parseChannelMessageDeletedEvent(payload))
+            )
+            GuildPolicyNative.EVENT_FRAME_DM_MESSAGE_CREATED -> deliverFrame(
+                UserStreamEvent.DmMessageCreated(GuildJsonParsers.parseDmMessageCreatedEvent(payload))
             )
         }
         if (!frameDelivered && serial == connectionSerial.get() && authGen == activeAuthGen && seq > 0L) {

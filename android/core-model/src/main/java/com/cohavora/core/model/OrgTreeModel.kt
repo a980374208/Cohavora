@@ -164,7 +164,11 @@ object OrgTreeBuilder {
                 val dept = tree.deptById[deptId] ?: return false
                 val deptMatches = dept.name.lowercase().contains(q) || dept.path.lowercase().contains(q)
                 val memberMatches = resolvedMembersByDept[deptId].orEmpty().isNotEmpty()
-                val childMatches = tree.childrenByParent[deptId].orEmpty().any { computeMatch(it.deptId) }
+                // Populate keepBranch for every sibling, even after one branch matched.
+                var childMatches = false
+                for (child in tree.childrenByParent[deptId].orEmpty()) {
+                    if (computeMatch(child.deptId)) childMatches = true
+                }
                 val matched = deptMatches || memberMatches || childMatches
                 keepBranch[deptId] = matched
                 return matched

@@ -362,6 +362,7 @@ internal class RoomAgentTranslationQueue(
         val sourceLanguage: String,
         val isLocal: Boolean,
         val targetLanguage: String,
+        val speakerSid: String? = null,
     )
 
     private var config: RoomAgentTranslationConfig? = null

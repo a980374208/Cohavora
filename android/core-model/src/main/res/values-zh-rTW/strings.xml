@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">無法解析伺服器傳回的資料</string>
     <string name="model_err_code_fallback">錯誤碼 %1$d</string>
     <string name="model_dtmf_target_required">傳送 DTMF 撥號音須指定目標 SIP 與會者。</string>
+    <string name="model_ws_mode_meeting_title">會議模式</string>
+    <string name="model_ws_mode_channel_title">頻道模式</string>
+    <string name="model_ws_mode_meeting_sub">排程會議、即時視訊會議室、企業通訊錄與 AI 會議紀要</string>
+    <string name="model_ws_mode_channel_sub">常駐伺服器、低延遲語音頻道、高畫質螢幕分享舞台與私訊</string>
+    <string name="model_voice_input_vad">語音感應</string>
+    <string name="model_voice_input_ptt">按住說話 (PTT)</string>
+    <string name="model_dnd_15m">15 分鐘</string>
+    <string name="model_dnd_1h">1 小時</string>
+    <string name="model_dnd_8h">8 小時</string>
+    <string name="model_dnd_24h">24 小時</string>
+    <string name="model_dnd_until_off">直到我手動關閉</string>
 </resources>

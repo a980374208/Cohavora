@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Cố định bề mặt đục ở chế độ Đơn giản; có hiệu lực khi dùng hiệu ứng động</string>
     <string name="settings_search_panel_opacity_title">Độ mờ bảng điều khiển</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Điều chỉnh độ trong mờ của thẻ kính, thanh tiêu đề, ô nhập và thanh điều hướng (40%–100%)</string>
+    <string name="settings_ws_back_cd">Quay lại</string>
+    <string name="settings_ws_restart_pending">Chờ khởi động lại</string>
+    <string name="settings_ws_mode_title">Chế độ không gian làm việc ứng dụng</string>
+    <string name="settings_ws_mode_search_sub">Chuyển giữa Chế độ Cuộc họp và Chế độ Kênh cộng đồng (áp dụng sau khi khởi động lại)</string>
+    <string name="settings_ws_mode_select_hint">Chọn chế độ không gian làm việc khi khởi động</string>
+    <string name="settings_ws_mode_active_process">Đang dùng: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Đang làm việc</string>
+    <string name="settings_ws_mode_restart_notice">Đã đặt thành \"%1$s\". Khởi động lại ứng dụng để áp dụng; các cuộc họp hoặc kênh thoại đang hoạt động sẽ được ngắt kết nối an toàn trước.</string>
+    <string name="settings_ws_mode_restart_btn">Khởi động lại ứng dụng ngay</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Hiển thị nút camera trên bảng điều khiển kênh thoại</string>
+    <string name="settings_channel_show_camera_btn_sub">Nút này mặc định bị ẩn trong chế độ kênh. Hiển thị nút để bật hoặc tắt camera ngay trên bảng điều khiển.</string>
 </resources>

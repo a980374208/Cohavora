@@ -51,7 +51,11 @@ class MeetingForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
-        val extraTitle = intent?.getStringExtra(EXTRA_MEETING_TITLE)?.trim().orEmpty()
+        // A queued start may outlive its room or be delivered to a cold process.
+        val app = application as? CohavoraApplication
+        val room = app?.takeIf { it.isStartupReady }?.meetingEngine?.uiState?.value
+        val active = room?.isRealMeetingActive == true
+        val extraTitle = if (active) room?.meetingTitle?.trim().orEmpty() else ""
         val isDefaultTitle = extraTitle.isEmpty() ||
             extraTitle == "Cohavora Meeting" ||
             extraTitle == "Cohavora 会议" ||
@@ -62,7 +66,7 @@ class MeetingForegroundService : Service() {
         val notification = buildNotification(title)
         val wasForeground = foregroundActive
 
-        if (intent == null || intent.action == ACTION_STOP) {
+        if (intent?.action != ACTION_START || !active) {
             ensureForegroundBeforeStop(notification)
             stopSelfCleanly()
             return START_NOT_STICKY
@@ -216,7 +220,6 @@ class MeetingForegroundService : Service() {
         private const val CHANNEL_ID = "cohavora_meeting_ongoing"
         private const val NOTIFICATION_ID = 4201
         private const val ACTION_START = "com.cohavora.android.action.START_MEETING_FGS"
-        private const val ACTION_STOP = "com.cohavora.android.action.STOP_MEETING_FGS"
         private const val EXTRA_MEETING_TITLE = "meeting_title"
 
         @Volatile
@@ -253,16 +256,13 @@ class MeetingForegroundService : Service() {
 
         fun sync(context: Context, active: Boolean, title: String) {
             val appCtx = context.applicationContext
-            if (!active) {
-                runCatching {
-                    appCtx.stopService(Intent(appCtx, MeetingForegroundService::class.java))
-                }
-                return
-            }
-
-            val typeMask = resolveGrantedServiceTypeMask(appCtx)
+            val typeMask = if (active) resolveGrantedServiceTypeMask(appCtx) else 0
             val inForeground = (appCtx as? CohavoraApplication)?.appInForeground?.value ?: true
-            if (!shouldStartMeetingForegroundService(Build.VERSION.SDK_INT, true, typeMask, isRunning, inForeground)) {
+            if (!shouldStartMeetingForegroundService(Build.VERSION.SDK_INT, active, typeMask, isRunning, inForeground)) {
+                // A running service can lose its last permitted capture type.
+                if (!active || isRunning) {
+                    runCatching { appCtx.stopService(Intent(appCtx, MeetingForegroundService::class.java)) }
+                }
                 return
             }
 

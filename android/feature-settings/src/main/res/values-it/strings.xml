@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Fissato su superfici opache in modalità Semplice; ha effetto con gli effetti dinamici</string>
     <string name="settings_search_panel_opacity_title">Opacità pannello</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Regola la traslucenza di schede effetto vetro, intestazioni, campi di testo e barra di navigazione (40%–100%)</string>
+    <string name="settings_ws_back_cd">Indietro</string>
+    <string name="settings_ws_restart_pending">Riavvio in attesa</string>
+    <string name="settings_ws_mode_title">Modalità area di lavoro dell\'applicazione</string>
+    <string name="settings_ws_mode_search_sub">Passa tra Modalità Riunione e Modalità Canale Community (attivo al riavvio)</string>
+    <string name="settings_ws_mode_select_hint">Seleziona modalità area di lavoro all\'avvio</string>
+    <string name="settings_ws_mode_active_process">Attivo: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Attivo</string>
+    <string name="settings_ws_mode_restart_notice">Impostato su «%1$s». Riavvia l\'app per applicare; eventuali riunioni o canali vocali attivi verranno prima disconnessi correttamente.</string>
+    <string name="settings_ws_mode_restart_btn">Riavvia app ora</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Mostra il pulsante della videocamera nel pannello del canale vocale</string>
+    <string name="settings_channel_show_camera_btn_sub">Nella modalità canale il pulsante è nascosto per impostazione predefinita. Mostralo per attivare o disattivare la videocamera dal pannello.</string>
 </resources>

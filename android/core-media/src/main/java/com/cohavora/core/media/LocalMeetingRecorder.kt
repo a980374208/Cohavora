@@ -50,7 +50,7 @@ class LocalMeetingRecorder private constructor(
     internal interface NativeBridge {
         fun create(): Long
         fun destroy(handle: Long)
-        fun start(handle: Long, filePath: String, enableBackgroundThread: Boolean, frameMs: Int): String?
+        fun tryStart(handle: Long, filePath: String, enableBackgroundThread: Boolean, frameMs: Int): Boolean
         fun pause(handle: Long): Boolean
         fun resume(handle: Long): Boolean
         fun feedLocalPcm(handle: Long, pcm: ShortArray, length: Int, sampleRate: Int, channels: Int)
@@ -82,12 +82,12 @@ class LocalMeetingRecorder private constructor(
     private object DefaultNativeBridge : NativeBridge {
         override fun create(): Long = LocalMeetingRecorderNative.nativeCreate()
         override fun destroy(handle: Long) = LocalMeetingRecorderNative.nativeDestroy(handle)
-        override fun start(
+        override fun tryStart(
             handle: Long,
             filePath: String,
             enableBackgroundThread: Boolean,
             frameMs: Int
-        ): String? = LocalMeetingRecorderNative.nativeStart(handle, filePath, enableBackgroundThread, frameMs)
+        ): Boolean = LocalMeetingRecorderNative.nativeTryStart(handle, filePath, enableBackgroundThread, frameMs)
 
         override fun pause(handle: Long): Boolean = LocalMeetingRecorderNative.nativePause(handle)
         override fun resume(handle: Long): Boolean = LocalMeetingRecorderNative.nativeResume(handle)
@@ -146,8 +146,11 @@ class LocalMeetingRecorder private constructor(
                     )
                     throw IOException(err)
                 }
-                val startErr = try {
-                    bridge.start(h, file.absolutePath, enableBackgroundThread, frameMs)
+                try {
+                    if (!bridge.tryStart(h, file.absolutePath, enableBackgroundThread, frameMs)) {
+                        val detail = bridge.snapshot(h)?.getOrNull(1) as? String
+                        throw IOException(detail?.takeIf { it.isNotBlank() } ?: "Failed to start local meeting recorder")
+                    }
                 } catch (t: Throwable) {
                     runCatching { bridge.destroy(h) }
                     lastSnapshot = BackendSnapshot(
@@ -155,14 +158,6 @@ class LocalMeetingRecorder private constructor(
                         lastError = t.message ?: t.javaClass.simpleName
                     )
                     throw t
-                }
-                if (!startErr.isNullOrEmpty()) {
-                    runCatching { bridge.destroy(h) }
-                    lastSnapshot = BackendSnapshot(
-                        state = LocalMeetingRecorderNative.STATE_ERROR,
-                        lastError = startErr
-                    )
-                    throw IOException(startErr)
                 }
                 handleLock.writeLock().withLock {
                     nativeHandle = h
@@ -240,7 +235,7 @@ class LocalMeetingRecorder private constructor(
                 return lastSnapshot
             }
             // Finalize C++ recorder before acquiring writeLock so any in-flight feed exits immediately.
-            val finalSnap = runCatching { parseSnapshot(bridge.stop(h)) }
+            val finalSnap = runCatching { parseSnapshot(bridge.stop(h), finalizing = true) }
                 .getOrElse { ex ->
                     BackendSnapshot(
                         state = LocalMeetingRecorderNative.STATE_ERROR,
@@ -255,19 +250,22 @@ class LocalMeetingRecorder private constructor(
             finalSnap
         }
 
-        private fun parseSnapshot(raw: Array<Any?>?): BackendSnapshot {
-            if (raw == null || raw.size < 2) {
-                return lastSnapshot
-            }
-            val scalars = raw[0] as? LongArray
-            val err = (raw[1] as? String)?.takeIf { it.isNotEmpty() }
-            return if (scalars != null && scalars.size >= 4) {
+        private fun parseSnapshot(raw: Array<Any?>?, finalizing: Boolean = false): BackendSnapshot {
+            val scalars = raw?.getOrNull(0) as? LongArray
+            val err = (raw?.getOrNull(1) as? String)?.takeIf { it.isNotEmpty() }
+            return if (raw != null && raw.size >= 2 && scalars != null && scalars.size >= 4) {
                 BackendSnapshot(
                     state = scalars[0].toInt(),
                     durationMs = maxOf(0L, scalars[1]),
                     bytesWritten = maxOf(0L, scalars[2]),
                     droppedSamples = maxOf(0L, scalars[3]),
                     lastError = err
+                )
+            } else if (finalizing) {
+                // A cached progress report cannot attest that the WAV header was finalized.
+                lastSnapshot.copy(
+                    state = LocalMeetingRecorderNative.STATE_ERROR,
+                    lastError = err ?: "Failed to finalize local meeting recorder"
                 )
             } else {
                 lastSnapshot.copy(lastError = err ?: lastSnapshot.lastError)

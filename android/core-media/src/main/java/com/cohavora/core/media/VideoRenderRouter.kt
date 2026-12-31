@@ -1160,6 +1160,8 @@ class VideoRenderRouter(
         return glContextHandle
     }
 
+    internal fun discardFrame(frameHandle: Long) = releaseCpuSync(frameHandle)
+
     private fun releaseCpuSync(frameHandle: Long) {
         if (frameHandle != 0L) {
             frameBackend.releaseFrame(frameHandle, 0, 0L, 0L, -1)

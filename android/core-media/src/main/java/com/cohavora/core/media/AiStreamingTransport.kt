@@ -84,7 +84,7 @@ object AiStreamingTransport {
     private const val MAX_SSE_EVENT_BYTES = 2 * 1024 * 1024
     private const val ANTHROPIC_API_VERSION = "2023-06-01"
 
-    private data class RequestTimeoutConfig(
+    internal data class RequestTimeoutConfig(
         val connectTimeoutMs: Int,
         val idleTimeoutMs: Int,
     )
@@ -329,6 +329,11 @@ object AiStreamingTransport {
         return resolvedText.trim()
     }
 
+    internal fun requestTimeouts(request: Request): RequestTimeoutConfig =
+        request.tag(RequestTimeoutConfig::class.java) ?: RequestTimeoutConfig(
+            AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS, AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS
+        )
+
     fun executeStream(
         request: Request,
         protocol: AiProtocolDialect,
@@ -338,13 +343,13 @@ object AiStreamingTransport {
         onDelta: (StreamDelta) -> Unit,
         onComplete: (Result<StreamCompletedMessage>) -> Unit,
     ): () -> Unit {
-        val timeoutCfg = request.tag(RequestTimeoutConfig::class.java)
+        val timeoutCfg = requestTimeouts(request)
         return executeStream(
             request = request,
             protocol = protocol,
             apiKey = apiKey,
-            connectTimeoutMs = timeoutCfg?.connectTimeoutMs ?: AiAgentProfile.DEFAULT_CONNECT_TIMEOUT_MS,
-            idleTimeoutMs = timeoutCfg?.idleTimeoutMs ?: AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS,
+            connectTimeoutMs = timeoutCfg.connectTimeoutMs,
+            idleTimeoutMs = timeoutCfg.idleTimeoutMs,
             callFactory = callFactory,
             enableFollowupExtraction = enableFollowupExtraction,
             onDelta = onDelta,

@@ -200,6 +200,7 @@ import com.cohavora.core.model.ResolvedAppLanguage
 import com.cohavora.core.model.UserProfileDetail
 import com.cohavora.core.model.VideoCodecPreference
 import com.cohavora.core.model.CameraVideoPreset
+import com.cohavora.core.model.WorkspaceMode
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -536,6 +537,13 @@ fun SettingsScreen(
     onAcquirePreviewVideoSource: ((width: Int, height: Int) -> Long)? = null,
     onReleasePreviewVideoSource: ((Long) -> Unit)? = null,
     suppressInlineCameraPreview: Boolean = false,
+    activeWorkspaceMode: WorkspaceMode = WorkspaceMode.MEETING,
+    needsWorkspaceModeRestart: Boolean = false,
+    onSelectWorkspaceMode: (WorkspaceMode) -> Unit = { mode ->
+        onUpdateSettings { it.copy(configuredWorkspaceMode = mode) }
+    },
+    onRestartForWorkspaceMode: () -> Unit = {},
+    onReturnToWorkspaceRoot: (() -> Unit)? = null,
 ) {
     val p = CohavoraThemeTokens.palette
     val currentLanguage = LocalAppLanguage.current
@@ -680,10 +688,21 @@ fun SettingsScreen(
     var modelFilterQuery by remember { mutableStateOf("") }
     var activeFetchCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
     var fetchEpoch by remember { mutableIntStateOf(0) }
-    var lastCachedEndpoint by remember { mutableStateOf(activeProfile.endpoint) }
-    var lastCachedProfileId by remember { mutableStateOf(activeProfile.id) }
-    var lastCachedProtocol by remember { mutableStateOf(activeProfile.protocol) }
-    var lastAutoFetchSignature by remember { mutableStateOf<String?>(null) }
+    var chatModelEditRevision by remember { mutableIntStateOf(0) }
+    val editChatModel: (String) -> Unit = { model ->
+        chatModelEditRevision++
+        onUpdateActiveAiProfile { it.copy(model = model) }
+    }
+    // Scope results and caches to the exact request inputs. A model edit
+    // changes only the permission to fill the field, not the catalog.
+    val effectiveChatKeyForFetch = draftAiApiKey.trim().ifBlank { aiAssistantApiKey.trim() }
+    val chatCatalogSource = remember(
+        activeProfile.id, activeProfile.endpoint, activeProfile.protocol, effectiveChatKeyForFetch,
+        activeProfile.customHeaders, activeProfile.connectTimeoutMs, activeProfile.idleTimeoutMs,
+    ) { Any() }
+    val latestChatCatalogSource by rememberUpdatedState(chatCatalogSource)
+    var lastCachedChatSource by remember { mutableStateOf(chatCatalogSource) }
+    var lastAutoFetchSource by remember { mutableStateOf<Any?>(null) }
 
     val cancelInFlightModelFetch = {
         fetchEpoch++
@@ -692,15 +711,10 @@ fun SettingsScreen(
         fetchingModels = false
     }
 
-    LaunchedEffect(activeProfile.id, activeProfile.endpoint, activeProfile.protocol) {
-        if (activeProfile.endpoint != lastCachedEndpoint ||
-            activeProfile.id != lastCachedProfileId ||
-            activeProfile.protocol != lastCachedProtocol
-        ) {
-            lastCachedEndpoint = activeProfile.endpoint
-            lastCachedProfileId = activeProfile.id
-            lastCachedProtocol = activeProfile.protocol
-            lastAutoFetchSignature = null
+    LaunchedEffect(chatCatalogSource) {
+        if (chatCatalogSource !== lastCachedChatSource) {
+            lastCachedChatSource = chatCatalogSource
+            lastAutoFetchSource = null
             cancelInFlightModelFetch()
             fetchedModels = emptyList()
             fetchedCapabilities = emptyMap()
@@ -722,7 +736,7 @@ fun SettingsScreen(
     var speechModelFilterQuery by remember { mutableStateOf("") }
     var activeSpeechFetchCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
     var speechFetchEpoch by remember { mutableIntStateOf(0) }
-    var lastSpeechAutoFetchSignature by remember { mutableStateOf<String?>(null) }
+    var lastSpeechAutoFetchSource by remember { mutableStateOf<Any?>(null) }
 
     val effectiveSpeechSourceMode = settings.aiSpeechSourceMode
     val effectiveSpeechOwnerId = if (effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
@@ -761,10 +775,13 @@ fun SettingsScreen(
     }
     val effectiveSpeechIdleTimeoutMs = activeSpeechProfile.idleTimeoutMs
 
-    var lastCachedSpeechSourceMode by remember { mutableStateOf(effectiveSpeechSourceMode) }
-    var lastCachedSpeechOwnerId by remember { mutableStateOf(effectiveSpeechOwnerId) }
-    var lastCachedSpeechEndpoint by remember { mutableStateOf(effectiveSpeechEndpoint) }
-    var lastCachedSpeechProtocol by remember { mutableStateOf(effectiveSpeechProtocol) }
+    val speechCatalogSource = remember(
+        effectiveSpeechSourceMode, effectiveSpeechOwnerId, effectiveSpeechEndpoint, effectiveSpeechProtocol,
+        effectiveSpeechKeyForFetch, effectiveSpeechHeadersForFetch, effectiveSpeechConnectTimeoutMs,
+        effectiveSpeechIdleTimeoutMs,
+    ) { Any() }
+    val latestSpeechCatalogSource by rememberUpdatedState(speechCatalogSource)
+    var lastCachedSpeechSource by remember { mutableStateOf(speechCatalogSource) }
 
     val cancelInFlightSpeechModelFetch = {
         speechFetchEpoch++
@@ -773,38 +790,20 @@ fun SettingsScreen(
         fetchingSpeechModels = false
     }
 
-    LaunchedEffect(
-        effectiveSpeechSourceMode,
-        effectiveSpeechOwnerId,
-        effectiveSpeechEndpoint,
-        effectiveSpeechProtocol,
-    ) {
-        if (effectiveSpeechSourceMode != lastCachedSpeechSourceMode ||
-            effectiveSpeechOwnerId != lastCachedSpeechOwnerId ||
-            effectiveSpeechEndpoint != lastCachedSpeechEndpoint ||
-            effectiveSpeechProtocol != lastCachedSpeechProtocol
-        ) {
-            lastCachedSpeechSourceMode = effectiveSpeechSourceMode
-            lastCachedSpeechOwnerId = effectiveSpeechOwnerId
-            lastCachedSpeechEndpoint = effectiveSpeechEndpoint
-            lastCachedSpeechProtocol = effectiveSpeechProtocol
-            lastSpeechAutoFetchSignature = null
+    LaunchedEffect(speechCatalogSource) {
+        if (speechCatalogSource !== lastCachedSpeechSource) {
+            lastCachedSpeechSource = speechCatalogSource
+            lastSpeechAutoFetchSource = null
             cancelInFlightSpeechModelFetch()
             val canReuseChatSpeechCache =
                 effectiveSpeechSourceMode == AiSpeechSourceMode.FollowChat &&
                     hasFetchedChatSpeechModels &&
-                    activeProfile.id == lastCachedProfileId &&
-                    activeProfile.endpoint == lastCachedEndpoint &&
-                    activeProfile.protocol == lastCachedProtocol
+                    chatCatalogSource === lastCachedChatSource
             if (canReuseChatSpeechCache) {
                 fetchedSpeechModels = fetchedChatSpeechModels
                 hasFetchedSpeechModels = true
                 speechModelFetchError = null
-                val ep = effectiveSpeechEndpoint.trim()
-                if (ep.isNotEmpty()) {
-                    lastSpeechAutoFetchSignature =
-                        "${effectiveSpeechSourceMode.name}|$effectiveSpeechOwnerId|$ep|${effectiveSpeechProtocol.wireId}|${effectiveSpeechKeyForFetch.hashCode()}|${effectiveSpeechHeadersForFetch.hashCode()}"
-                }
+                lastSpeechAutoFetchSource = speechCatalogSource
             } else {
                 fetchedSpeechModels = emptyList()
                 hasFetchedSpeechModels = false
@@ -1193,23 +1192,23 @@ fun SettingsScreen(
         }
     }
 
-    val runFetchModels: (openPickerOnSuccess: Boolean, silentOnError: Boolean) -> Unit = { openPickerOnSuccess, silentOnError ->
+    val runFetchModels: (manual: Boolean, requestedRevision: Int) -> Unit = { manual, requestedRevision ->
         val profileSnapshot = latestSettings.activeAiProfile()
         val ep = profileSnapshot.endpoint.trim()
-        val committedKey = if (!silentOnError) commitPendingChatApiKey() else null
+        val committedKey = if (manual) commitPendingChatApiKey() else null
         val keyForFetch = committedKey ?: latestDraftAiApiKey.trim().ifBlank { latestAiAssistantApiKey.trim() }
         if (ep.isEmpty()) {
-            if (!silentOnError) {
+            if (manual) {
                 modelFetchError = AppStrings.get(S.settings_ai_endpoint_required)
             }
         } else if (!AiModelCapabilitiesResolver.isAllowedAiEndpointUri(ep)) {
-            if (!silentOnError) {
+            if (manual) {
                 modelFetchError = AppStrings.get(S.settings_ai_invalid_url_hint)
             }
         } else {
             val resolved = runCatching { AiModelCatalogClient.resolveModelsUrl(ep, profileSnapshot.protocol) }
             if (resolved.isFailure) {
-                if (!silentOnError) {
+                if (manual) {
                     modelFetchError = resolved.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
                         ?: AppStrings.get(S.settings_ai_invalid_url_for_models)
                 }
@@ -1219,7 +1218,7 @@ fun SettingsScreen(
                 activeFetchCancel?.invoke()
                 activeFetchCancel = null
                 fetchingModels = true
-                if (!silentOnError) {
+                if (manual) {
                     modelFetchError = null
                 }
                 val cancelFn = AiModelCatalogClient.fetchModels(
@@ -1234,6 +1233,7 @@ fun SettingsScreen(
                             if (reqEpoch != fetchEpoch) return@postToMain
                             fetchingModels = false
                             activeFetchCancel = null
+                            if (chatCatalogSource !== latestChatCatalogSource) return@postToMain
                             result.onSuccess { catalog ->
                                 fetchedModels = catalog.models
                                 fetchedCapabilities = catalog.capabilities
@@ -1243,41 +1243,28 @@ fun SettingsScreen(
                                 hasFetchedModels = true
                                 modelFetchError = null
                                 val liveNow = latestSettings
-                                if (liveNow.aiSpeechSourceMode == AiSpeechSourceMode.FollowChat &&
-                                    liveNow.activeAiProfile().id == profileSnapshot.id &&
-                                    liveNow.activeAiProfile().endpoint.trim() == ep &&
-                                    liveNow.activeAiProfile().protocol == profileSnapshot.protocol
-                                ) {
+                                if (liveNow.aiSpeechSourceMode == AiSpeechSourceMode.FollowChat) {
                                     fetchedSpeechModels = catalog.speechModels
                                     hasFetchedSpeechModels = true
                                     speechModelFetchError = null
-                                    lastSpeechAutoFetchSignature =
-                                        "${AiSpeechSourceMode.FollowChat.name}|chat:${profileSnapshot.id}|$ep|${profileSnapshot.protocol.wireId}|${keyForFetch.hashCode()}|${profileSnapshot.customHeaders.hashCode()}"
+                                    lastSpeechAutoFetchSource = latestSpeechCatalogSource
                                 }
                                 if (catalog.models.isNotEmpty()) {
-                                    val liveProfile = latestSettings.activeAiProfile()
-                                    val curModel = liveProfile.model.trim()
-                                    if (liveProfile.id == profileSnapshot.id &&
-                                        (curModel.isEmpty() || catalog.models.none { it == curModel })
-                                    ) {
+                                    fun canFill(current: AiAgentProfile) = canFillChatModelFromCatalog(
+                                        profileSnapshot, current, requestedRevision, chatModelEditRevision
+                                    )
+                                    if (canFill(liveNow.activeAiProfile())) {
                                         onUpdateActiveAiProfile { cur ->
-                                            val latestModel = cur.model.trim()
-                                            if (cur.id == profileSnapshot.id &&
-                                                (latestModel.isEmpty() || catalog.models.none { it == latestModel })
-                                            ) {
-                                                cur.copy(model = catalog.models.first())
-                                            } else {
-                                                cur
-                                            }
+                                            if (canFill(cur)) cur.copy(model = catalog.models.first()) else cur
                                         }
                                     }
-                                    if (openPickerOnSuccess) {
+                                    if (manual && requestedRevision == chatModelEditRevision) {
                                         modelFilterQuery = ""
                                         activePicker = SettingsPickerSheet.AiModel
                                     }
                                 }
                             }.onFailure { err ->
-                                if (!silentOnError) {
+                                if (manual) {
                                     modelFetchError = err.message?.takeIf { it.isNotBlank() }
                                         ?: AppStrings.get(S.settings_ai_fetch_failed)
                                 }
@@ -1292,18 +1279,7 @@ fun SettingsScreen(
         }
     }
 
-    val effectiveChatKeyForFetch = draftAiApiKey.trim().ifBlank { aiAssistantApiKey.trim() }
-    LaunchedEffect(
-        activeDetailPage,
-        aiSubTab,
-        activeProfile.id,
-        activeProfile.endpoint,
-        activeProfile.protocol,
-        effectiveChatKeyForFetch,
-        activeProfile.customHeaders,
-        activeProfile.connectTimeoutMs,
-        activeProfile.idleTimeoutMs,
-    ) {
+    LaunchedEffect(activeDetailPage, aiSubTab, chatCatalogSource) {
         if (activeDetailPage != SettingsPage.AiAssistant || aiSubTab != AiSubTab.Config) {
             return@LaunchedEffect
         }
@@ -1319,15 +1295,16 @@ fun SettingsScreen(
             isLoopbackAiEndpoint(ep)
         if (!keyOk) return@LaunchedEffect
 
-        val sig = "${activeProfile.id}|$ep|${activeProfile.protocol.wireId}|${effectiveChatKeyForFetch.hashCode()}|${activeProfile.customHeaders.hashCode()}"
-        if (sig == lastAutoFetchSignature && hasFetchedModels) return@LaunchedEffect
-
+        if (chatCatalogSource === lastAutoFetchSource && hasFetchedModels) return@LaunchedEffect
+        val requestedRevision = chatModelEditRevision
+        val pendingEpoch = fetchEpoch
         delay(750L)
-        lastAutoFetchSignature = sig
-        runFetchModels(false, true)
+        if (pendingEpoch != fetchEpoch || fetchingModels) return@LaunchedEffect
+        lastAutoFetchSource = chatCatalogSource
+        runFetchModels(false, requestedRevision)
     }
 
-    val runFetchSpeechModels: (manualTrigger: Boolean, autoCorrectIfMissing: Boolean) -> Unit = { manualTrigger, autoCorrectIfMissing ->
+    val runFetchSpeechModels: (manualTrigger: Boolean) -> Unit = { manualTrigger ->
         val curSettings = latestSettings
         val sourceModeSnapshot = curSettings.aiSpeechSourceMode
         val chatSnapshot = curSettings.activeAiProfile()
@@ -1417,6 +1394,7 @@ fun SettingsScreen(
                             if (reqEpoch != speechFetchEpoch) return@postToMain
                             fetchingSpeechModels = false
                             activeSpeechFetchCancel = null
+                            if (speechCatalogSource !== latestSpeechCatalogSource) return@postToMain
                             result.onSuccess { catalog ->
                                 fetchedSpeechModels = catalog.models
                                 hasFetchedSpeechModels = true
@@ -1429,16 +1407,6 @@ fun SettingsScreen(
                                     ) {
                                         fetchedChatSpeechModels = catalog.models
                                         hasFetchedChatSpeechModels = true
-                                    }
-                                }
-                                if (autoCorrectIfMissing && catalog.models.isNotEmpty()) {
-                                    val liveSpeech = latestSettings.activeAiSpeechProfile()
-                                    val curModel = liveSpeech.model.trim()
-                                    if (liveSpeech.id == speechSnapshot.id &&
-                                        curModel.isNotEmpty() &&
-                                        catalog.models.none { it.equals(curModel, ignoreCase = true) }
-                                    ) {
-                                        onSaveAiSpeechProfile(liveSpeech.copy(model = catalog.models.first()))
                                     }
                                 }
                             }.onFailure { err ->
@@ -1470,19 +1438,7 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(
-        currentPage,
-        activeDetailPage,
-        aiSubTab,
-        effectiveSpeechSourceMode,
-        effectiveSpeechOwnerId,
-        effectiveSpeechEndpoint,
-        effectiveSpeechProtocol,
-        effectiveSpeechKeyForFetch,
-        effectiveSpeechHeadersForFetch,
-        effectiveSpeechConnectTimeoutMs,
-        effectiveSpeechIdleTimeoutMs,
-    ) {
+    LaunchedEffect(currentPage, activeDetailPage, aiSubTab, speechCatalogSource) {
         if (currentPage != SettingsPage.AiAssistant && activeDetailPage != SettingsPage.AiAssistant) {
             return@LaunchedEffect
         }
@@ -1499,13 +1455,14 @@ fun SettingsScreen(
             isLoopbackAiEndpoint(ep)
         if (!keyOk) return@LaunchedEffect
 
-        val sig = "${effectiveSpeechSourceMode.name}|$effectiveSpeechOwnerId|$ep|${effectiveSpeechProtocol.wireId}|${effectiveSpeechKeyForFetch.hashCode()}|${effectiveSpeechHeadersForFetch.hashCode()}"
-        if (sig == lastSpeechAutoFetchSignature && hasFetchedSpeechModels) return@LaunchedEffect
-        if (aiSubTab != AiSubTab.Speech && sig == lastSpeechAutoFetchSignature) return@LaunchedEffect
-
+        if (speechCatalogSource === lastSpeechAutoFetchSource &&
+            (hasFetchedSpeechModels || aiSubTab != AiSubTab.Speech)
+        ) return@LaunchedEffect
+        val pendingEpoch = speechFetchEpoch
         delay(750L)
-        lastSpeechAutoFetchSignature = sig
-        runFetchSpeechModels(false, false)
+        if (pendingEpoch != speechFetchEpoch || fetchingSpeechModels) return@LaunchedEffect
+        lastSpeechAutoFetchSource = speechCatalogSource
+        runFetchSpeechModels(false)
     }
 
     LaunchedEffect(effectiveChatKeyForFetch) {
@@ -1550,7 +1507,27 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(tr(SettingsPage.Root.titleRef), color = p.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (onReturnToWorkspaceRoot != null) {
+                            IconButton(
+                                onClick = onReturnToWorkspaceRoot,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag(CohavoraTestTags.SETTINGS_BACK_BTN)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = tr(S.settings_ws_back_cd),
+                                    tint = p.text,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Text(tr(SettingsPage.Root.titleRef), color = p.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    }
                     StatusBadgePill(
                         text = if (kernelDiag.loaded) {
                             tr(S.settings_kernel_abi_badge, kernelDiag.abiTag)
@@ -1806,7 +1783,16 @@ fun SettingsScreen(
                         SectionLabel(tr(S.settings_section_meeting_prefs))
                         CohavoraCard(cornerRadius = 18.dp, contentPadding = PaddingValues(0.dp)) {
                             val appearanceLabel = appearanceDisplayName(settings.appearanceMode)
-                            val generalSummary = if (settings.autoMicOnJoin) {
+                            val modePrefix = if (needsWorkspaceModeRestart) {
+                                tr(
+                                    S.settings_ws_mode_summary_pending,
+                                    tr(settings.configuredWorkspaceMode.titleRef),
+                                    tr(S.settings_ws_restart_pending)
+                                )
+                            } else {
+                                tr(activeWorkspaceMode.titleRef)
+                            }
+                            val generalSummary = "$modePrefix · " + if (settings.autoMicOnJoin) {
                                 tr(S.settings_general_summary_with_automic, appearanceLabel)
                             } else {
                                 appearanceLabel
@@ -2079,6 +2065,152 @@ fun SettingsScreen(
             ) {
                 when (page) {
                     SettingsPage.General -> {
+                        item(key = "workspace_mode") {
+                            SectionLabel(tr(S.settings_ws_mode_title))
+                            HighlightCard(
+                                highlighted = highlightedItemId == "workspace_mode",
+                                cornerRadius = 18.dp,
+                                contentPadding = PaddingValues(14.dp),
+                                modifier = Modifier.testTag(CohavoraTestTags.SETTINGS_WORKSPACE_MODE_CARD)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = tr(S.settings_ws_mode_select_hint),
+                                            color = p.textSub,
+                                            fontSize = 12.sp
+                                        )
+                                        StatusBadgePill(
+                                            text = tr(S.settings_ws_mode_active_process, tr(activeWorkspaceMode.titleRef)),
+                                            tone = if (needsWorkspaceModeRestart) BadgeTone.Warning else BadgeTone.Success
+                                        )
+                                    }
+
+                                    WorkspaceMode.entries.forEach { option ->
+                                        val isSelected = settings.configuredWorkspaceMode == option
+                                        val isProcessActive = activeWorkspaceMode == option
+                                        val tag = if (option == WorkspaceMode.MEETING) {
+                                            CohavoraTestTags.SETTINGS_WORKSPACE_MODE_MEETING
+                                        } else {
+                                            CohavoraTestTags.SETTINGS_WORKSPACE_MODE_CHANNEL
+                                        }
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable { onSelectWorkspaceMode(option) }
+                                                .testTag(tag)
+                                                .semantics { selected = isSelected },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (isSelected) p.accentSoft else p.surfaceAlt.copy(alpha = 0.6f),
+                                            border = BorderStroke(
+                                                width = if (isSelected) 1.5.dp else 1.dp,
+                                                color = if (isSelected) p.accent else p.border
+                                            )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = tr(option.titleRef),
+                                                            color = p.text,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 14.sp
+                                                        )
+                                                        if (isProcessActive) {
+                                                            StatusBadgePill(
+                                                                text = tr(S.settings_ws_mode_active_badge),
+                                                                tone = BadgeTone.Success
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.height(3.dp))
+                                                    Text(
+                                                        text = tr(option.subtitleRef),
+                                                        color = p.textSub,
+                                                        fontSize = 11.5.sp,
+                                                        lineHeight = 16.sp
+                                                    )
+                                                }
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = p.accent,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (needsWorkspaceModeRestart) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag(CohavoraTestTags.SETTINGS_WORKSPACE_RESTART_BANNER),
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = p.warningSoft,
+                                            border = BorderStroke(1.dp, p.warning.copy(alpha = 0.55f))
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Info,
+                                                        contentDescription = null,
+                                                        tint = p.warning,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                    Text(
+                                                        text = tr(
+                                                            S.settings_ws_mode_restart_notice,
+                                                            tr(settings.configuredWorkspaceMode.titleRef)
+                                                        ),
+                                                        color = p.warning,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        lineHeight = 16.5.sp
+                                                    )
+                                                }
+                                                CohavoraPrimaryButton(
+                                                    text = tr(S.settings_ws_mode_restart_btn),
+                                                    height = 38.dp,
+                                                    onClick = onRestartForWorkspaceMode,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag(CohavoraTestTags.SETTINGS_WORKSPACE_RESTART_BTN)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item(key = "appearance_mode") {
                             SectionLabel(tr(S.settings_appearance_section))
                             HighlightCard(
@@ -2813,6 +2945,17 @@ fun SettingsScreen(
                                             { v -> onUpdateSettings { it.copy(camMirror = v) } }
                                         )
                                     }
+                                    if (activeWorkspaceMode == WorkspaceMode.CHANNEL) {
+                                        HorizontalDivider(color = p.border)
+                                        HighlightRow(highlighted = highlightedItemId == "channel_show_camera_btn") {
+                                            CohavoraSwitchRow(
+                                                tr(S.settings_channel_show_camera_btn_title),
+                                                tr(S.settings_channel_show_camera_btn_sub),
+                                                settings.showChannelCameraButton,
+                                                { v -> onUpdateSettings { it.copy(showChannelCameraButton = v) } }
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -3278,12 +3421,13 @@ fun SettingsScreen(
                                         modelFilterQuery = ""
                                         activePicker = SettingsPickerSheet.AiModel
                                     },
+                                    onEditModel = editChatModel,
                                     onOpenInfo = { titleRef, bodyRef -> activeAiInfoDialog = titleRef to bodyRef },
                                     onUpdateActiveProfile = onUpdateActiveAiProfile,
                                     onSaveApiKey = onSaveAiApiKey,
                                     onClearApiKey = onClearAiApiKey,
                                     onChangeKeyStoragePolicy = onChangeAiKeyStoragePolicy,
-                                    onRefreshModels = { runFetchModels(true, false) },
+                                    onRefreshModels = { runFetchModels(true, chatModelEditRevision) },
                                     onProbeConnection = {
                                         val committed = commitPendingChatApiKey()
                                         val overrideKey = committed ?: draftAiApiKey.trim().takeIf { it.isNotEmpty() }
@@ -3374,10 +3518,10 @@ fun SettingsScreen(
                                         speechModelFilterQuery = ""
                                         activePicker = SettingsPickerSheet.AiSpeechModel
                                         if (!hasFetchedSpeechModels && !fetchingSpeechModels) {
-                                            runFetchSpeechModels(false, false)
+                                            runFetchSpeechModels(false)
                                         }
                                     },
-                                    onRefreshSpeechModels = { runFetchSpeechModels(true, false) },
+                                    onRefreshSpeechModels = { runFetchSpeechModels(true) },
                                     onSaveSpeechProfile = onSaveAiSpeechProfile,
                                     onSaveSpeechKey = onSaveAiSpeechKey,
                                     onClearSpeechKey = onClearAiSpeechKey,
@@ -4004,6 +4148,7 @@ fun SettingsScreen(
                                 subtitle = preset.subtitle,
                                 selected = matched?.id == preset.id,
                                 onClick = {
+                                    chatModelEditRevision++
                                     onUpdateActiveAiProfile {
                                         it.copy(
                                             protocol = preset.protocol,
@@ -4276,7 +4421,7 @@ fun SettingsScreen(
                             modelFilterQuery = modelFilterQuery,
                             onFilterChange = { modelFilterQuery = it },
                             onSelectModel = { modelId ->
-                                onUpdateActiveAiProfile { it.copy(model = modelId) }
+                                editChatModel(modelId)
                                 activePicker = null
                             },
                             onClose = { activePicker = null },
@@ -4302,7 +4447,7 @@ fun SettingsScreen(
                             speechModelFetchError = speechModelFetchError,
                             filterQuery = speechModelFilterQuery,
                             onFilterChange = { speechModelFilterQuery = it },
-                            onRefreshModels = { runFetchSpeechModels(true, false) },
+                            onRefreshModels = { runFetchSpeechModels(true) },
                             onSelectModel = { chosenModel ->
                                 onSaveAiSpeechProfile(sheetActiveSpeechProfile.copy(model = chosenModel))
                                 activePicker = null
@@ -4603,7 +4748,7 @@ private fun subPageScrollKeys(
     aboutSubTab: AboutSubTab
 ): List<String> = when (page) {
     SettingsPage.Root -> emptyList()
-    SettingsPage.General -> listOf("appearance_mode", "visual_effect", "app_language", "general_join_prefs")
+    SettingsPage.General -> listOf("workspace_mode", "appearance_mode", "visual_effect", "app_language", "general_join_prefs")
     SettingsPage.AudioVideo -> when (avSubTab) {
         AvSubTab.Audio -> listOf("audio_route", "mic_test", "speaker_test", "audio_denoise")
         AvSubTab.Video -> listOf("camera_card", "camera_video_preset", "video_codec", "media_diagnostics", "plugin_packs")

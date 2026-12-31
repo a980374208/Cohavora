@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">サーバーの応答データを解析できません</string>
     <string name="model_err_code_fallback">エラーコード %1$d</string>
     <string name="model_dtmf_target_required">DTMFトーンを送信するには、対象のSIP参加者を選択する必要があります。</string>
+    <string name="model_ws_mode_meeting_title">ミーティングモード</string>
+    <string name="model_ws_mode_channel_title">コミュニティチャンネルモード</string>
+    <string name="model_ws_mode_meeting_sub">予約ミーティング、即時ビデオルーム、組織アドレス帳、AI 議事録</string>
+    <string name="model_ws_mode_channel_sub">常駐サーバー、低遅延ボイスチャンネル、HD 画面共有ステージ、DM</string>
+    <string name="model_voice_input_vad">音声検出</string>
+    <string name="model_voice_input_ptt">プッシュトゥトーク (PTT)</string>
+    <string name="model_dnd_15m">15分</string>
+    <string name="model_dnd_1h">1時間</string>
+    <string name="model_dnd_8h">8時間</string>
+    <string name="model_dnd_24h">24時間</string>
+    <string name="model_dnd_until_off">自分でオンに戻すまで</string>
 </resources>

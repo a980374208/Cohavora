@@ -55,6 +55,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".WorkspaceRestartActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".MeetingForegroundService"
             android:exported="false"

@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">В простом режиме поверхности непрозрачны; действует при динамических эффектах</string>
     <string name="settings_search_panel_opacity_title">Непрозрачность панели</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Настройка полупрозрачности карточек, заголовков, полей ввода и панели навигации (40%–100%)</string>
+    <string name="settings_ws_back_cd">Назад</string>
+    <string name="settings_ws_restart_pending">Требуется перезапуск</string>
+    <string name="settings_ws_mode_title">Режим рабочего пространства приложения</string>
+    <string name="settings_ws_mode_search_sub">Переключение между режимом встреч и режимом каналов (применяется после перезапуска)</string>
+    <string name="settings_ws_mode_select_hint">Выберите стартовый режим рабочего пространства</string>
+    <string name="settings_ws_mode_active_process">Активно: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Активен</string>
+    <string name="settings_ws_mode_restart_notice">Выбран режим «%1$s». Перезапустите приложение для применения; активные встречи и голосовые каналы будут корректно отключены.</string>
+    <string name="settings_ws_mode_restart_btn">Перезапустить приложение</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Показывать кнопку камеры на панели голосового канала</string>
+    <string name="settings_channel_show_camera_btn_sub">В режиме канала кнопка по умолчанию скрыта. Покажите её, чтобы включать и выключать камеру на панели.</string>
 </resources>

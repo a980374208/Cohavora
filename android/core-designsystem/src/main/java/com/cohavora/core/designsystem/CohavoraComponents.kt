@@ -446,7 +446,8 @@ private fun NavBarItemContent(
     isSelected: Boolean,
     singleLineEllipsis: Boolean = false,
     drawSelectionPill: Boolean = true,
-    badgeCount: Int = 0
+    badgeCount: Int = 0,
+    showWarningDot: Boolean = false
 ) {
     val p = CohavoraThemeTokens.palette
     val tabLabel = tr(item.tab.labelRef)
@@ -472,6 +473,15 @@ private fun NavBarItemContent(
                     .size(6.dp)
                     .clip(CircleShape)
                     .background(p.success)
+            )
+        } else if (showWarningDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 3.dp, end = 7.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(p.warning)
             )
         } else if (badgeCount > 0) {
             Box(
@@ -514,6 +524,7 @@ fun FloatingGlassNavBar(
     showMeetingTab: Boolean = false,
     showContactsTab: Boolean = true,
     contactsBadgeCount: Int = 0,
+    settingsRestartPending: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
@@ -589,7 +600,8 @@ fun FloatingGlassNavBar(
                             item = item,
                             isSelected = isSelected,
                             drawSelectionPill = false,
-                            badgeCount = if (item.tab == MainNavTab.Contacts) contactsBadgeCount else 0
+                            badgeCount = if (item.tab == MainNavTab.Contacts) contactsBadgeCount else 0,
+                            showWarningDot = item.tab == MainNavTab.Settings && settingsRestartPending
                         )
                     }
                 }
@@ -608,6 +620,7 @@ fun CohavoraNavigationRail(
     showMeetingTab: Boolean = false,
     showContactsTab: Boolean = true,
     contactsBadgeCount: Int = 0,
+    settingsRestartPending: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val p = CohavoraThemeTokens.palette
@@ -696,7 +709,8 @@ fun CohavoraNavigationRail(
                             isSelected = isSelected,
                             singleLineEllipsis = true,
                             drawSelectionPill = fallbackPillActive,
-                            badgeCount = if (item.tab == MainNavTab.Contacts) contactsBadgeCount else 0
+                            badgeCount = if (item.tab == MainNavTab.Contacts) contactsBadgeCount else 0,
+                            showWarningDot = item.tab == MainNavTab.Settings && settingsRestartPending
                         )
                     }
                 }

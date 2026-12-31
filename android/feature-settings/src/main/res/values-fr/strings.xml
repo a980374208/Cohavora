@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Fixé sur des surfaces opaques en mode Simple ; prend effet avec les effets dynamiques</string>
     <string name="settings_search_panel_opacity_title">Opacité du panneau</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Ajuster la translucidité des cartes en verre, en-têtes, champs de saisie et barre de navigation (40 %–100 %)</string>
+    <string name="settings_ws_back_cd">Retour</string>
+    <string name="settings_ws_restart_pending">Redémarrage en attente</string>
+    <string name="settings_ws_mode_title">Mode d\'espace de travail de l\'application</string>
+    <string name="settings_ws_mode_search_sub">Basculer entre le Mode Réunion et le Mode Salon Communautaire (prend effet au redémarrage)</string>
+    <string name="settings_ws_mode_select_hint">Sélectionner le mode d\'espace de travail au démarrage</string>
+    <string name="settings_ws_mode_active_process">Actif : %1$s</string>
+    <string name="settings_ws_mode_active_badge">Actif</string>
+    <string name="settings_ws_mode_restart_notice">Configuré sur « %1$s ». Redémarrez l\'application pour appliquer ; les réunions ou salons vocaux actifs seront d\'abord déconnectés proprement.</string>
+    <string name="settings_ws_mode_restart_btn">Redémarrer l\'app maintenant</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Afficher le bouton de la caméra dans le panneau du salon vocal</string>
+    <string name="settings_channel_show_camera_btn_sub">Masqué par défaut en mode canal. Affichez-le pour activer ou désactiver la caméra depuis le panneau.</string>
 </resources>

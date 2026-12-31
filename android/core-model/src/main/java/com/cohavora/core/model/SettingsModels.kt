@@ -3,6 +3,58 @@
 
 package com.cohavora.core.model
 
+import com.cohavora.kernel.GuildPolicyNative
+
+enum class WorkspaceMode(val code: Int, val wire: String) {
+    MEETING(0, "meeting"),
+    CHANNEL(1, "channel");
+
+    val titleRef: AppStringRef
+        get() = when (this) {
+            MEETING -> S.model_ws_mode_meeting_title
+            CHANNEL -> S.model_ws_mode_channel_title
+        }
+
+    val title: String
+        get() = AppStrings.get(titleRef)
+
+    val subtitleRef: AppStringRef
+        get() = when (this) {
+            MEETING -> S.model_ws_mode_meeting_sub
+            CHANNEL -> S.model_ws_mode_channel_sub
+        }
+
+    val subtitle: String
+        get() = AppStrings.get(subtitleRef)
+
+    companion object {
+        fun fromCode(code: Int): WorkspaceMode =
+            if (code == GuildPolicyNative.WORKSPACE_MODE_CHANNEL) CHANNEL else MEETING
+
+        fun fromWire(raw: String?): WorkspaceMode =
+            fromCode(GuildPolicyNative.workspaceModeFromString(raw.orEmpty()))
+    }
+}
+
+enum class VoiceInputActivationMode(val wire: String) {
+    VOICE_ACTIVITY("vad"),
+    PUSH_TO_TALK("ptt");
+
+    val labelRef: AppStringRef
+        get() = when (this) {
+            VOICE_ACTIVITY -> S.model_voice_input_vad
+            PUSH_TO_TALK -> S.model_voice_input_ptt
+        }
+
+    val label: String
+        get() = AppStrings.get(labelRef)
+
+    companion object {
+        fun fromWire(raw: String?): VoiceInputActivationMode =
+            if (raw?.trim()?.equals("ptt", ignoreCase = true) == true) PUSH_TO_TALK else VOICE_ACTIVITY
+    }
+}
+
 enum class AudioRoute {
     SystemDefault,
     Speaker,
@@ -77,6 +129,10 @@ enum class AiVoiceInputMode {
 }
 
 data class AppSettingsState(
+    val configuredWorkspaceMode: WorkspaceMode = WorkspaceMode.MEETING,
+    val channelVoiceInputMode: VoiceInputActivationMode = VoiceInputActivationMode.VOICE_ACTIVITY,
+    val channelStatusOverlayEnabled: Boolean = false,
+    val showChannelCameraButton: Boolean = false,
     val visualEffectMode: VisualEffectMode = VisualEffectMode.Simple,
     val backgroundIdlePowerSave: Boolean = true,
     val panelOpacityDelta: Int = 0,

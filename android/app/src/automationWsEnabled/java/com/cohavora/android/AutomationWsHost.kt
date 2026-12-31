@@ -1122,55 +1122,35 @@ internal class AutomationWsHost(
                         app.settingsStore.state.value.e2eeDefault
                     }
 
-                    app.sessionController.bookMeeting(
+                    val receipt = app.sessionController.bookMeetingWithReceipt(
                         title = title,
                         delayMinutes = delayMinutes,
                         durationMinutes = durationMinutes,
                         password = password,
                         e2eeRequired = e2eeRequired
                     )
+                    if (receipt == null) {
+                        completeOnce(false, STATUS_INVALID_STATE, "Meeting booking was not admitted.")
+                        return
+                    }
 
                     scope.launch {
                         try {
-                            val settled = withTimeoutOrNull(20_000L) {
-                                delay(100L)
-                                while (true) {
-                                    val s = app.sessionController.uiState.value
-                                    if (!s.actionBusy && !s.meetingsLoading) {
-                                        val match = s.meetings.firstOrNull { it.title == title }
-                                        if (match != null) {
-                                            return@withTimeoutOrNull Pair(s, match)
-                                        }
-                                        val msg = s.statusMessage.orEmpty()
-                                        if (s.statusIsError || msg.contains("失败") || msg.contains("failed", ignoreCase = true)) {
-                                            return@withTimeoutOrNull Pair(s, null)
-                                        }
-                                    }
-                                    delay(80L)
-                                }
-                                @Suppress("UNREACHABLE_CODE")
-                                Pair(app.sessionController.uiState.value, null)
-                            }
+                            val settled = withTimeoutOrNull(20_000L) { Result.success(receipt.await()) }
+                            val item = settled?.getOrNull()
                             if (settled == null) {
                                 completeOnce(false, STATUS_TIMEOUT, "Timed out booking meeting on Android.")
-                            } else if (settled.second != null) {
-                                val item = settled.second!!
-                                val cleanCode = item.meetingCode.replace(" ", "")
-                                val mid = item.id.ifEmpty { cleanCode }
+                            } else if (item == null || item.id.isBlank()) {
+                                completeOnce(false, STATUS_INVALID_STATE, "Meeting booking did not complete.")
+                            } else {
                                 completeOnce(
                                     true,
                                     STATUS_OK,
                                     data = JSONObject()
                                         .put("ok", true)
-                                        .put("meetingId", mid)
-                                        .put("meetingCode", cleanCode)
+                                        .put("meetingId", item.id)
+                                        .put("meetingCode", item.meetingCode.replace(" ", ""))
                                         .put("title", item.title)
-                                )
-                            } else {
-                                completeOnce(
-                                    false,
-                                    STATUS_INVALID_STATE,
-                                    settled.first.statusMessage ?: "BookMeeting failed on Android."
                                 )
                             }
                         } finally {

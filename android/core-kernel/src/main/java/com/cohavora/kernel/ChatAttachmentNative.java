@@ -94,6 +94,7 @@ public final class ChatAttachmentNative {
         long nowMs);
 
     public static native String[] nativeCancelOutboundById(long handle, String id);
+    public static native String[] nativeRecallOutboundByTransferId(long handle, String transferId);
 
     public static native Object[] nativeOnInboundPacket(
         long handle,

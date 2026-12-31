@@ -7,12 +7,12 @@ import com.cohavora.core.model.MediaIntentActions
 import com.cohavora.core.model.MediaIntentDriver
 import com.cohavora.core.model.MediaIntentSnapshot
 import com.cohavora.core.model.MediaIntentTransition
+import com.cohavora.core.model.MediaPrepState
 import com.cohavora.core.model.ReconnectMediaPolicy
 import com.cohavora.core.model.ShareQualityStatus
 import com.cohavora.kernel.MediaIntentNative
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
 import kotlin.concurrent.write
 
 /**
@@ -30,21 +30,27 @@ class NativeMediaIntentDriver private constructor(
     private var lastSnapshot: MediaIntentSnapshot = MediaIntentSnapshot()
 
     override fun reset() {
-        handleLock.read {
+        handleLock.write {
             val h = nativeHandle
             if (h == 0L || closed.get()) return
             MediaIntentNative.nativeReset(h)
-            lastSnapshot = decode(h, MediaIntentNative.nativeSnapshot(h)).snapshot
+            lastSnapshot = decode(h, MediaIntentNative.nativeSnapshotV2(h)).snapshot
         }
     }
 
     override fun snapshot(): MediaIntentSnapshot {
-        return handleLock.read {
+        return handleLock.write {
             val h = nativeHandle
             if (h == 0L || closed.get()) return lastSnapshot
-            decode(h, MediaIntentNative.nativeSnapshot(h)).snapshot
+            decode(h, MediaIntentNative.nativeSnapshotV2(h)).snapshot
         }
     }
+
+    override fun markPrepState(sessionGeneration: Long, isVideo: Boolean, state: MediaPrepState): MediaIntentTransition =
+        call { h -> MediaIntentNative.nativeMarkPrepState(h, sessionGeneration, isVideo, state.code) }
+
+    override fun onMuteApplied(sessionGeneration: Long, isVideo: Boolean, revision: Long): MediaIntentTransition =
+        call { h -> MediaIntentNative.nativeOnMuteApplied(h, sessionGeneration, isVideo, revision) }
 
     override fun beginSession(
         sessionGeneration: Long,
@@ -158,7 +164,8 @@ class NativeMediaIntentDriver private constructor(
     }
 
     private inline fun call(block: (Long) -> LongArray?): MediaIntentTransition {
-        return handleLock.read {
+        // Keep the v1 transition, v2 snapshot and camera ID reads in one serialized operation.
+        return handleLock.write {
             val h = nativeHandle
             if (h == 0L || closed.get()) {
                 return MediaIntentTransition(
@@ -171,14 +178,15 @@ class NativeMediaIntentDriver private constructor(
         }
     }
 
-    private fun decode(h: Long, raw: LongArray?): MediaIntentTransition {
-        if (raw == null || raw.size < 11) {
+    private fun decode(h: Long, transition: LongArray?): MediaIntentTransition {
+        if (transition == null || transition.size < 11) {
             return MediaIntentTransition(
                 accepted = false,
                 actions = MediaIntentActions.NONE,
                 snapshot = lastSnapshot
             )
         }
+        val raw = requireV2(if (transition.size == 11) MediaIntentNative.nativeSnapshotV2(h) else transition)
         val flags = raw[4]
         val preferred = if (h == 0L || closed.get()) lastSnapshot.preferredCameraId else {
             runCatching { MediaIntentNative.nativePreferredCameraId(h) }
@@ -213,24 +221,33 @@ class NativeMediaIntentDriver private constructor(
             shareQualityStatus = ShareQualityStatus.fromCode(raw[8].toInt()),
             preferredCameraId = preferred,
             selectedCameraId = selected,
-            staleEventCount = raw[10].toInt()
+            staleEventCount = raw[10].toInt(),
+            micPrepState = MediaPrepState.fromCode(raw[12].toInt()),
+            camPrepState = MediaPrepState.fromCode(raw[13].toInt()),
+            micMuteRevision = raw[14],
+            appliedMicMuteRevision = raw[15],
+            camMuteRevision = raw[16],
+            appliedCamMuteRevision = raw[17],
         )
         lastSnapshot = snap
         return MediaIntentTransition(
-            accepted = raw[0] != 0L,
-            actions = raw[1],
+            accepted = transition[0] != 0L,
+            actions = transition[1],
             snapshot = snap
         )
     }
 
     companion object {
+        private fun requireV2(raw: LongArray?): LongArray {
+            check(raw != null && raw.size == 18 && raw[11] == 2L) { "Native MediaIntent v2 snapshot unavailable" }
+            return raw
+        }
+
         fun create(): MediaIntentDriver {
             val h = MediaIntentNative.nativeCreate()
             check(h != 0L) { "Failed to allocate native MediaIntent driver" }
             try {
-                checkNotNull(MediaIntentNative.nativeSnapshot(h)) {
-                    "Native MediaIntent snapshot unavailable"
-                }
+                requireV2(MediaIntentNative.nativeSnapshotV2(h))
                 return NativeMediaIntentDriver(h)
             } catch (t: Throwable) {
                 runCatching { MediaIntentNative.nativeDestroy(h) }

@@ -197,4 +197,20 @@ object CohavoraTestTags {
     const val SETTINGS_PASSWORD_SHEET = "cohavora_settings_password_sheet"
     const val MEETING_MORE_DTMF_TILE = "cohavora_meeting_more_dtmf_tile"
     const val MEETING_DTMF_SHEET = "cohavora_meeting_dtmf_sheet"
+
+    // Dual-mode settings & Oopz community channel workspace
+    const val SETTINGS_WORKSPACE_MODE_CARD = "cohavora_settings_workspace_mode_card"
+    const val SETTINGS_WORKSPACE_MODE_MEETING = "cohavora_settings_workspace_mode_meeting"
+    const val SETTINGS_WORKSPACE_MODE_CHANNEL = "cohavora_settings_workspace_mode_channel"
+    const val SETTINGS_WORKSPACE_RESTART_BANNER = "cohavora_settings_workspace_restart_banner"
+    const val SETTINGS_WORKSPACE_RESTART_BTN = "cohavora_settings_workspace_restart_btn"
+    const val CHANNEL_WORKSPACE_SCREEN = "cohavora_channel_workspace_screen"
+    const val CHANNEL_RAIL_FRIENDS_BTN = "cohavora_channel_rail_friends_btn"
+    const val CHANNEL_RAIL_ADD_GUILD_BTN = "cohavora_channel_rail_add_guild_btn"
+    const val CHANNEL_RAIL_SETTINGS_BTN = "cohavora_channel_rail_settings_btn"
+    const val CHANNEL_VOICE_CONSOLE = "cohavora_channel_voice_console"
+    const val CHANNEL_VOICE_SHARE_BTN = "cohavora_channel_voice_share_btn"
+    const val CHANNEL_VOICE_MIC_BTN = "cohavora_channel_voice_mic_btn"
+    const val CHANNEL_VOICE_DEAFEN_BTN = "cohavora_channel_voice_deafen_btn"
+    const val CHANNEL_VOICE_DISCONNECT_BTN = "cohavora_channel_voice_disconnect_btn"
 }

@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">Nie można przetworzyć danych odpowiedzi serwera</string>
     <string name="model_err_code_fallback">Kod błędu %1$d</string>
     <string name="model_dtmf_target_required">Do wysłania tonów DTMF wymagany jest docelowy uczestnik SIP.</string>
+    <string name="model_ws_mode_meeting_title">Tryb spotkań</string>
+    <string name="model_ws_mode_channel_title">Tryb kanałów społecznościowych</string>
+    <string name="model_ws_mode_meeting_sub">Planowane spotkania, natychmiastowe pokoje wideo, katalog firmowy i notatki AI</string>
+    <string name="model_ws_mode_channel_sub">Stałe serwery, kanały głosowe o niskim opóźnieniu, scena HD i wiadomości prywatne</string>
+    <string name="model_voice_input_vad">Aktywność głosowa</string>
+    <string name="model_voice_input_ptt">Naciśnij i mów (PTT)</string>
+    <string name="model_dnd_15m">15 minut</string>
+    <string name="model_dnd_1h">1 godzina</string>
+    <string name="model_dnd_8h">8 godzin</string>
+    <string name="model_dnd_24h">24 godziny</string>
+    <string name="model_dnd_until_off">Dopóki nie włączę z powrotem</string>
 </resources>

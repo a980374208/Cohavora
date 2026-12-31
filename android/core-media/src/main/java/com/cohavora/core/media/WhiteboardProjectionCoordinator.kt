@@ -5,6 +5,7 @@ package com.cohavora.core.media
 
 import com.cohavora.core.model.AppStrings
 import com.cohavora.core.model.WhiteboardPageProjection
+import com.cohavora.core.model.WhiteboardPageTarget
 import com.cohavora.core.model.WhiteboardProjectionState
 import com.cohavora.core.model.WhiteboardStrokeUi
 import com.cohavora.kernel.CohavoraKernelBridge
@@ -42,6 +43,7 @@ internal class WhiteboardProjectionCoordinator(
     var configuredWhiteboardAuthority: String = ""
         private set
 
+    private var activeListener: CohavoraKernelBridge.WhiteboardListener? = null
     private var wbSeq: Long = 0L
     private var lastWhiteboardStateCode: Int? = null
     private var lastParsedWbSnapshotJson: String? = null
@@ -71,6 +73,7 @@ internal class WhiteboardProjectionCoordinator(
                 if (whiteboardConfigured && room != 0L) {
                     runCatchingLogged(TAG, "retire_wb_host_change") { api.retireWhiteboard(room) }
                     whiteboardConfigured = false
+                    activeListener = null
                     configuredWhiteboardAuthority = ""
                 }
                 lastWhiteboardStateCode = null
@@ -151,52 +154,56 @@ internal class WhiteboardProjectionCoordinator(
         lastParsedWbSnapshotJson = null
         lastParsedWbPages = null
         val epoch = generationProvider()
+        val listener = object : CohavoraKernelBridge.WhiteboardListener {
+            override fun onProjection(
+                sequence: Long,
+                state: Int,
+                canEdit: Boolean,
+                canAdmin: Boolean,
+                hasContent: Boolean,
+                documentId: String?,
+                localIdentity: String?,
+                authorityIdentity: String?,
+                activePageId: String?,
+                activePageEpoch: Long,
+                interactionEpoch: Long,
+                snapshotJson: String?,
+            ) = forEpoch(epoch) {
+                if (activeListener !== this || !isConnectedProvider()) return@forEpoch
+                handleProjectionLocked(
+                    room = room,
+                    docId = docId,
+                    authId = authId,
+                    sequence = sequence,
+                    state = state,
+                    canEdit = canEdit,
+                    canAdmin = canAdmin,
+                    documentId = documentId,
+                    authorityIdentity = authorityIdentity,
+                    activePageId = activePageId,
+                    activePageEpoch = activePageEpoch,
+                    interactionEpoch = interactionEpoch,
+                    snapshotJson = snapshotJson,
+                )
+            }
+
+            override fun onCommandRejected(commandId: String?) = forEpoch(epoch) {
+                if (activeListener !== this || !whiteboardConfigured) return@forEpoch
+                CohavoraLog.w(TAG, "wb_command_rejected", null)
+                mutableWhiteboardState.update { cur ->
+                    cur.copy(lastRejectedCommandId = commandId)
+                }
+            }
+        }
         val status = api.configureWhiteboard(
             roomHandle = room,
             documentId = docId,
             localIdentity = localId,
             authorityIdentity = authId,
             tickMs = 200,
-            listener = object : CohavoraKernelBridge.WhiteboardListener {
-                override fun onProjection(
-                    sequence: Long,
-                    state: Int,
-                    canEdit: Boolean,
-                    canAdmin: Boolean,
-                    hasContent: Boolean,
-                    documentId: String?,
-                    localIdentity: String?,
-                    authorityIdentity: String?,
-                    activePageId: String?,
-                    activePageEpoch: Long,
-                    interactionEpoch: Long,
-                    snapshotJson: String?,
-                ) = forEpoch(epoch) {
-                    handleProjectionLocked(
-                        room = room,
-                        docId = docId,
-                        authId = authId,
-                        sequence = sequence,
-                        state = state,
-                        canEdit = canEdit,
-                        canAdmin = canAdmin,
-                        documentId = documentId,
-                        authorityIdentity = authorityIdentity,
-                        activePageId = activePageId,
-                        activePageEpoch = activePageEpoch,
-                        interactionEpoch = interactionEpoch,
-                        snapshotJson = snapshotJson,
-                    )
-                }
-
-                override fun onCommandRejected(commandId: String?) = forEpoch(epoch) {
-                    CohavoraLog.w(TAG, "wb_command_rejected", null)
-                    mutableWhiteboardState.update { cur ->
-                        cur.copy(lastRejectedCommandId = commandId)
-                    }
-                }
-            },
+            listener = listener,
         )
+        activeListener = listener.takeIf { status == 0 }
         CohavoraLog.i(TAG, "wb_configure", "status=$status doc=$docId localRef=${CohavoraLog.ref(localId)} authRef=${CohavoraLog.ref(authId)}")
         if (status == 0) {
             whiteboardConfigured = true
@@ -298,7 +305,7 @@ internal class WhiteboardProjectionCoordinator(
                 pages = cachedPages,
             )
             lastWhiteboardStateCode = state
-            mutableWhiteboardState.value = updated
+            publishProjection(updated)
             return
         }
 
@@ -319,13 +326,29 @@ internal class WhiteboardProjectionCoordinator(
         lastParsedWbSnapshotJson = snapshotJson
         lastParsedWbPages = parsed.pages
         lastWhiteboardStateCode = state
-        mutableWhiteboardState.value = parsed
+        publishProjection(parsed)
         val totalStrokes = parsed.pages.sumOf { it.strokes.size }
         CohavoraLog.i(
             TAG,
             "wb_projection",
             "seq=$sequence state=$state doc=${parsed.documentId} authRef=${CohavoraLog.ref(authorityIdentity.orEmpty())} canEdit=$canEdit locked=$locked pages=${parsed.pages.size} strokes=$totalStrokes",
         )
+    }
+
+    private fun publishProjection(next: WhiteboardProjectionState) {
+        val current = mutableWhiteboardState.value
+        val page = next.pages.firstOrNull { it.pageId == next.activePageId }
+        val validPage = next.pages.isEmpty() || page?.pageEpoch == next.activePageEpoch
+        val target = when {
+            !validPage -> null
+            current.pageTarget != null && current.documentId == next.documentId &&
+                current.isFrozen == next.isFrozen && current.canEdit == next.canEdit &&
+                current.activePageId == next.activePageId && current.activePageEpoch == next.activePageEpoch &&
+                current.interactionEpoch == next.interactionEpoch && current.authorityIdentity == next.authorityIdentity &&
+                current.isLocked == next.isLocked && current.writersOpen == next.writersOpen -> current.pageTarget
+            else -> WhiteboardPageTarget()
+        }
+        mutableWhiteboardState.value = next.copy(pageTarget = target)
     }
 
     private fun currentContext(): Triple<String, Long, Long> {
@@ -337,7 +360,8 @@ internal class WhiteboardProjectionCoordinator(
         return Triple(pageId, pageEpoch, interactionEpoch)
     }
 
-    fun submitStroke(stroke: WhiteboardStrokeUi) {
+    fun submitStroke(stroke: WhiteboardStrokeUi, target: WhiteboardPageTarget?) {
+        if (target == null || target !== mutableWhiteboardState.value.editTarget) return
         val room = roomHandleProvider()
         val wb = mutableWhiteboardState.value
         if (room == 0L || !wb.connectedToKernel || !wb.canEdit) {
@@ -440,7 +464,8 @@ internal class WhiteboardProjectionCoordinator(
         )
     }
 
-    fun eraseObject(objectId: String) {
+    fun eraseObject(objectId: String, target: WhiteboardPageTarget?) {
+        if (target == null || target !== mutableWhiteboardState.value.editTarget) return
         val room = roomHandleProvider()
         val wb = mutableWhiteboardState.value
         if (room == 0L || !wb.connectedToKernel || !wb.canEdit || objectId.isBlank()) return
@@ -574,6 +599,7 @@ internal class WhiteboardProjectionCoordinator(
     }
 
     fun retireOnRoomDestroy(room: Long) {
+        activeListener = null
         if (room != 0L && whiteboardConfigured) {
             runCatchingLogged(TAG, "retire_wb_cleanup") { api.retireWhiteboard(room) }
             whiteboardConfigured = false
@@ -581,6 +607,7 @@ internal class WhiteboardProjectionCoordinator(
     }
 
     fun resetState() {
+        activeListener = null
         whiteboardConfigured = false
         whiteboardSessionWanted = false
         trustedWhiteboardAuthority = ""

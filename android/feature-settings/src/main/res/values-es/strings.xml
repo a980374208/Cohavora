@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Fijo en superficies opacas en modo Simple; surte efecto con efectos dinámicos</string>
     <string name="settings_search_panel_opacity_title">Opacidad del panel</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Ajusta la translucidez de las tarjetas de cristal, encabezados, campos de entrada y barra de navegación (40%–100%)</string>
+    <string name="settings_ws_back_cd">Atrás</string>
+    <string name="settings_ws_restart_pending">Reinicio pendiente</string>
+    <string name="settings_ws_mode_title">Modo de espacio de trabajo de la aplicación</string>
+    <string name="settings_ws_mode_search_sub">Cambiar entre Modo Reunión y Modo Canal Comunitario (se aplica al reiniciar)</string>
+    <string name="settings_ws_mode_select_hint">Seleccionar modo de espacio de trabajo al iniciar el cliente</string>
+    <string name="settings_ws_mode_active_process">Activo: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Activo</string>
+    <string name="settings_ws_mode_restart_notice">Configurado como «%1$s». Reinicia la app para aplicar; las reuniones o canales de voz activos se desconectarán primero.</string>
+    <string name="settings_ws_mode_restart_btn">Reiniciar app ahora</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Mostrar el botón de cámara en el panel del canal de voz</string>
+    <string name="settings_channel_show_camera_btn_sub">Se oculta de forma predeterminada en el modo de canal. Actívalo para encender y apagar la cámara desde el panel.</string>
 </resources>

@@ -68,7 +68,7 @@
     <string name="settings_ai_status_ready">Bereit</string>
     <string name="settings_ai_status_pending">Einrichtung erforderlich</string>
     <string name="settings_appearance_section">Design-Theme (Sofortwechsel)</string>
-    <string name="settings_appearance_system">Systemstandard</string>
+    <string name="settings_appearance_system">Systemsprache folgen</string>
     <string name="settings_appearance_obsidian">Obsidian</string>
     <string name="settings_appearance_teal">Teal Mist</string>
     <string name="settings_appearance_business_light">Business Hell</string>
@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Im Einfach-Modus auf deckende Flächen festgelegt; wird bei dynamischen Effekten wirksam</string>
     <string name="settings_search_panel_opacity_title">Panel-Deckkraft</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Transparenz von Glaskarten, Kopfzeilen, Eingabefeldern und Navigationsleiste anpassen (40 %–100 %)</string>
+    <string name="settings_ws_back_cd">Zurück</string>
+    <string name="settings_ws_restart_pending">Neustart ausstehend</string>
+    <string name="settings_ws_mode_title">Arbeitsbereichsmodus der Anwendung</string>
+    <string name="settings_ws_mode_search_sub">Zwischen Meeting-Modus und Community-Kanalmodus wechseln (wirkt nach Neustart)</string>
+    <string name="settings_ws_mode_select_hint">Start-Arbeitsbereichsmodus des Clients wählen</string>
+    <string name="settings_ws_mode_active_process">Aktiv: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Aktiv</string>
+    <string name="settings_ws_mode_restart_notice">Auf „%1$s“ eingestellt. App zum Anwenden neu starten; aktive Meetings oder Sprachkanäle werden zuvor sauber getrennt.</string>
+    <string name="settings_ws_mode_restart_btn">App jetzt neu starten</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Kamerataste im Sprachkanal anzeigen</string>
+    <string name="settings_channel_show_camera_btn_sub">Im Kanalmodus ist die Taste standardmäßig ausgeblendet. Blende sie ein, um die Kamera direkt im Sprachkanal ein- und auszuschalten.</string>
 </resources>

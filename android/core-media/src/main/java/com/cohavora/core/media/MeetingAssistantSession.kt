@@ -38,13 +38,12 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal class MeetingAssistantSession(
     private val post: (() -> Unit) -> Unit,
     private val project: (MeetingAssistantUi) -> Unit,
     private val requestFactory: ((String, String, String, JSONObject) -> Call)? = null,
-    private val streamCallFactory: (Request) -> Call = MeetingAiTransport.client::newCall,
+    private val streamCallFactory: ((Request) -> Call)? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val postDelayed: ((Long, () -> Unit) -> Any?)? = null,
     private val cancelDelayed: ((Any?) -> Unit)? = null,
@@ -116,10 +115,9 @@ internal class MeetingAssistantSession(
         val pendingIds: MutableSet<Long> = LinkedHashSet(),
         val activeActionIds: MutableSet<Long> = LinkedHashSet(),
         var hadApprovedAction: Boolean = false,
-        var hadFailureOrRejection: Boolean = false,
+        var hadPendingActions: Boolean = false,
         var hasMeetingTransitionSuccess: Boolean = false,
-        var hasReadOnlyResults: Boolean = false,
-        var lastActionSummary: String = "",
+        var reads: AssistantReadBatch? = null,
     )
 
     private data class RoundUiBaseline(
@@ -129,13 +127,12 @@ internal class MeetingAssistantSession(
         val toolSteps: List<CopilotToolStepUi> = emptyList(),
     )
 
-    private data class ContinueRoundDispatch(
-        val sessionId: String,
-        val roundGen: Long,
-        val toolRound: Int,
-        val assistantMsgId: String,
-        val config: RuntimeDispatchConfig,
-    )
+    private class ContinueRoundDispatch(val round: ActiveToolRound, val state: MeetingRoomUiState)
+
+    private class StreamTask {
+        var cancel: (() -> Unit)? = null
+        var completed = false
+    }
 
     private data class StreamCompletionSnapshot(
         val rawThinking: String,
@@ -233,14 +230,12 @@ internal class MeetingAssistantSession(
     private var followupEngineHandle = 0L
     private var lastKnownInMeeting: Boolean? = null
     private var lastKnownHost: Boolean? = null
-    private var asyncReadSeq = 0L
     private var pendingIdSeq = 0L
     private var answerSeq = 0L
-    private var activeStreamCancel: (() -> Unit)? = null
+    private var activeStream: StreamTask? = null
     private var pendingStreamFlushToken: Any? = null
     private var pendingStreamFlushSeq: Long = 0L
     private var streamFlushSeq: Long = 0L
-    private val activeAsyncReadCancels = ArrayList<() -> Unit>()
     private val pendingEntries = LinkedHashMap<Long, PendingEntry>()
     private var activeToolRound: ActiveToolRound? = null
     private var lastRuntimeConfig: RuntimeDispatchConfig? = null
@@ -623,7 +618,7 @@ internal class MeetingAssistantSession(
         val uiAfterUserAppend: MeetingAssistantUi
         val snapshotAfterUser: Pair<String, List<CopilotSessionData>>?
         synchronized(lock) {
-            if (activeStreamCancel != null || activeAsyncReadCancels.isNotEmpty()) return
+            if (isBusyLocked()) return
             if (chatMode != null) {
                 this.chatMode = chatMode
             }
@@ -913,12 +908,14 @@ internal class MeetingAssistantSession(
         val uiToProject: MeetingAssistantUi?
         val snapshotToSave: Pair<String, List<CopilotSessionData>>?
         var shouldContinue: ContinueRoundDispatch? = null
-        var continueState: MeetingRoomUiState? = null
 
         synchronized(lock) {
             entry = pendingEntries.remove(id)
             if (entry == null) return null
-            active = entry.inMeeting == expectedInMeeting && entry.currentProvider() != null
+            val owner = activeToolRound
+            active = owner != null && owner.sessionId == entry.sessionId && owner.sessionId == activeSessionId &&
+                owner.roundGen == entry.roundGen && owner.roundGen == roundGen && id in owner.pendingIds &&
+                entry.inMeeting == expectedInMeeting && entry.currentProvider() != null
             val session = sessions.firstOrNull { it.sessionId == entry.sessionId }
 
             if (!active || !confirmed) {
@@ -945,30 +942,11 @@ internal class MeetingAssistantSession(
                 val round = activeToolRound
                 if (round != null && round.roundGen == entry.roundGen) {
                     round.pendingIds.remove(id)
-                    round.hadFailureOrRejection = true
-                    if (active && round.pendingIds.isEmpty() && round.activeActionIds.isEmpty() &&
-                        round.hadApprovedAction && !round.hasMeetingTransitionSuccess &&
-                        round.toolRound < MAX_TOOL_ROUNDS
-                    ) {
-                        val st = round.config.current()
-                        if (st != null) {
-                            continueState = st
-                            shouldContinue = ContinueRoundDispatch(
-                                sessionId = round.sessionId,
-                                roundGen = round.roundGen,
-                                toolRound = round.toolRound + 1,
-                                assistantMsgId = round.assistantMsgId,
-                                config = round.config,
-                            )
-                            activeToolRound = null
-                        }
-                    } else if (round.pendingIds.isEmpty() && round.activeActionIds.isEmpty()) {
-                        activeToolRound = null
-                    }
+                    shouldContinue = takeContinuationLocked(round, if (active) round.config.current() else null)
                 }
                 lastLegacyAnswer = msgText
                 ++answerSeq
-                uiToProject = buildUiSnapshotLocked(busy = shouldContinue != null, answer = msgText)
+                uiToProject = buildUiSnapshotLocked(busy = shouldContinue != null || isBusyLocked(), answer = msgText)
                 snapshotToSave = capturePersistenceSnapshotLocked()
             } else {
                 if (session != null) {
@@ -997,20 +975,11 @@ internal class MeetingAssistantSession(
         project(uiToProject!!)
         notifyPersistence(snapshotToSave)
 
-        val cont = shouldContinue
-        val st = continueState
-        if (cont != null && st != null) {
-            dispatchChatRound(
-                sessionId = cont.sessionId,
-                roundGen = cont.roundGen,
-                toolRound = cont.toolRound,
-                config = cont.config,
-                initialState = st,
-                reuseAssistantMsgId = cont.assistantMsgId,
-            )
-        }
+        shouldContinue?.let(::continueRound)
         return entry?.action?.takeIf { active && confirmed }
     }
+
+    fun hasActiveActions(): Boolean = synchronized(lock) { activeToolRound?.activeActionIds?.isNotEmpty() == true }
 
     fun completeAction(
         id: Long,
@@ -1018,72 +987,26 @@ internal class MeetingAssistantSession(
         message: String,
         isMeetingTransition: Boolean = false,
     ) {
-        val cleanMsg = SafeLogRedactor.redactText(message).trim().ifBlank {
-            AppStrings.get(if (ok) S.media_assistant_exec_ok else S.media_assistant_exec_failed)
-        }
         val ui: MeetingAssistantUi
         val snapshot: Pair<String, List<CopilotSessionData>>?
         var nextRoundDispatch: ContinueRoundDispatch? = null
-        var nextState: MeetingRoomUiState? = null
 
         synchronized(lock) {
-            val round = activeToolRound
-            val session = if (round != null) {
-                sessions.firstOrNull { it.sessionId == round.sessionId }
-            } else {
-                currentSessionLocked()
-            }
-            if (session != null) {
-                val statusJson = JSONObject()
-                    .put("ok", ok)
-                    .put("status", if (ok) "executed" else "failed")
-                    .put("summary", cleanMsg)
-                    .toString()
-                val updatedTurn = updateToolTurnForPendingIdLocked(session, id, statusJson)
-                if (updatedTurn != null) {
-                    val toolLabel = MeetingAssistantTools.formatToolDisplayName(updatedTurn.toolName)
-                    val title = AppStrings.get(
-                        if (ok) S.media_assistant_tool_step_done else S.media_assistant_tool_step_failed,
-                        toolLabel,
-                    )
-                    updateToolStepByPendingIdLocked(
-                        session = session,
-                        pendingId = id,
-                        state = if (ok) CopilotToolStepState.Completed else CopilotToolStepState.Failed,
-                        title = title,
-                        summary = cleanMsg,
-                    )
+            // Pending IDs are monotonic across all sessions. Consume the ID before
+            // changing history so retries and callbacks from retired rounds are inert.
+            val round = activeToolRound ?: return
+            if (round.roundGen != roundGen || round.sessionId != activeSessionId || !round.activeActionIds.remove(id)) return
+            val session = sessions.firstOrNull { it.sessionId == round.sessionId } ?: return
+            val current = round.config.current()
+            val valid = current != null || isMeetingTransition
+            val success = valid && ok
+            val cleanMsg = if (!valid) AppStrings.get(S.media_assistant_action_expired)
+                else SafeLogRedactor.redactText(message).trim().ifBlank {
+                    AppStrings.get(if (ok) S.media_assistant_exec_ok else S.media_assistant_exec_failed)
                 }
-                session.updatedAtMs = clockMs()
-                invalidateSessionSummariesLocked()
-            }
-
-            if (round != null && round.activeActionIds.remove(id)) {
-                if (!ok) {
-                    round.hadFailureOrRejection = true
-                } else {
-                    if (isMeetingTransition) round.hasMeetingTransitionSuccess = true
-                    round.lastActionSummary = cleanMsg
-                }
-                if (round.pendingIds.isEmpty() && round.activeActionIds.isEmpty()) {
-                    val canAutoContinue = round.roundGen == roundGen &&
-                        round.sessionId == activeSessionId &&
-                        !round.hasMeetingTransitionSuccess &&
-                        round.toolRound < MAX_TOOL_ROUNDS
-                    val st = if (canAutoContinue) round.config.current() else null
-                    if (canAutoContinue && st != null) {
-                        nextRoundDispatch = ContinueRoundDispatch(
-                            sessionId = round.sessionId,
-                            roundGen = round.roundGen,
-                            toolRound = round.toolRound + 1,
-                            assistantMsgId = round.assistantMsgId,
-                            config = round.config,
-                        )
-                        nextState = st
-                    }
-                    activeToolRound = null
-                }
-            }
+            settleActionLocked(session, id, success, cleanMsg)
+            if (success && isMeetingTransition) round.hasMeetingTransitionSuccess = true
+            nextRoundDispatch = takeContinuationLocked(round, current)
 
             if (nextRoundDispatch == null) {
                 lastLegacyAnswer = cleanMsg
@@ -1099,18 +1022,45 @@ internal class MeetingAssistantSession(
         project(ui)
         notifyPersistence(snapshot)
 
-        val next = nextRoundDispatch
-        val st = nextState
-        if (next != null && st != null) {
-            dispatchChatRound(
-                sessionId = next.sessionId,
-                roundGen = next.roundGen,
-                toolRound = next.toolRound,
-                config = next.config,
-                initialState = st,
-                reuseAssistantMsgId = next.assistantMsgId,
-            )
-        }
+        nextRoundDispatch?.let(::continueRound)
+    }
+
+    // A mixed round waits for both the last read and the last confirmed action.
+    private fun takeContinuationLocked(round: ActiveToolRound, state: MeetingRoomUiState?): ContinueRoundDispatch? {
+        if (activeToolRound !== round || round.reads != null ||
+            round.pendingIds.isNotEmpty() || round.activeActionIds.isNotEmpty()
+        ) return null
+        activeToolRound = null
+        if (state == null || round.hasMeetingTransitionSuccess || round.toolRound >= MAX_TOOL_ROUNDS ||
+            (round.hadPendingActions && !round.hadApprovedAction)
+        ) return null
+        return ContinueRoundDispatch(round, state)
+    }
+
+    private fun continueRound(next: ContinueRoundDispatch) {
+        val round = next.round
+        dispatchChatRound(
+            sessionId = round.sessionId, roundGen = round.roundGen, toolRound = round.toolRound + 1,
+            config = round.config, initialState = next.state, reuseAssistantMsgId = round.assistantMsgId,
+        )
+    }
+
+    private fun settleActionLocked(session: ManagedSession, id: Long, ok: Boolean, summary: String, cancelled: Boolean = false) {
+        val status = if (cancelled) "cancelled" else if (ok) "executed" else "failed"
+        val result = JSONObject().put("ok", ok).put("status", status).put("summary", summary)
+        val turn = updateToolTurnForPendingIdLocked(session, id, result.toString()) ?: return
+        updateToolStepByPendingIdLocked(
+            session = session,
+            pendingId = id,
+            state = if (ok) CopilotToolStepState.Completed else CopilotToolStepState.Failed,
+            title = AppStrings.get(
+                if (ok) S.media_assistant_tool_step_done else S.media_assistant_tool_step_failed,
+                MeetingAssistantTools.formatToolDisplayName(turn.toolName),
+            ),
+            summary = summary,
+        )
+        session.updatedAtMs = clockMs()
+        invalidateSessionSummariesLocked()
     }
 
     fun projectBusy() {
@@ -1137,6 +1087,7 @@ internal class MeetingAssistantSession(
                 markCancelled = true,
                 reason = AppStrings.get(S.media_assistant_stopped_by_user),
             )
+            expireAllPendingLocked(AppStrings.get(S.media_assistant_stopped_by_user))
             invalidateFollowupsLocked(bumpMeeting = false, bumpAuth = false, clearMemory = false)
             lastLegacyAnswer = null
             ui = buildUiSnapshotLocked(busy = false, answer = null)
@@ -1171,6 +1122,7 @@ internal class MeetingAssistantSession(
         initialState: MeetingRoomUiState,
         reuseAssistantMsgId: String? = null,
     ) {
+        val stream = StreamTask()
         val assistantMsgId: String
         val baseline: RoundUiBaseline
         val requestToRun: Request?
@@ -1361,6 +1313,7 @@ internal class MeetingAssistantSession(
                     trimSessionLocked(session)
                     invalidateSessionSummariesLocked()
                 }
+                activeStream = stream
                 loadingUiToProject = buildUiSnapshotLocked(busy = true, answer = null)
             }
         }
@@ -1370,8 +1323,11 @@ internal class MeetingAssistantSession(
             return
         }
         loadingUiToProject?.let { project(it) }
+        if (synchronized(lock) { activeStream !== stream }) return
 
-        val callFactoryForStream: (Request) -> Call = if (requestFactory != null) {
+        // Keep null for normal requests so the transport uses the profile
+        // timeouts tagged on this request, including follow-up turns.
+        val callFactoryForStream: ((Request) -> Call)? = if (requestFactory != null) {
             { _ ->
                 requestFactory.invoke(config.profile.endpoint, config.profile.model, config.apiKey, legacyBody!!)
             }
@@ -1390,7 +1346,6 @@ internal class MeetingAssistantSession(
         var thinkingDurationDirty = false
         var hasFlushedStream = false
         var lastStreamFlushMs = 0L
-        val streamFinished = AtomicBoolean(false)
 
         fun flushDirtyToUiLocked(): MeetingAssistantUi? {
             if (this.roundGen != roundGen || sessionId != activeSessionId) return null
@@ -1448,7 +1403,7 @@ internal class MeetingAssistantSession(
             onDelta = { delta ->
                 post {
                     val uiUpdate: MeetingAssistantUi? = synchronized(lock) {
-                        if (this.roundGen != roundGen || sessionId != activeSessionId) {
+                        if (activeStream !== stream || stream.completed || this.roundGen != roundGen || sessionId != activeSessionId) {
                             null
                         } else {
                             if (delta.thinkingDelta.isNotEmpty()) {
@@ -1517,7 +1472,7 @@ internal class MeetingAssistantSession(
                                         if (pendingStreamFlushSeq == flushSeq) {
                                             pendingStreamFlushToken = token
                                         } else if (token != null) {
-                                            cancelDelayed?.invoke(token)
+                                            runCatchingLogged(TAG, "cancel_stream_flush") { cancelDelayed?.invoke(token) }
                                         }
                                     }
                                     null
@@ -1531,9 +1486,10 @@ internal class MeetingAssistantSession(
                 }
             },
             onComplete = { result ->
-                streamFinished.set(true)
                 post {
                     val snap = synchronized(lock) {
+                        if (activeStream !== stream || stream.completed) return@post
+                        stream.completed = true
                         if (this.roundGen == roundGen && sessionId == activeSessionId) {
                             cancelPendingStreamFlushLocked()
                             if (result.isFailure) {
@@ -1567,13 +1523,11 @@ internal class MeetingAssistantSession(
             },
         )
 
-        synchronized(lock) {
-            if (this.roundGen != roundGen || sessionId != activeSessionId) {
-                cancelFn()
-            } else if (!streamFinished.get()) {
-                activeStreamCancel = cancelFn
-            }
+        val cancelled = synchronized(lock) {
+            if (!stream.completed && activeStream === stream) stream.cancel = cancelFn
+            !stream.completed && activeStream !== stream
         }
+        if (cancelled) runCatchingLogged(TAG, "cancel_stream") { cancelFn() }
     }
 
     private fun handleStreamCompletion(
@@ -1596,7 +1550,7 @@ internal class MeetingAssistantSession(
         if (state == null) {
             synchronized(lock) {
                 if (this.roundGen != roundGen) return
-                activeStreamCancel = null
+                activeStream = null
             }
             reset()
             return
@@ -1610,7 +1564,7 @@ internal class MeetingAssistantSession(
             val snap: Pair<String, List<CopilotSessionData>>?
             synchronized(lock) {
                 if (this.roundGen != roundGen || sessionId != activeSessionId) return
-                activeStreamCancel = null
+                activeStream = null
                 val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return
                 val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
                 if (idx >= 0) {
@@ -1646,7 +1600,7 @@ internal class MeetingAssistantSession(
             val snap: Pair<String, List<CopilotSessionData>>?
             synchronized(lock) {
                 if (this.roundGen != roundGen || sessionId != activeSessionId) return
-                activeStreamCancel = null
+                activeStream = null
                 val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return
                 val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
                 var rawRoundText = completed.content.ifBlank { roundStreamedContent }
@@ -1746,7 +1700,7 @@ internal class MeetingAssistantSession(
             val snap: Pair<String, List<CopilotSessionData>>?
             synchronized(lock) {
                 if (this.roundGen != roundGen || sessionId != activeSessionId) return
-                activeStreamCancel = null
+                activeStream = null
                 val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return
                 val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
                 if (idx >= 0) {
@@ -1804,7 +1758,7 @@ internal class MeetingAssistantSession(
             val snap: Pair<String, List<CopilotSessionData>>?
             synchronized(lock) {
                 if (this.roundGen != roundGen || sessionId != activeSessionId) return
-                activeStreamCancel = null
+                activeStream = null
                 val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return
                 val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
                 if (idx >= 0) {
@@ -1841,8 +1795,7 @@ internal class MeetingAssistantSession(
             )
         }.toMutableList()
 
-        val asyncReadsNeeded = ArrayList<Pair<Int, MeetingAssistantTools.Invocation>>()
-        val readResults = HashMap<Int, JSONObject>()
+        val asyncReadsNeeded = ArrayList<AssistantReadBatch.Request>()
         var hasWriteOrPending = false
         val newPendingEntries = ArrayList<PendingEntry>()
         val roundState = ActiveToolRound(
@@ -1910,7 +1863,6 @@ internal class MeetingAssistantSession(
                         MeetingAssistantTools.formatToolDisplayName(inv.tool.id)), summary = error)
                 pendingToolTurns.add(InternalTurnRecord(role = TurnRole.Tool, toolCallId = inv.id,
                     toolName = inv.tool.id, content = JSONObject().put("ok", false).put("error", error).toString()))
-                roundState.hadFailureOrRejection = true
                 continue
             }
             if (inv.tool.write) {
@@ -1949,8 +1901,6 @@ internal class MeetingAssistantSession(
                     synchronized(lock) {
                         recordFollowupToolResultLocked(roundGen, inv.tool.id, inv.arguments.toString(), errPayload)
                     }
-                    roundState.hadFailureOrRejection = true
-                    roundState.hasReadOnlyResults = true
                 } else {
                     val action = actionOutcome.getOrThrow()
                     val pid = synchronized(lock) { ++pendingIdSeq }
@@ -2023,15 +1973,13 @@ internal class MeetingAssistantSession(
                     synchronized(lock) {
                         recordFollowupToolResultLocked(roundGen, inv.tool.id, inv.arguments.toString(), errPayload)
                     }
-                    roundState.hasReadOnlyResults = true
                 } else {
                     val syncJson = readOutcome.getOrThrow()
-                    readResults[index] = syncJson
-                    if (inv.tool == MeetingAssistantTools.Tool.CheckForUpdates &&
+                    val deferred = inv.tool == MeetingAssistantTools.Tool.CheckForUpdates &&
                         config.context.appUpdate.supported &&
                         config.asyncRead != null
-                    ) {
-                        asyncReadsNeeded.add(index to inv)
+                    if (deferred) {
+                        asyncReadsNeeded.add(AssistantReadBatch.Request(inv, syncJson))
                     } else {
                         steps[index] = steps[index].copy(
                             state = CopilotToolStepState.Completed,
@@ -2051,22 +1999,24 @@ internal class MeetingAssistantSession(
                             content = resPayload,
                         )
                     )
-                    synchronized(lock) {
+                    if (!deferred) synchronized(lock) {
+                        if (this.roundGen != roundGen || sessionId != activeSessionId) return
                         recordFollowupToolResultLocked(roundGen, inv.tool.id, inv.arguments.toString(), resPayload)
                     }
-                    roundState.hasReadOnlyResults = true
                 }
             }
         }
 
-        var proceedImmediately = false
+        val proceedImmediately: Boolean
         val uiToProject: MeetingAssistantUi
         val snapToSave: Pair<String, List<CopilotSessionData>>?
-        val currentAsyncSeq: Long
+        val reads = asyncReadsNeeded.takeIf { it.isNotEmpty() }?.let {
+            AssistantReadBatch(it, postDelayed, cancelDelayed)
+        }
 
         synchronized(lock) {
             if (this.roundGen != roundGen || sessionId != activeSessionId) return
-            activeStreamCancel = null
+            activeStream = null
             val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return
             val idx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
             val roundText = SafeLogRedactor.redactText(
@@ -2114,151 +2064,21 @@ internal class MeetingAssistantSession(
                 pendingEntries[pe.pendingId] = pe
             }
 
-            currentAsyncSeq = ++asyncReadSeq
-            if (asyncReadsNeeded.isEmpty()) {
-                if (hasWriteOrPending) {
-                    activeToolRound = roundState
-                    uiToProject = buildUiSnapshotLocked(busy = false, answer = null)
-                } else {
-                    proceedImmediately = true
-                    uiToProject = buildUiSnapshotLocked(busy = true, answer = null)
-                }
-            } else {
-                activeToolRound = roundState
-                uiToProject = buildUiSnapshotLocked(busy = true, answer = null)
-            }
+            roundState.reads = reads
+            roundState.hadPendingActions = hasWriteOrPending
+            proceedImmediately = reads == null && !hasWriteOrPending
+            if (!proceedImmediately) activeToolRound = roundState
+            uiToProject = buildUiSnapshotLocked(busy = reads != null || proceedImmediately, answer = null)
             snapToSave = capturePersistenceSnapshotLocked()
         }
 
         project(uiToProject)
         notifyPersistence(snapToSave)
 
-        if (asyncReadsNeeded.isNotEmpty()) {
-            val remainingAsync = HashSet<Int>(asyncReadsNeeded.map { it.first })
-            var finishedAsyncLaunch = false
-            for ((itemIndex, inv) in asyncReadsNeeded) {
-                var settledThis = false
-                val cancelHandle = config.asyncRead!!.invoke(inv) { asyncJson ->
-                    post {
-                        var dispatchNext = false
-                        var nextUi: MeetingAssistantUi? = null
-                        var nextSnap: Pair<String, List<CopilotSessionData>>? = null
-                        var nextState: MeetingRoomUiState? = null
-                        synchronized(lock) {
-                            if (settledThis || asyncReadSeq != currentAsyncSeq || this.roundGen != roundGen) return@post
-                            settledThis = true
-                            val st = config.current()
-                            if (st == null) {
-                                reset()
-                                return@post
-                            }
-                            nextState = st
-                            val session = sessions.firstOrNull { it.sessionId == sessionId } ?: return@post
-                            updateToolTurnByCallIdLocked(session, inv.id, asyncJson.toString())
-                            updateToolStepLocked(
-                                session = session,
-                                assistantMsgId = assistantMsgId,
-                                callId = inv.id,
-                                state = CopilotToolStepState.Completed,
-                                title = AppStrings.get(
-                                    S.media_assistant_tool_step_done,
-                                    MeetingAssistantTools.formatToolDisplayName(inv.tool.id),
-                                ),
-                                summary = summarizeToolJson(asyncJson),
-                            )
-                            remainingAsync.remove(itemIndex)
-                            if (remainingAsync.isEmpty() && finishedAsyncLaunch) {
-                                activeAsyncReadCancels.clear()
-                                if (hasWriteOrPending) {
-                                    val msgIdx = session.uiMessages.indexOfFirst { it.id == assistantMsgId }
-                                    if (msgIdx >= 0) {
-                                        session.uiMessages[msgIdx] = session.uiMessages[msgIdx].copy(isStreaming = false)
-                                    }
-                                    nextUi = buildUiSnapshotLocked(busy = false, answer = null)
-                                } else {
-                                    activeToolRound = null
-                                    dispatchNext = true
-                                    nextUi = buildUiSnapshotLocked(busy = true, answer = null)
-                                }
-                                nextSnap = capturePersistenceSnapshotLocked()
-                            }
-                        }
-                        if (nextUi != null) project(nextUi!!)
-                        if (nextSnap != null) notifyPersistence(nextSnap)
-                        if (dispatchNext && nextState != null) {
-                            dispatchChatRound(
-                                sessionId = sessionId,
-                                roundGen = roundGen,
-                                toolRound = toolRound + 1,
-                                config = config,
-                                initialState = nextState!!,
-                                reuseAssistantMsgId = assistantMsgId,
-                            )
-                        }
-                    }
-                }
-                synchronized(lock) {
-                    if (!settledThis && asyncReadSeq == currentAsyncSeq && this.roundGen == roundGen) {
-                        if (cancelHandle != null) {
-                            activeAsyncReadCancels.add(cancelHandle)
-                        } else {
-                            // Async provider chose synchronous fallback
-                            settledThis = true
-                            remainingAsync.remove(itemIndex)
-                            val session = sessions.firstOrNull { it.sessionId == sessionId }
-                            val syncJson = readResults[itemIndex]
-                            if (session != null && syncJson != null) {
-                                updateToolStepLocked(
-                                    session = session,
-                                    assistantMsgId = assistantMsgId,
-                                    callId = inv.id,
-                                    state = CopilotToolStepState.Completed,
-                                    title = AppStrings.get(
-                                        S.media_assistant_tool_step_done,
-                                        MeetingAssistantTools.formatToolDisplayName(inv.tool.id),
-                                    ),
-                                    summary = summarizeToolJson(syncJson),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            var dispatchAfterLoop = false
-            var stateAfterLoop: MeetingRoomUiState? = null
-            var uiAfterLoop: MeetingAssistantUi? = null
-            synchronized(lock) {
-                finishedAsyncLaunch = true
-                if (asyncReadSeq == currentAsyncSeq && this.roundGen == roundGen && remainingAsync.isEmpty()) {
-                    activeAsyncReadCancels.clear()
-                    if (hasWriteOrPending) {
-                        val session = sessions.firstOrNull { it.sessionId == sessionId }
-                        val msgIdx = session?.uiMessages?.indexOfFirst { it.id == assistantMsgId } ?: -1
-                        if (session != null && msgIdx >= 0) {
-                            session.uiMessages[msgIdx] = session.uiMessages[msgIdx].copy(isStreaming = false)
-                        }
-                        uiAfterLoop = buildUiSnapshotLocked(busy = false, answer = null)
-                    } else {
-                        activeToolRound = null
-                        val st = config.current()
-                        if (st != null) {
-                            dispatchAfterLoop = true
-                            stateAfterLoop = st
-                            uiAfterLoop = buildUiSnapshotLocked(busy = true, answer = null)
-                        }
-                    }
-                }
-            }
-            if (uiAfterLoop != null) project(uiAfterLoop!!)
-            if (dispatchAfterLoop && stateAfterLoop != null) {
-                dispatchChatRound(
-                    sessionId = sessionId,
-                    roundGen = roundGen,
-                    toolRound = toolRound + 1,
-                    config = config,
-                    initialState = stateAfterLoop!!,
-                    reuseAssistantMsgId = assistantMsgId,
-                )
+        if (reads != null) {
+            val timeout = config.profile.idleTimeoutMs.takeIf { it > 0 } ?: AiAgentProfile.DEFAULT_IDLE_TIMEOUT_MS
+            reads.launch(timeout.toLong(), checkNotNull(config.asyncRead)) { replies ->
+                post { finishReads(roundState, reads, replies) }
             }
             return
         }
@@ -2278,6 +2098,54 @@ internal class MeetingAssistantSession(
                 reuseAssistantMsgId = assistantMsgId,
             )
         }
+    }
+
+    private fun finishReads(round: ActiveToolRound, reads: AssistantReadBatch, replies: List<AssistantReadBatch.Reply>) {
+        val ui: MeetingAssistantUi
+        val persistence: Pair<String, List<CopilotSessionData>>?
+        val next: ContinueRoundDispatch?
+        synchronized(lock) {
+            if (activeToolRound !== round || round.reads !== reads ||
+                round.roundGen != roundGen || round.sessionId != activeSessionId
+            ) return
+            val state = round.config.current()
+            if (state == null) {
+                reset()
+                return
+            }
+            val session = currentSessionLocked()
+            round.reads = null
+            for ((inv, result) in replies) {
+                settleReadLocked(session, round, inv, result)
+                recordFollowupToolResultLocked(round.roundGen, inv.tool.id, inv.arguments.toString(), result.toString())
+            }
+            val idx = session.uiMessages.indexOfFirst { it.id == round.assistantMsgId }
+            next = takeContinuationLocked(round, state)
+            if (idx >= 0 && next == null) {
+                session.uiMessages[idx] = session.uiMessages[idx].copy(isStreaming = false)
+            }
+            ui = buildUiSnapshotLocked(busy = next != null || isBusyLocked(), answer = null)
+            persistence = capturePersistenceSnapshotLocked()
+        }
+        project(ui)
+        notifyPersistence(persistence)
+        next?.let(::continueRound)
+    }
+
+    private fun settleReadLocked(
+        session: ManagedSession, round: ActiveToolRound, inv: MeetingAssistantTools.Invocation, result: JSONObject,
+    ) {
+        updateToolTurnByCallIdLocked(session, inv.id, result.toString())
+        val ok = result.optBoolean("ok", true)
+        updateToolStepLocked(
+            session, round.assistantMsgId, inv.id,
+            if (ok) CopilotToolStepState.Completed else CopilotToolStepState.Failed,
+            AppStrings.get(
+                if (ok) S.media_assistant_tool_step_done else S.media_assistant_tool_step_failed,
+                MeetingAssistantTools.formatToolDisplayName(inv.tool.id),
+            ),
+            summarizeToolJson(result),
+        )
     }
 
     private fun buildCombinedSystemPrompt(
@@ -2820,17 +2688,28 @@ internal class MeetingAssistantSession(
 
     private fun cancelActiveExecutionLocked(markCancelled: Boolean, reason: String?) {
         ++roundGen
-        ++asyncReadSeq
-        cancelPendingStreamFlushLocked()
-        val streamCancel = activeStreamCancel
-        activeStreamCancel = null
-        streamCancel?.invoke()
-
-        val cancels = activeAsyncReadCancels.toList()
-        activeAsyncReadCancels.clear()
-        cancels.forEach { runCatchingLogged(TAG, "cancel_async_read") { it() } }
-
+        val retired = activeToolRound
         activeToolRound = null
+        val stream = activeStream
+        activeStream = null
+        cancelPendingStreamFlushLocked()
+        stream?.cancel?.let { cancel -> runCatchingLogged(TAG, "cancel_stream") { cancel() } }
+        retired?.reads?.let { reads ->
+            retired.reads = null
+            reads.cancel()
+            val target = sessions.firstOrNull { it.sessionId == retired.sessionId }
+            if (target != null) {
+                val result = JSONObject().put("ok", false).put("status", "cancelled")
+                reads.requests.forEach { settleReadLocked(target, retired, it.invocation, result) }
+            }
+        }
+        if (retired != null && retired.activeActionIds.isNotEmpty()) {
+            val target = sessions.firstOrNull { it.sessionId == retired.sessionId }
+            if (target != null) {
+                val summary = reason ?: AppStrings.get(S.media_assistant_action_expired)
+                retired.activeActionIds.forEach { settleActionLocked(target, it, false, summary, cancelled = true) }
+            }
+        }
         val session = sessions.firstOrNull { it.sessionId == activeSessionId }
         if (markCancelled && session != null) {
             for (i in session.uiMessages.indices) {
@@ -3026,7 +2905,7 @@ internal class MeetingAssistantSession(
     }
 
     private fun isBusyLocked(): Boolean =
-        activeStreamCancel != null || activeAsyncReadCancels.isNotEmpty() || (activeToolRound?.activeActionIds?.isNotEmpty() == true)
+        activeStream != null || activeToolRound?.reads != null || activeToolRound?.activeActionIds?.isNotEmpty() == true
 
     private fun computeCanRetryLastTurnLocked(session: ManagedSession, busy: Boolean): Boolean {
         if (busy || session.uiMessages.isEmpty()) return false
@@ -3042,7 +2921,7 @@ internal class MeetingAssistantSession(
         pendingStreamFlushToken = null
         pendingStreamFlushSeq = 0L
         if (token != null) {
-            cancelDelayed?.invoke(token)
+            runCatchingLogged(TAG, "cancel_stream_flush") { cancelDelayed?.invoke(token) }
         }
     }
 

@@ -4,11 +4,14 @@
 package com.cohavora.android
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Process
 import com.cohavora.core.model.AiAgentProfile
 import com.cohavora.core.model.AiCaptionDisplayMode
 import com.cohavora.core.model.AiChatMode
@@ -53,9 +56,13 @@ import com.cohavora.core.model.OpenMeetingErrorFormatter
 import com.cohavora.core.model.OrgDepartmentUi
 import com.cohavora.core.model.PresenceStatus
 import com.cohavora.core.model.RoomAgentTranslationConfig
+import com.cohavora.core.model.RoomSessionKey
 import com.cohavora.core.model.ShareQualityMode
 import com.cohavora.core.model.VideoCodecPreference
 import com.cohavora.core.model.ViewportIntentUi
+import com.cohavora.core.model.WorkspaceMode
+import com.cohavora.feature.channel.ChannelWorkspaceController
+import com.cohavora.kernel.GuildPolicyNative
 import com.cohavora.core.model.normalizeMeetingId
 import com.cohavora.core.model.removeEndedMeetingFromList
 import com.cohavora.core.media.MeetingAssistantCommand
@@ -90,6 +97,7 @@ import com.cohavora.core.storage.PushRegistrationStore
 import com.cohavora.feature.auth.AndroidBiometricAuth
 import com.cohavora.feature.auth.BiometricAvailability
 import com.cohavora.feature.auth.BiometricStrength
+import com.cohavora.feature.home.ScheduledMeetingChanges
 import com.cohavora.kernel.AuthRequestPolicyNative
 import com.cohavora.android.push.PushWakeManager
 import com.cohavora.android.push.PushWakeSignal
@@ -155,6 +163,7 @@ data class AppSessionUiState(
     val meetingsLoading: Boolean = false,
     val actionBusy: Boolean = false,
     val contacts: List<ContactUi> = emptyList(),
+    val blockedContacts: List<ContactUi> = emptyList(),
     val contactGroups: List<ContactGroupUi> = defaultGroups(),
     val contactRequests: List<ContactRequestUi> = emptyList(),
     val orgDepartments: List<OrgDepartmentUi> = emptyList(),
@@ -199,7 +208,7 @@ class AppSessionController(
     private val meetingEngine: MeetingRoomEngine,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val overlayStopper: (() -> Unit)? = null,
-    private val sessionEndedFlow: Flow<Pair<String, String?>> = meetingEngine.sessionEnded,
+    private val sessionEndedFlow: Flow<Pair<String, String?>> = meetingEngine.currentSessionEnded,
     private val hostRefreshIntervalMs: Long = 5_000L,
     private val httpReadTimeoutMs: Long = 15_000L,
     private val httpRetryDelayMs: Long = 120L,
@@ -802,6 +811,9 @@ class AppSessionController(
     fun updateMeetingVideoRouteVisible(visible: Boolean) =
         meetingEngine.setMeetingVideoRouteVisible(visible)
 
+    fun updateMeetingVideoRouteVisible(visible: Boolean, channelStage: RoomSessionKey?) =
+        meetingEngine.setMeetingVideoRouteVisible(visible, channelStage)
+
     private fun syncCoordinatorsAuthGeneration() {
         val rev = httpClient.currentAuthRevision()
         callSignalingCoordinator.resetForAuthGeneration(rev)
@@ -835,11 +847,23 @@ class AppSessionController(
         mutableAiVoiceApiKey.value = ""
         mutableAiSpeechApiKeyPersisted.value = false
         mutablePendingWirelessShareNonce.value = 0L
+        if (activeWorkspaceMode == WorkspaceMode.CHANNEL) {
+            channelWorkspaceController.disconnectVoice(notifyBackend = false)
+            channelWorkspaceController.bindAuthenticatedSession(null)
+        }
         mutableUiState.update { it.copy(hasMeetingKey = false) }
     }
 
     private val credentialStore = CredentialStore(context.applicationContext)
     private val eventStream = UserEventStreamClient()
+
+    /**
+     * Process-locked workspace mode determined once at startup; changes to
+     * [AppSettingsState.configuredWorkspaceMode] take effect only after restarting the app process.
+     */
+    val activeWorkspaceMode: WorkspaceMode =
+        (context.applicationContext as? CohavoraApplication)?.activeWorkspaceMode
+            ?: settingsStore.state.value.configuredWorkspaceMode
 
     private val httpClient = OpenMeetingHttpClient(
         retryDelayMs = httpRetryDelayMs,
@@ -875,6 +899,94 @@ class AppSessionController(
         updateUiState = { transform -> mutableUiState.update(transform) },
         formatApiError = ::formatApiError,
     )
+
+    val channelWorkspaceController: ChannelWorkspaceController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ChannelWorkspaceController(
+            httpClient = httpClient,
+            eventStream = eventStream,
+            meetingEngine = meetingEngine,
+            settingsStore = settingsStore,
+            mainDispatcher = mainDispatcher,
+            hasActiveDirectCallProvider = {
+                val st = mutableUiState.value
+                st.isActiveDirectCall || st.incomingCall != null || st.outgoingCall != null
+            },
+        )
+    }
+
+    @Volatile
+    private var workspaceRestartInProgress = false
+
+    @Volatile
+    private var logoutVoiceCleanupInProgress = false
+
+    fun needsWorkspaceModeRestart(
+        configuredMode: WorkspaceMode = settingsStore.state.value.configuredWorkspaceMode
+    ): Boolean = GuildPolicyNative.needsWorkspaceModeRestart(
+        activeWorkspaceMode.code,
+        configuredMode.code
+    )
+
+    /**
+     * Cleanly tears down active MeetingRoomEngine / voice channel sessions (awaiting `/guild/leave_voice`
+     * or `/meeting/leave_meeting` up to 600ms so no ghost voice seat remains on the server), stops foreground
+     * media & screen-share services, closes UserEventStreamClient, synchronously flushes AppSettingsStore
+     * to disk, and restarts the application task in a fresh process.
+     */
+    fun restartApplicationForWorkspaceMode(hostContext: Context = appContext) {
+        if (workspaceRestartInProgress) return
+        workspaceRestartInProgress = true
+        val hostActivityRef = java.lang.ref.WeakReference(hostContext as? Activity)
+        val safeAppContext = hostContext.applicationContext ?: appContext
+        scope.launch {
+            var triggered = false
+            try {
+                if (activeWorkspaceMode == WorkspaceMode.CHANNEL &&
+                    (channelWorkspaceController.uiState.value.isVoiceConnected ||
+                        channelWorkspaceController.uiState.value.voiceJoining)
+                ) {
+                    channelWorkspaceController.disconnectVoiceBeforeRestart(timeoutMs = 600L)
+                }
+                val activeMeetingId = mutableUiState.value.activeMeetingId
+                if (activeMeetingId.isNotEmpty() || meetingEngine.uiState.value.hasActiveMeeting) {
+                    val shouldNotifyMeetingLeave = activeMeetingId.isNotEmpty() &&
+                        !activeMeetingIsDirectLiveKit &&
+                        mutableUiState.value.currentUser?.effectiveIsLocalOnlyGuest != true
+                    clearMeetingViewportCommand()
+                    stopHostRefresh()
+                    meetingEngine.stopScreenShare()
+                    meetingEngine.leaveRoom()
+                    stopOverlayAnnotationIfRunning()
+                    if (shouldNotifyMeetingLeave) {
+                        kotlinx.coroutines.withTimeoutOrNull(600L) {
+                            runSuspendCatching("leave_meeting_before_restart") {
+                                httpClient.leaveMeeting(activeMeetingId)
+                            }
+                        }
+                    }
+                } else {
+                    meetingEngine.stopScreenShare()
+                    meetingEngine.leaveRoom()
+                }
+                ScreenShareForegroundService.stop(appContext)
+                MeetingForegroundService.sync(context = appContext, active = false, title = "")
+                stopOverlayAnnotationIfRunning()
+                eventStream.stop()
+                settingsStore.flushSynchronously()
+
+                val launchCtx: Context = hostActivityRef.get()?.takeUnless { it.isDestroyed } ?: safeAppContext
+                WorkspaceRestartActivity.triggerRestart(
+                    hostContext = launchCtx,
+                    finishHostAction = { hostActivityRef.get()?.finishAffinity() }
+                )
+                triggered = true
+            } finally {
+                if (!triggered) {
+                    workspaceRestartInProgress = false
+                }
+            }
+        }
+    }
 
     private val callSignalingCoordinator = CallSignalingCoordinator(
         sessionScopeProvider = { sessionScope },
@@ -1700,6 +1812,26 @@ class AppSessionController(
     fun logout() = logoutWithChoice(keepBiometric = false)
 
     fun logoutWithChoice(keepBiometric: Boolean) {
+        if (activeWorkspaceMode == WorkspaceMode.CHANNEL &&
+            (channelWorkspaceController.uiState.value.isVoiceConnected ||
+                channelWorkspaceController.uiState.value.voiceJoining)
+        ) {
+            if (logoutVoiceCleanupInProgress) return
+            logoutVoiceCleanupInProgress = true
+            scope.launch {
+                try {
+                    channelWorkspaceController.disconnectVoiceBeforeRestart(timeoutMs = 600L)
+                } finally {
+                    logoutVoiceCleanupInProgress = false
+                }
+                completeLogoutWithChoice(keepBiometric)
+            }
+            return
+        }
+        completeLogoutWithChoice(keepBiometric)
+    }
+
+    private fun completeLogoutWithChoice(keepBiometric: Boolean) {
         val currentAccount = mutableUiState.value.currentUser
         val leavingSession = httpClient.currentSession()
         val wasGuest = currentAccount?.effectiveIsGuest == true || leavingSession?.effectiveIsGuest == true
@@ -2043,17 +2175,20 @@ class AppSessionController(
                         complete(false, AppStrings.get(S.app_schedule_write_busy))
                         return@launch
                     }
-                    val activeLocally = isLocallyActiveMeeting(meetingId)
+                    val targetSession = activeMeetingSession(meetingId)
                     val res = httpClient.cancelMeeting(meetingId)
                     if (authRev != httpClient.currentAuthRevision()) return@launch
                     val done = catalogCoordinator.completeWriteOperation(authRev, writeId, res is ApiResult.Success)
+                    if (done.ignoredStale) return@launch
+                    val activeSession = targetSession?.takeIf { it === activeMeetingSession(meetingId) && isCurrent() }
                     if (res is ApiResult.Success) {
-                        if (activeLocally) {
+                        if (activeSession != null) {
                             stopHostRefresh()
-                            meetingEngine.leaveRoom()
+                            meetingEngine.leaveRoomForSession(activeSession)
                             stopOverlayAnnotationIfRunning()
                             catalogCoordinator.setActiveMeeting(authRev, "", "")
                         }
+                        val activeLocally = activeSession != null
                         mutableUiState.update { state ->
                             state.copy(
                                 meetings = removeEndedMeetingFromList(state.meetings, meetingId),
@@ -2618,6 +2753,20 @@ class AppSessionController(
         inviteeUserIds: List<String> = emptyList(),
         e2eeRequired: Boolean = settingsStore.state.value.e2eeDefault
     ) {
+        bookMeetingWithReceipt(title, delayMinutes, durationMinutes, password, repeatType, inviteeUserIds, e2eeRequired)
+    }
+
+    // Null means not admitted. Once admitted, only the matching write can
+    // deliver its server-assigned meeting ID, even when several titles match.
+    internal fun bookMeetingWithReceipt(
+        title: String,
+        delayMinutes: Int,
+        durationMinutes: Int,
+        password: String,
+        repeatType: String = "None",
+        inviteeUserIds: List<String> = emptyList(),
+        e2eeRequired: Boolean = settingsStore.state.value.e2eeDefault
+    ): kotlinx.coroutines.Deferred<MeetingScheduleItem?>? {
         val st = mutableUiState.value
         if (st.currentUser?.effectiveIsGuest == true) {
             mutableUiState.update {
@@ -2626,9 +2775,9 @@ class AppSessionController(
                     statusIsError = true
                 )
             }
-            return
+            return null
         }
-        if (st.actionBusy) return
+        if (st.actionBusy) return null
         val finalTitle = title.trim().ifBlank {
             AppStrings.get(
                 S.app_scheduled_meeting_default_title,
@@ -2642,8 +2791,9 @@ class AppSessionController(
         val scheduledEpochSec = (System.currentTimeMillis() / 1000L) + safeDelay * 60L
 
         val authRev = httpClient.currentAuthRevision()
-        val writeId = catalogCoordinator.beginWriteOperation(authRev) ?: return
+        val writeId = catalogCoordinator.beginWriteOperation(authRev) ?: return null
         mutableUiState.update { it.copy(actionBusy = true, statusMessage = null, statusIsError = false) }
+        val receipt = CompletableDeferred<MeetingScheduleItem?>()
         sessionScope.launch {
             val res = httpClient.bookMeeting(
                 title = finalTitle,
@@ -2666,6 +2816,7 @@ class AppSessionController(
                             statusIsError = false
                         )
                     }
+                    receipt.complete(res.data)
                     if (writeDone.shouldRefreshUpcoming) refreshMeetings()
                 }
                 is ApiResult.Failure -> {
@@ -2679,7 +2830,12 @@ class AppSessionController(
                     if (writeDone.shouldRefreshUpcoming) refreshMeetings()
                 }
             }
+        }.invokeOnCompletion {
+            // A cancelled scope may never enter the coroutine. Stale account
+            // or write generations must also release the caller.
+            if (!receipt.isCompleted) receipt.complete(null)
         }
+        return receipt
     }
 
     fun refreshMeetingDetail(meetingId: String) {
@@ -2708,24 +2864,13 @@ class AppSessionController(
         }
     }
 
-    fun updateScheduledMeeting(
-        meetingId: String,
-        title: String,
-        delayMinutes: Int,
-        durationMinutes: Int,
-        password: String,
-        repeatType: String = "None",
-        inviteeUserIds: List<String> = emptyList()
-    ) {
+    fun updateScheduledMeeting(meetingId: String, changes: ScheduledMeetingChanges) {
         val st = mutableUiState.value
         val cleanId = meetingId.trim()
         if (cleanId.isEmpty() || st.actionBusy) return
-        val finalTitle = title.trim().ifBlank { AppStrings.get(S.app_default_meeting_title) }
-        val safeDuration = durationMinutes.coerceIn(15, 240)
-        val safeDelay = delayMinutes.coerceAtLeast(1)
-        val cleanRepeat = repeatType.trim().ifBlank { "None" }
-        val cleanInvitees = inviteeUserIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val scheduledEpochSec = (System.currentTimeMillis() / 1000L) + safeDelay * 60L
+        val finalTitle = changes.title?.trim()?.ifBlank { AppStrings.get(S.app_default_meeting_title) }
+        val displayTitle = finalTitle ?: st.meetings.firstOrNull { it.id == cleanId }?.title ?: cleanId
+        val scheduledEpochSec = changes.delayMinutes?.let { System.currentTimeMillis() / 1000L + it * 60L }
 
         val authRev = httpClient.currentAuthRevision()
         val writeId = catalogCoordinator.beginWriteOperation(authRev) ?: return
@@ -2735,11 +2880,10 @@ class AppSessionController(
                 meetingId = cleanId,
                 title = finalTitle,
                 scheduledTimeSeconds = scheduledEpochSec,
-                durationSeconds = safeDuration * 60L,
-                password = password.trim(),
-                timeZone = "Asia/Shanghai",
-                repeatType = cleanRepeat,
-                inviteeUserIds = cleanInvitees
+                durationSeconds = changes.durationMinutes?.times(60L),
+                password = changes.password?.trim(),
+                repeatType = changes.repeatType,
+                inviteeUserIds = changes.inviteeUserIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()
             )
             if (authRev != httpClient.currentAuthRevision()) return@launch
             val writeDone = catalogCoordinator.completeWriteOperation(authRev, writeId, res is ApiResult.Success)
@@ -2749,7 +2893,7 @@ class AppSessionController(
                     mutableUiState.update {
                         it.copy(
                             actionBusy = false,
-                            statusMessage = AppStrings.get(S.app_meeting_updated_status, finalTitle),
+                            statusMessage = AppStrings.get(S.app_meeting_updated_status, displayTitle),
                             statusIsError = false
                         )
                     }
@@ -2769,11 +2913,17 @@ class AppSessionController(
         }
     }
 
+    private fun activeMeetingSession(meetingId: String): RoomSessionKey? {
+        val key = meetingEngine.uiState.value.sessionKey ?: return null
+        if (key !== meetingEngine.latestSessionKey || mutableUiState.value.activeMeetingId.isEmpty()) return null
+        return key.takeIf { isLocallyActiveMeeting(meetingId) }
+    }
+
     fun cancelScheduledMeeting(meetingId: String) {
         val st = mutableUiState.value
         val cleanId = meetingId.trim()
         if (cleanId.isEmpty() || st.actionBusy) return
-        val activeLocally = isLocallyActiveMeeting(cleanId)
+        val targetSession = activeMeetingSession(cleanId)
 
         val authRev = httpClient.currentAuthRevision()
         val writeId = catalogCoordinator.beginWriteOperation(authRev) ?: return
@@ -2783,11 +2933,17 @@ class AppSessionController(
             if (authRev != httpClient.currentAuthRevision()) return@launch
             val writeDone = catalogCoordinator.completeWriteOperation(authRev, writeId, res is ApiResult.Success)
             if (writeDone.ignoredStale) return@launch
+            if (targetSession != null && targetSession !== activeMeetingSession(cleanId)) {
+                mutableUiState.update { it.copy(actionBusy = false) }
+                if (writeDone.shouldRefreshUpcoming) refreshMeetings()
+                return@launch
+            }
             when (res) {
                 is ApiResult.Success -> {
-                    if (activeLocally) {
+                    val activeLocally = targetSession != null
+                    if (targetSession != null) {
                         stopHostRefresh()
-                        meetingEngine.leaveRoom()
+                        meetingEngine.leaveRoomForSession(targetSession)
                         stopOverlayAnnotationIfRunning()
                         catalogCoordinator.setActiveMeeting(authRev, "", "")
                     }
@@ -2819,7 +2975,32 @@ class AppSessionController(
         }
     }
 
+    private fun ownsChannelSession(key: RoomSessionKey): Boolean =
+        activeWorkspaceMode == WorkspaceMode.CHANNEL &&
+            channelWorkspaceController.uiState.value.voiceSessionKey === key
+
+    internal fun toggleSystemMicrophone(key: RoomSessionKey) {
+        val room = meetingEngine.uiState.value
+        if (!room.hasActiveMeeting || key !== room.sessionKey || key !== meetingEngine.latestSessionKey) return
+        if (ownsChannelSession(key)) channelWorkspaceController.toggleVoiceMicMute()
+        else meetingEngine.setMicrophoneForSession(key, !room.micEnabled)
+    }
+
+    internal fun leaveFromMediaSession(key: RoomSessionKey) {
+        val room = meetingEngine.uiState.value
+        if (!room.hasActiveMeeting || key !== room.sessionKey || key !== meetingEngine.latestSessionKey) return
+        val channel = ownsChannelSession(key)
+        leaveActiveMeeting()
+        if (!channel && mutableUiState.value.isAuthenticated) navigateOutOfMeeting()
+    }
+
     fun leaveActiveMeeting() {
+        val sessionKey = meetingEngine.latestSessionKey
+        if (sessionKey != null && ownsChannelSession(sessionKey)) {
+            channelWorkspaceController.disconnectVoice()
+            stopOverlayAnnotationIfRunning()
+            return
+        }
         clearMeetingViewportCommand()
         cancelPendingJoin?.let { cancel ->
             cancelPendingJoin = null
@@ -2831,7 +3012,7 @@ class AppSessionController(
         val authRev = httpClient.currentAuthRevision()
         stopHostRefresh()
         catalogCoordinator.setActiveMeeting(authRev, "", "")
-        meetingEngine.leaveRoom()
+        if (sessionKey != null) meetingEngine.leaveRoomForSession(sessionKey) else meetingEngine.leaveRoom()
         stopOverlayAnnotationIfRunning()
         mutableUiState.update {
             it.copy(
@@ -2852,7 +3033,9 @@ class AppSessionController(
         if (meetingId.isNotEmpty() && !wasDirectLiveKit && st.currentUser?.effectiveIsLocalOnlyGuest != true) {
             sessionScope.launch {
                 runSuspendCatching("leave_meeting_http") { httpClient.leaveMeeting(meetingId) }
-                if (authRev == httpClient.currentAuthRevision()) refreshMeetings()
+                if (authRev == httpClient.currentAuthRevision() && sessionKey === meetingEngine.latestSessionKey &&
+                    mutableUiState.value.activeMeetingId.isEmpty()
+                ) refreshMeetings()
             }
         }
     }
@@ -2863,11 +3046,16 @@ class AppSessionController(
         val meetingId = st.activeMeetingId.ifBlank { meetingEngine.uiState.value.meetingId }
         if (cleanTarget.isEmpty() || meetingId.isBlank()) return
         if (!st.isActiveMeetingHost && !meetingEngine.uiState.value.localIsHost) return
+        val targetSession = meetingEngine.latestSessionKey
+        val authRev = httpClient.currentAuthRevision()
         meetingEngine.sendRemoveParticipantModeration(cleanTarget)
         sessionScope.launch {
             when (val res = httpClient.removeParticipants(meetingId, listOf(cleanTarget))) {
                 is ApiResult.Success -> Unit
                 is ApiResult.Failure -> {
+                    if (authRev != httpClient.currentAuthRevision() ||
+                        targetSession == null || targetSession !== activeMeetingSession(meetingId)
+                    ) return@launch
                     meetingEngine.showBanner(
                         formatApiError(AppStrings.get(S.app_err_prefix_remove_participant), res.error)
                     )
@@ -2881,11 +3069,11 @@ class AppSessionController(
         val meetingId = st.activeMeetingId
         if (st.endingMeetingBusy) return
         if (meetingId.isEmpty()) {
-            meetingEngine.leaveRoom()
-            stopOverlayAnnotationIfRunning()
+            leaveActiveMeeting()
             onFinished()
             return
         }
+        val targetSession = meetingEngine.latestSessionKey ?: return
         val authRev = httpClient.currentAuthRevision()
 
         val writeId = catalogCoordinator.beginWriteOperation(authRev) ?: return
@@ -2894,12 +3082,17 @@ class AppSessionController(
             val res = httpClient.cancelOrEndMeeting(meetingId, endAll = true)
             if (authRev != httpClient.currentAuthRevision()) return@launch
             val writeDone = catalogCoordinator.completeWriteOperation(authRev, writeId, res is ApiResult.Success)
+            val current = mutableUiState.value
+            if (writeDone.ignoredStale || !current.endingMeetingBusy ||
+                targetSession !== meetingEngine.latestSessionKey || current.activeMeetingId != meetingId ||
+                current.activeLiveKit !== st.activeLiveKit
+            ) return@launch
             when (res) {
                 is ApiResult.Success -> {
                     CohavoraLog.i(E2E_LOG_TAG, "Meeting", "endMeeting ok meetingRef=${CohavoraLog.ref(meetingId)}")
                     stopHostRefresh()
                     catalogCoordinator.setActiveMeeting(authRev, "", "")
-                    meetingEngine.leaveRoom()
+                    meetingEngine.leaveRoomForSession(targetSession)
                     stopOverlayAnnotationIfRunning()
                     mutableUiState.update {
                         it.copy(
@@ -2914,7 +3107,7 @@ class AppSessionController(
                             statusIsError = false
                         )
                     }
-                    if (!writeDone.ignoredStale && writeDone.shouldRefreshUpcoming) refreshMeetings()
+                    if (writeDone.shouldRefreshUpcoming) refreshMeetings()
                     onFinished()
                 }
                 is ApiResult.Failure -> {
@@ -3019,6 +3212,12 @@ class AppSessionController(
 
     fun toggleFavorite(userId: String, favorite: Boolean) =
         contactsOrgCoordinator.toggleFavorite(userId, favorite)
+
+    fun setContactIntimate(userId: String, intimate: Boolean) =
+        contactsOrgCoordinator.setContactIntimate(userId, intimate)
+
+    fun setContactBlocked(userId: String, blocked: Boolean) =
+        contactsOrgCoordinator.setContactBlocked(userId, blocked)
 
     fun updateContactRelation(
         targetUserId: String,
@@ -3163,11 +3362,39 @@ class AppSessionController(
         }
     }
 
-    fun startCall(calleeUserId: String, mediaType: CallMediaType) =
+    fun startCall(calleeUserId: String, mediaType: CallMediaType) {
+        if (activeWorkspaceMode == WorkspaceMode.CHANNEL) {
+            val chState = channelWorkspaceController.uiState.value
+            if (chState.isVoiceConnected || chState.voiceJoining) {
+                val authRev = httpClient.currentAuthRevision()
+                sessionScope.launch {
+                    channelWorkspaceController.disconnectVoiceAndAwait(notifyBackend = true)
+                    if (authRev == httpClient.currentAuthRevision()) {
+                        callSignalingCoordinator.startDirectCall(calleeUserId = calleeUserId, mediaType = mediaType)
+                    }
+                }
+                return
+            }
+        }
         callSignalingCoordinator.startDirectCall(calleeUserId = calleeUserId, mediaType = mediaType)
+    }
 
-    fun acceptIncomingCall() =
+    fun acceptIncomingCall() {
+        if (activeWorkspaceMode == WorkspaceMode.CHANNEL) {
+            val chState = channelWorkspaceController.uiState.value
+            if (chState.isVoiceConnected || chState.voiceJoining) {
+                val authRev = httpClient.currentAuthRevision()
+                sessionScope.launch {
+                    channelWorkspaceController.disconnectVoiceAndAwait(notifyBackend = true)
+                    if (authRev == httpClient.currentAuthRevision()) {
+                        callSignalingCoordinator.acceptIncomingCall()
+                    }
+                }
+                return
+            }
+        }
         callSignalingCoordinator.acceptIncomingCall()
+    }
 
     fun inviteContactToMeeting(userId: String, name: String, complete: (Boolean, String) -> Unit) {
         val authRev = httpClient.currentAuthRevision()
@@ -3256,6 +3483,7 @@ class AppSessionController(
                 authError = null,
                 kickedNotice = null,
                 contacts = cachedSnap?.contacts ?: emptyList(),
+                blockedContacts = cachedSnap?.blockedContacts ?: emptyList(),
                 contactGroups = cachedSnap?.groups ?: emptyList(),
                 orgDepartments = cachedTree?.departments ?: emptyList(),
                 deptMembers = emptyMap(),
@@ -3299,6 +3527,9 @@ class AppSessionController(
             refreshMeetings()
             refreshContacts(includeRequests = true)
             refreshOrgTree(force = cachedTree == null)
+            if (activeWorkspaceMode == WorkspaceMode.CHANNEL) {
+                channelWorkspaceController.bindAuthenticatedSession(session)
+            }
         }
         syncPushTokenIfAuthenticated()
         evaluateAndApplyBiometricPolicy(showEnrollPromptAfterPasswordLogin = fromExplicitPasswordLogin)
@@ -3487,7 +3718,7 @@ class AppSessionController(
                 val st = mutableUiState.value
                 val normEnded = normalizeMeetingId(endedId)
                 val normActive = normalizeMeetingId(st.activeMeetingId)
-                if (normEnded.isEmpty() || normEnded == normActive) {
+                if (normEnded == normActive && (normActive.isNotEmpty() || !st.isAuthenticated)) {
                     if (normActive.isNotEmpty() &&
                         st.isAuthenticated &&
                         !activeMeetingIsDirectLiveKit &&
@@ -3685,6 +3916,22 @@ class AppSessionController(
                     localInMeeting = localInMeeting,
                 )
             }
+            is UserStreamEvent.GuildJoined,
+            is UserStreamEvent.GuildLeft,
+            is UserStreamEvent.GuildStructureUpdated,
+            is UserStreamEvent.GuildMemberRoleUpdated,
+            is UserStreamEvent.GuildVoiceStateUpdated,
+            is UserStreamEvent.ChannelMessageCreated,
+            is UserStreamEvent.ChannelMessageUpdated,
+            is UserStreamEvent.ChannelMessageDeleted,
+            is UserStreamEvent.DmMessageCreated -> {
+                if (activeWorkspaceMode == WorkspaceMode.CHANNEL) {
+                    channelWorkspaceController.onUserStreamEvent(ev)
+                }
+            }
+        }
+        if (ev is UserStreamEvent.Hello && activeWorkspaceMode == WorkspaceMode.CHANNEL) {
+            channelWorkspaceController.onUserStreamEvent(ev)
         }
     }
 

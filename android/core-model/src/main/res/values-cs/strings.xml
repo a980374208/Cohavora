@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">Nelze analyzovat data odpovědi serveru</string>
     <string name="model_err_code_fallback">Kód chyby %1$d</string>
     <string name="model_dtmf_target_required">Pro odeslání tónů DTMF je vyžadován cílový účastník SIP.</string>
+    <string name="model_ws_mode_meeting_title">Režim schůzek</string>
+    <string name="model_ws_mode_channel_title">Komunitní režim kanálů</string>
+    <string name="model_ws_mode_meeting_sub">Plánované schůzky, okamžité videomístnosti, firemní adresář a AI zápisy</string>
+    <string name="model_ws_mode_channel_sub">Stálé servery, hlasové kanály s nízkou latencí, HD sdílení obrazovky a DM</string>
+    <string name="model_voice_input_vad">Hlasová aktivita</string>
+    <string name="model_voice_input_ptt">Stisknout a mluvit (PTT)</string>
+    <string name="model_dnd_15m">15 minut</string>
+    <string name="model_dnd_1h">1 hodina</string>
+    <string name="model_dnd_8h">8 hodin</string>
+    <string name="model_dnd_24h">24 hodin</string>
+    <string name="model_dnd_until_off">Dokud to znovu nezapnu</string>
 </resources>

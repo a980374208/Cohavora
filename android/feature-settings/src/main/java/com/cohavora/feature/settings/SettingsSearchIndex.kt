@@ -172,6 +172,16 @@ object SettingsSearchIndex {
             )
         ),
         EntrySpec(
+            id = "workspace_mode",
+            titleRef = S.settings_ws_mode_title,
+            subtitleRef = S.settings_ws_mode_search_sub,
+            page = SettingsPage.General,
+            keywords = listOf(
+                "workspace", "mode", "channel", "guild", "oopz", "community", "voice channel", "restart",
+                "运行模式", "应用模式", "双模式", "频道模式", "会议模式", "社区", "开黑", "语音频道", "服务器", "重启"
+            )
+        ),
+        EntrySpec(
             id = "appearance_mode",
             titleRef = S.settings_search_appearance_title,
             subtitleRef = S.settings_search_appearance_sub,

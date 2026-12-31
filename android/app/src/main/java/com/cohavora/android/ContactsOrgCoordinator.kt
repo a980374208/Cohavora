@@ -129,6 +129,7 @@ internal class ContactsOrgCoordinator(
                     updateUiState {
                         it.copy(
                             contacts = merged,
+                            blockedContacts = snap.blockedContacts,
                             contactGroups = snap.groups,
                         )
                     }
@@ -400,6 +401,52 @@ internal class ContactsOrgCoordinator(
                     }
                 }
                 is ApiResult.Success -> Unit
+            }
+        }
+    }
+
+    fun setContactIntimate(targetUserId: String, intimate: Boolean) {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isEmpty()) return
+        updateUiState { state ->
+            state.copy(
+                contacts = state.contacts.map {
+                    if (it.userId == cleanId) it.copy(isIntimate = intimate) else it
+                }
+            )
+        }
+        sessionScopeProvider().launch {
+            when (val res = httpClient.upsertContactRelation(targetUserId = cleanId, isIntimate = intimate)) {
+                is ApiResult.Success -> refreshContacts(includeRequests = false)
+                is ApiResult.Failure -> {
+                    updateUiState { state ->
+                        state.copy(
+                            contacts = state.contacts.map {
+                                if (it.userId == cleanId) it.copy(isIntimate = !intimate) else it
+                            },
+                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_update_contact), res.error),
+                            statusIsError = true,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setContactBlocked(targetUserId: String, blocked: Boolean) {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isEmpty()) return
+        sessionScopeProvider().launch {
+            when (val res = httpClient.upsertContactRelation(targetUserId = cleanId, isBlocked = blocked)) {
+                is ApiResult.Success -> refreshContacts(includeRequests = false)
+                is ApiResult.Failure -> {
+                    updateUiState { state ->
+                        state.copy(
+                            statusMessage = formatApiError(AppStrings.get(S.app_err_prefix_update_contact), res.error),
+                            statusIsError = true,
+                        )
+                    }
+                }
             }
         }
     }

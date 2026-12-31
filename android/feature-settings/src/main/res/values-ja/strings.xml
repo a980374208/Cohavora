@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">シンプルモードでは不透明に固定されます。動的エフェクト選択時に有効になります</string>
     <string name="settings_search_panel_opacity_title">パネルの不透明度</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">カード、ヘッダー、入力欄、ナビゲーションバーの半透明ガラス透過度を調整します（40%–100%）</string>
+    <string name="settings_ws_back_cd">戻る</string>
+    <string name="settings_ws_restart_pending">再起動待ち</string>
+    <string name="settings_ws_mode_title">アプリワークスペースモード</string>
+    <string name="settings_ws_mode_search_sub">ミーティングモードと コミュニティチャンネルモードを切り替え（再起動後に適用）</string>
+    <string name="settings_ws_mode_select_hint">クライアント起動ワークスペースモードを選択</string>
+    <string name="settings_ws_mode_active_process">実行中: %1$s</string>
+    <string name="settings_ws_mode_active_badge">在籍</string>
+    <string name="settings_ws_mode_restart_notice">「%1$s」に設定されました。適用するにはアプリを再起動してください。進行中のミーティングやボイスチャンネルは先に安全に切断されます。</string>
+    <string name="settings_ws_mode_restart_btn">今すぐアプリを再起動</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s（%2$s）</string>
+    <string name="settings_channel_show_camera_btn_title">音声チャンネルの操作パネルにカメラボタンを表示</string>
+    <string name="settings_channel_show_camera_btn_sub">チャンネルモードでは初期設定で非表示です。表示するとパネルからカメラのオンとオフを切り替えられます。</string>
 </resources>

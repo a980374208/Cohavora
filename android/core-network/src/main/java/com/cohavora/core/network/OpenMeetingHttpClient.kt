@@ -15,7 +15,23 @@ import com.cohavora.core.model.CallAcceptedPayload
 import com.cohavora.core.model.CallMediaType
 import com.cohavora.core.model.CallMode
 import com.cohavora.core.model.CallSessionUi
+import com.cohavora.core.model.ChannelMessagePage
+import com.cohavora.core.model.ChannelMessageUi
+import com.cohavora.core.model.CreateGuildInviteResult
+import com.cohavora.core.model.DeleteGuildRoleResultUi
+import com.cohavora.core.model.DmMessagePage
+import com.cohavora.core.model.DmSendResult
+import com.cohavora.core.model.DmThreadUi
+import com.cohavora.core.model.GuildBanUi
+import com.cohavora.core.model.GuildChannelUi
+import com.cohavora.core.model.GuildMemberUi
+import com.cohavora.core.model.GuildSnapshotUi
 import com.cohavora.core.model.InviteKeySignal
+import com.cohavora.core.model.JoinGuildVoiceResult
+import com.cohavora.core.model.SetGuildPrefResult
+import com.cohavora.core.model.UploadedMediaUi
+import com.cohavora.core.model.UpsertGuildRoleResultUi
+import com.cohavora.core.model.VoiceMemberStateUi
 import com.cohavora.core.model.ContactGroupUi
 import com.cohavora.core.model.ContactRequestUi
 import com.cohavora.core.model.ContactSnapshotData
@@ -48,6 +64,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
+import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -130,6 +147,7 @@ class OpenMeetingHttpClient internal constructor(
             currentSession = null
             authRevisionCounter.incrementAndGet()
         }
+        OpenMeetingEndpoints.updateActiveMediaBaseUrl(baseUrl)
         return eval
     }
 
@@ -141,6 +159,9 @@ class OpenMeetingHttpClient internal constructor(
             configuredEndpointEval = eval
             baseUrl = if (eval.requestAllowed) eval.canonicalUrl else session.serverBaseUrl.trimEnd('/')
             allowInsecureHttp = session.allowInsecureHttp
+            OpenMeetingEndpoints.updateActiveMediaBaseUrl(baseUrl)
+        } else {
+            OpenMeetingEndpoints.updateActiveMediaBaseUrl("")
         }
         currentSession = session
     }
@@ -835,13 +856,15 @@ class OpenMeetingHttpClient internal constructor(
         remark: String? = null,
         isFavorite: Boolean? = null,
         isBlocked: Boolean? = null,
-        groupIds: List<String>? = null
+        groupIds: List<String>? = null,
+        isIntimate: Boolean? = null
     ): ApiResult<Boolean> {
         val session = currentSession ?: return unauthenticatedFailure()
         val body = JSONObject().put("targetUserID", targetUserId.trim())
         remark?.let { body.put("remark", it) }
         isFavorite?.let { body.put("isFavorite", it) }
         isBlocked?.let { body.put("isBlocked", it) }
+        isIntimate?.let { body.put("isIntimate", it) }
         groupIds?.let { list ->
             val arr = JSONArray()
             list.forEach { if (it.isNotBlank()) arr.put(it.trim()) }
@@ -1071,6 +1094,668 @@ class OpenMeetingHttpClient internal constructor(
         )) {
             is ApiResult.Failure -> res
             is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun listJoinedGuilds(): ApiResult<List<GuildSnapshotUi>> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_LIST_JOINED, JSONObject(), sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseJoinedGuildList(res.data))
+        }
+    }
+
+    suspend fun createGuild(
+        name: String,
+        iconText: String = "",
+        iconColor: String = "#6366F1",
+        templateKey: String = "free",
+        regionTag: String = "cn-east",
+        inviteOnly: Boolean = false,
+        iconUrl: String = ""
+    ): ApiResult<GuildSnapshotUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("name", name.trim())
+            .put("iconText", iconText.trim())
+            .put("iconColor", iconColor.trim().ifBlank { "#6366F1" })
+            .put("templateKey", templateKey.trim().ifBlank { "free" })
+            .put("regionTag", regionTag.trim().ifBlank { "cn-east" })
+            .put("inviteOnly", inviteOnly)
+        val cleanIconUrl = iconUrl.trim()
+        if (cleanIconUrl.isNotEmpty()) body.put("iconUrl", cleanIconUrl)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_CREATE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseGuildSnapshot(res.data.optJSONObject("guild") ?: res.data)
+            )
+        }
+    }
+
+    suspend fun joinGuildByInvite(codeOrGuildId: String): ApiResult<GuildSnapshotUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject().put("codeOrGuildId", codeOrGuildId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_JOIN_BY_INVITE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseGuildSnapshot(res.data.optJSONObject("guild") ?: res.data)
+            )
+        }
+    }
+
+    suspend fun leaveGuild(guildId: String): ApiResult<String> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject().put("guildId", guildId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_LEAVE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                res.data.safeStringAlias("guildId", "guildID").ifBlank { guildId.trim() }
+            )
+        }
+    }
+
+    suspend fun updateGuild(
+        guildId: String,
+        name: String? = null,
+        iconText: String? = null,
+        iconColor: String? = null,
+        iconUrl: String? = null,
+        description: String? = null,
+        regionTag: String? = null,
+        inviteOnly: Boolean? = null
+    ): ApiResult<GuildSnapshotUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject().put("guildId", guildId.trim())
+        name?.let { body.put("name", it.trim()) }
+        iconText?.let { body.put("iconText", it.trim()) }
+        iconColor?.let { body.put("iconColor", it.trim()) }
+        iconUrl?.let { body.put("iconUrl", it.trim()) }
+        description?.let { body.put("description", it.trim()) }
+        regionTag?.let { body.put("regionTag", it.trim()) }
+        inviteOnly?.let { body.put("inviteOnly", it) }
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_UPDATE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseGuildSnapshot(res.data.optJSONObject("guild") ?: res.data)
+            )
+        }
+    }
+
+    suspend fun deleteGuild(guildId: String): ApiResult<String> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val cleanGuildId = guildId.trim()
+        val body = JSONObject().put("guildId", cleanGuildId)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_DELETE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                res.data.safeStringAlias("guildId", "guildID").ifBlank { cleanGuildId }
+            )
+        }
+    }
+
+    suspend fun kickGuildMember(
+        guildId: String,
+        targetUserId: String
+    ): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("targetUserId", targetUserId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_KICK_MEMBER, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun createGuildInvite(guildId: String, channelId: String = ""): ApiResult<CreateGuildInviteResult> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_CREATE_INVITE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseCreateGuildInviteResult(res.data))
+        }
+    }
+
+    suspend fun listGuildMembers(guildId: String): ApiResult<List<GuildMemberUi>> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject().put("guildId", guildId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_LIST_MEMBERS, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseGuildMemberList(res.data))
+        }
+    }
+
+    suspend fun updateGuildMemberRoles(
+        guildId: String,
+        targetUserId: String,
+        roleIds: List<String>
+    ): ApiResult<List<String>> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val arr = JSONArray().apply { roleIds.forEach { if (it.isNotBlank()) put(it.trim()) } }
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("targetUserId", targetUserId.trim())
+            .put("roleIds", arr)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_UPDATE_MEMBER_ROLES, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(res.data.safeStringList("roleIds"))
+        }
+    }
+
+    suspend fun upsertGuildRole(
+        guildId: String,
+        roleId: String = "",
+        name: String,
+        description: String = "",
+        colorHex: String = "#94A3B8",
+        permissions: Long = 0L,
+        hoist: Boolean = false,
+        mentionable: Boolean = false
+    ): ApiResult<UpsertGuildRoleResultUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val cleanRoleId = roleId.trim()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("name", name.trim())
+            .put("description", description.trim())
+            .put("colorHex", colorHex.trim().ifBlank { "#94A3B8" })
+            .put("permissions", permissions)
+            .put("hoist", hoist)
+            .put("mentionable", mentionable)
+        if (cleanRoleId.isNotEmpty()) body.put("roleId", cleanRoleId)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_UPSERT_ROLE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseUpsertGuildRoleResult(res.data))
+        }
+    }
+
+    suspend fun deleteGuildRole(
+        guildId: String,
+        roleId: String
+    ): ApiResult<DeleteGuildRoleResultUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val cleanGuildId = guildId.trim()
+        val cleanRoleId = roleId.trim()
+        val body = JSONObject()
+            .put("guildId", cleanGuildId)
+            .put("roleId", cleanRoleId)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_DELETE_ROLE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseDeleteGuildRoleResult(res.data, cleanGuildId, cleanRoleId)
+            )
+        }
+    }
+
+    suspend fun listGuildBans(
+        guildId: String,
+        keyword: String = ""
+    ): ApiResult<List<GuildBanUi>> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject().put("guildId", guildId.trim())
+        val cleanKeyword = keyword.trim()
+        if (cleanKeyword.isNotEmpty()) body.put("keyword", cleanKeyword)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_LIST_BANS, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseGuildBanList(res.data))
+        }
+    }
+
+    suspend fun banGuildMember(
+        guildId: String,
+        targetUserId: String,
+        reason: String = ""
+    ): ApiResult<GuildBanUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("targetUserId", targetUserId.trim())
+        val cleanReason = reason.trim()
+        if (cleanReason.isNotEmpty()) body.put("reason", cleanReason)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_BAN_MEMBER, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseGuildBan(res.data))
+        }
+    }
+
+    suspend fun unbanGuildMember(
+        guildId: String,
+        targetUserId: String
+    ): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("targetUserId", targetUserId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_UNBAN_MEMBER, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun kickVoiceMember(
+        guildId: String,
+        channelId: String,
+        targetUserId: String
+    ): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("targetUserId", targetUserId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_KICK_VOICE_MEMBER, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun createGuildChannel(
+        guildId: String,
+        kind: String,
+        name: String,
+        parentId: String = "",
+        topic: String = "",
+        userLimit: Int = 0,
+        bitrateKbps: Int = 64,
+        password: String = "",
+        exposeVoicePresence: Boolean = false
+    ): ApiResult<GuildChannelUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("parentId", parentId.trim())
+            .put("kind", kind.trim())
+            .put("name", name.trim())
+            .put("topic", topic.trim())
+            .put("userLimit", userLimit.coerceAtLeast(0))
+            .put("bitrateKbps", bitrateKbps.coerceAtLeast(0))
+            .put("exposeVoicePresence", exposeVoicePresence)
+        val cleanPassword = password.trim()
+        if (cleanPassword.isNotEmpty()) body.put("password", cleanPassword)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_CREATE_CHANNEL, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseGuildChannel(res.data.optJSONObject("channel") ?: res.data)
+            )
+        }
+    }
+
+    suspend fun updateGuildChannel(
+        guildId: String,
+        channelId: String,
+        name: String? = null,
+        topic: String? = null,
+        userLimit: Int? = null,
+        bitrateKbps: Int? = null,
+        position: Int? = null,
+        password: String? = null,
+        exposeVoicePresence: Boolean? = null
+    ): ApiResult<GuildChannelUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+        name?.let { body.put("name", it.trim()) }
+        topic?.let { body.put("topic", it.trim()) }
+        userLimit?.let { body.put("userLimit", it.coerceAtLeast(0)) }
+        bitrateKbps?.let { body.put("bitrateKbps", it.coerceAtLeast(0)) }
+        position?.let { body.put("position", it) }
+        password?.let { body.put("password", it.trim()) }
+        exposeVoicePresence?.let { body.put("exposeVoicePresence", it) }
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_UPDATE_CHANNEL, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseGuildChannel(res.data.optJSONObject("channel") ?: res.data)
+            )
+        }
+    }
+
+    suspend fun deleteGuildChannel(guildId: String, channelId: String): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_DELETE_CHANNEL, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun setGuildPref(
+        guildId: String,
+        channelId: String = "",
+        muteDurationMinutes: Int? = null,
+        followed: Boolean? = null,
+        collapsed: Boolean? = null,
+        markReadSeq: Long? = null,
+        allowDirectMessages: Boolean? = null,
+        suppressEveryone: Boolean? = null
+    ): ApiResult<SetGuildPrefResult> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+        muteDurationMinutes?.let { body.put("muteDurationMinutes", it) }
+        followed?.let { body.put("followed", it) }
+        collapsed?.let { body.put("collapsed", it) }
+        markReadSeq?.let { body.put("markReadSeq", it) }
+        allowDirectMessages?.let { body.put("allowDirectMessages", it) }
+        suppressEveryone?.let { body.put("suppressEveryone", it) }
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_SET_PREF, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseSetGuildPrefResult(res.data))
+        }
+    }
+
+    suspend fun joinGuildVoice(
+        guildId: String,
+        channelId: String,
+        selfMuted: Boolean = false,
+        selfDeafened: Boolean = false,
+        password: String = ""
+    ): ApiResult<JoinGuildVoiceResult> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("selfMuted", selfMuted)
+            .put("selfDeafened", selfDeafened)
+        val cleanPassword = password.trim()
+        if (cleanPassword.isNotEmpty()) body.put("password", cleanPassword)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_JOIN_VOICE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseJoinGuildVoiceResult(res.data))
+        }
+    }
+
+    suspend fun updateGuildVoiceState(
+        guildId: String,
+        channelId: String,
+        selfMuted: Boolean,
+        selfDeafened: Boolean,
+        screenSharing: Boolean = false,
+        shareTitle: String = "",
+        cameraOn: Boolean = false
+    ): ApiResult<VoiceMemberStateUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("selfMuted", selfMuted)
+            .put("selfDeafened", selfDeafened)
+            .put("screenSharing", screenSharing)
+            .put("shareTitle", shareTitle.trim())
+            .put("cameraOn", cameraOn)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_UPDATE_VOICE_STATE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseVoiceMemberState(res.data.optJSONObject("voiceState") ?: res.data)
+            )
+        }
+    }
+
+    suspend fun leaveGuildVoice(guildId: String, channelId: String = ""): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.GUILD_LEAVE_VOICE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun getChannelMessageHistory(
+        guildId: String,
+        channelId: String,
+        beforeSeq: Long = 0L,
+        limit: Long = 50L,
+        pinnedOnly: Boolean = false,
+        password: String = ""
+    ): ApiResult<ChannelMessagePage> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("beforeSeq", beforeSeq)
+            .put("limit", limit)
+            .put("pinnedOnly", pinnedOnly)
+        val cleanPassword = password.trim()
+        if (cleanPassword.isNotEmpty()) body.put("password", cleanPassword)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CHANNEL_MSG_HISTORY, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseChannelMessagePage(res.data, session.userId))
+        }
+    }
+
+    suspend fun sendChannelMessage(
+        guildId: String,
+        channelId: String,
+        content: String,
+        kind: String = "text",
+        clientMsgId: String = java.util.UUID.randomUUID().toString(),
+        inviteChannelId: String = "",
+        replyToId: String = "",
+        mentions: List<String> = emptyList(),
+        imageUrl: String = "",
+        imageWidth: Int = 0,
+        imageHeight: Int = 0,
+        password: String = ""
+    ): ApiResult<ChannelMessageUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("clientMsgId", clientMsgId.trim())
+            .put("kind", kind.trim().ifBlank { "text" })
+            .put("content", content)
+            .put("inviteChannelId", inviteChannelId.trim())
+            .put("replyToId", replyToId.trim())
+            .put("mentions", JSONArray().apply { mentions.forEach { if (it.isNotBlank()) put(it.trim()) } })
+        val cleanImageUrl = imageUrl.trim()
+        if (cleanImageUrl.isNotEmpty()) body.put("imageUrl", cleanImageUrl)
+        if (imageWidth > 0) body.put("imageWidth", imageWidth)
+        if (imageHeight > 0) body.put("imageHeight", imageHeight)
+        val cleanPassword = password.trim()
+        if (cleanPassword.isNotEmpty()) body.put("password", cleanPassword)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CHANNEL_MSG_SEND, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseChannelMessage(res.data, session.userId))
+        }
+    }
+
+    suspend fun reactChannelMessage(
+        guildId: String,
+        channelId: String,
+        messageId: String,
+        emoji: String,
+        add: Boolean,
+        password: String = ""
+    ): ApiResult<ChannelMessageUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("messageId", messageId.trim())
+            .put("emoji", emoji.trim())
+            .put("add", add)
+        val cleanPassword = password.trim()
+        if (cleanPassword.isNotEmpty()) body.put("password", cleanPassword)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CHANNEL_MSG_REACT, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseChannelMessage(res.data, session.userId))
+        }
+    }
+
+    suspend fun pinChannelMessage(
+        guildId: String,
+        channelId: String,
+        messageId: String,
+        pinned: Boolean
+    ): ApiResult<ChannelMessageUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("messageId", messageId.trim())
+            .put("pinned", pinned)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CHANNEL_MSG_PIN, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseChannelMessage(res.data, session.userId))
+        }
+    }
+
+    suspend fun deleteChannelMessage(
+        guildId: String,
+        channelId: String,
+        messageId: String
+    ): ApiResult<Boolean> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("messageId", messageId.trim())
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CHANNEL_MSG_DELETE, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(true)
+        }
+    }
+
+    suspend fun searchChannelMessages(
+        guildId: String,
+        channelId: String = "",
+        keyword: String,
+        limit: Long = 30L,
+        password: String = ""
+    ): ApiResult<List<ChannelMessageUi>> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("guildId", guildId.trim())
+            .put("channelId", channelId.trim())
+            .put("keyword", keyword.trim())
+            .put("limit", limit)
+        val cleanPassword = password.trim()
+        if (cleanPassword.isNotEmpty()) body.put("password", cleanPassword)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.CHANNEL_MSG_SEARCH, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseChannelMessageList(res.data.optJSONArray("messages"), session.userId)
+            )
+        }
+    }
+
+    suspend fun uploadMedia(
+        rawBytes: ByteArray,
+        mimeType: String = "image/png",
+        width: Int = 0,
+        height: Int = 0
+    ): ApiResult<UploadedMediaUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        if (rawBytes.isEmpty()) {
+            return ApiResult.Failure(
+                ApiError(
+                    code = OpenMeetingErrorCodes.INVALID_CREDENTIALS,
+                    message = "Image data is empty.",
+                    layer = ApiFailureLayer.Policy
+                )
+            )
+        }
+        if (rawBytes.size > MAX_MEDIA_UPLOAD_BYTES) {
+            return ApiResult.Failure(
+                ApiError(
+                    code = OpenMeetingErrorCodes.RESPONSE_TOO_LARGE,
+                    message = "Image exceeds the 4 MiB upload limit.",
+                    layer = ApiFailureLayer.Policy
+                )
+            )
+        }
+        val cleanMime = mimeType.trim().ifBlank { "image/png" }
+        val body = JSONObject()
+            .put("dataBase64", rawBytes.toByteString().base64())
+            .put("mimeType", cleanMime)
+        if (width > 0) body.put("width", width)
+        if (height > 0) body.put("height", height)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.MEDIA_UPLOAD, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseUploadedMedia(res.data))
+        }
+    }
+
+    suspend fun listDmThreads(): ApiResult<List<DmThreadUi>> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.DM_LIST_THREADS, JSONObject(), sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseDmThreadList(res.data))
+        }
+    }
+
+    suspend fun openDmThread(
+        peerUserId: String,
+        markReadSeq: Long? = null,
+        closed: Boolean = false
+    ): ApiResult<DmThreadUi> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("peerUserId", peerUserId.trim())
+            .put("closed", closed)
+        markReadSeq?.let { body.put("markReadSeq", it) }
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.DM_OPEN_THREAD, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(
+                GuildJsonParsers.parseDmThread(res.data.optJSONObject("thread") ?: res.data)
+            )
+        }
+    }
+
+    suspend fun getDmHistory(
+        threadId: String,
+        beforeSeq: Long = 0L,
+        limit: Long = 50L
+    ): ApiResult<DmMessagePage> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("threadId", threadId.trim())
+            .put("beforeSeq", beforeSeq)
+            .put("limit", limit)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.DM_HISTORY, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseDmMessagePage(res.data, session.userId))
+        }
+    }
+
+    suspend fun sendDmMessage(
+        peerUserId: String,
+        content: String,
+        threadId: String = "",
+        kind: String = "text",
+        clientMsgId: String = java.util.UUID.randomUUID().toString(),
+        inviteGuildId: String = "",
+        inviteChannelId: String = "",
+        inviteChannelName: String = "",
+        replyToId: String = "",
+        imageUrl: String = "",
+        imageWidth: Int = 0,
+        imageHeight: Int = 0
+    ): ApiResult<DmSendResult> {
+        val session = currentSession ?: return unauthenticatedFailure()
+        val body = JSONObject()
+            .put("threadId", threadId.trim())
+            .put("peerUserId", peerUserId.trim())
+            .put("clientMsgId", clientMsgId.trim())
+            .put("kind", kind.trim().ifBlank { "text" })
+            .put("content", content)
+            .put("inviteGuildId", inviteGuildId.trim())
+            .put("inviteChannelId", inviteChannelId.trim())
+            .put("inviteChannelName", inviteChannelName.trim())
+            .put("replyToId", replyToId.trim())
+        val cleanImageUrl = imageUrl.trim()
+        if (cleanImageUrl.isNotEmpty()) body.put("imageUrl", cleanImageUrl)
+        if (imageWidth > 0) body.put("imageWidth", imageWidth)
+        if (imageHeight > 0) body.put("imageHeight", imageHeight)
+        return when (val res = sendPost(session.serverBaseUrl, OpenMeetingEndpoints.DM_SEND, body, sessionSnapshot = session)) {
+            is ApiResult.Failure -> res
+            is ApiResult.Success -> ApiResult.Success(GuildJsonParsers.parseDmSendResult(res.data))
         }
     }
 
@@ -1352,7 +2037,7 @@ class OpenMeetingHttpClient internal constructor(
 
     private companion object {
         const val LOG_TAG = "OpenMeetingHttpClient"
+        const val MAX_MEDIA_UPLOAD_BYTES = 4 * 1024 * 1024
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-
     }
 }

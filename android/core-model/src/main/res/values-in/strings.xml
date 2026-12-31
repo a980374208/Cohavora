@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">Tidak dapat mengurai data respons server</string>
     <string name="model_err_code_fallback">Kode kesalahan %1$d</string>
     <string name="model_dtmf_target_required">Peserta SIP target diperlukan untuk mengirim nada DTMF.</string>
+    <string name="model_ws_mode_meeting_title">Mode Rapat</string>
+    <string name="model_ws_mode_channel_title">Mode Saluran Komunitas</string>
+    <string name="model_ws_mode_meeting_sub">Rapat terjadwal, ruang video instan, direktori perusahaan &amp; notulen AI</string>
+    <string name="model_ws_mode_channel_sub">Server permanen, saluran suara latensi rendah, panggung berbagi HD &amp; DM</string>
+    <string name="model_voice_input_vad">Aktivitas Suara</string>
+    <string name="model_voice_input_ptt">Tekan untuk Bicara (PTT)</string>
+    <string name="model_dnd_15m">15 Menit</string>
+    <string name="model_dnd_1h">1 Jam</string>
+    <string name="model_dnd_8h">8 Jam</string>
+    <string name="model_dnd_24h">24 Jam</string>
+    <string name="model_dnd_until_off">Sampai saya menyalakannya kembali</string>
 </resources>

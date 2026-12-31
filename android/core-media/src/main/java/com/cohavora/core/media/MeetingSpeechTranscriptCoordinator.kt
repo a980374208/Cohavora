@@ -53,6 +53,7 @@ internal class MeetingSpeechTranscriptCoordinator(
     private val micTrackSidProvider: () -> String,
     private val allowsSpeechProvider: (MeetingRoomUiState) -> Boolean,
     private val speakerNameResolver: (String) -> String,
+    private val speakerSidForCapture: (String) -> String?,
     private val startNativeCaptionAgentRoom: (
         epoch: Long,
         revision: Long,
@@ -258,8 +259,10 @@ internal class MeetingSpeechTranscriptCoordinator(
             roomAgentTranslator.isActive() &&
             roomAgentTargetLanguage.isNotBlank()
         val immediateFinal = caption.final && !shouldTranslate
+        val speakerSid = speakerSidForCapture(speaker)
         if (transcriptAggregator.ingestNativeSegment(
-                speaker, caption.id, safeSource, "", caption.language, 0, immediateFinal,
+                speaker, transcriptAggregator.segmentKey(caption.id, speakerSid),
+                safeSource, "", caption.language, 0, immediateFinal,
                 translated = false, isLocalSpeaker = local, speakerNameResolver = speakerNameResolver,
             )
         ) {
@@ -286,6 +289,7 @@ internal class MeetingSpeechTranscriptCoordinator(
                         sourceLanguage = caption.language,
                         isLocal = local,
                         targetLanguage = roomAgentTargetLanguage,
+                        speakerSid = speakerSid,
                     ),
                 )
             }
@@ -304,6 +308,7 @@ internal class MeetingSpeechTranscriptCoordinator(
         ) {
             return
         }
+        if (job.speakerSid != null && speakerSidForCapture(job.speaker) != job.speakerSid) return
         val cleanTranslated = translated?.trim().orEmpty()
         val hasTranslation = cleanTranslated.isNotEmpty()
         val finalText = if (hasTranslation) cleanTranslated else job.sourceText
@@ -311,7 +316,8 @@ internal class MeetingSpeechTranscriptCoordinator(
         val isTranslated = hasTranslation && cleanTranslated != job.sourceText
         val sourceForWire = if (isTranslated) job.sourceText.take(512) else ""
         if (transcriptAggregator.ingestNativeSegment(
-                job.speaker, job.segmentId, finalText, if (isTranslated) job.sourceText else "",
+                job.speaker, transcriptAggregator.segmentKey(job.segmentId, job.speakerSid),
+                finalText, if (isTranslated) job.sourceText else "",
                 finalLang, 0, isFinal = true, translated = isTranslated, isLocalSpeaker = job.isLocal,
                 speakerNameResolver = speakerNameResolver,
             )
@@ -374,10 +380,15 @@ internal class MeetingSpeechTranscriptCoordinator(
         isFinal: Boolean,
         translated: Boolean,
         isLocal: Boolean,
+        speakerSid: String?,
     ) {
+        // Null means legacy dispatch. An explicit empty SID is unbound:
+        // a later roster must not supply its display name.
+        val resolver: (String) -> String = if (speakerSid == "") ({ it }) else speakerNameResolver
         if (transcriptAggregator.ingestNativeSegment(
-                speaker, segmentId, text, sourceText, language, timestampMs, isFinal, translated,
-                isLocal, speakerNameResolver,
+                speaker, transcriptAggregator.segmentKey(segmentId, speakerSid),
+                text, sourceText, language, timestampMs, isFinal, translated,
+                isLocal, resolver,
             )
         ) {
             onTranscriptUpdatedLocked(isFinal = isFinal)

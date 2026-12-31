@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.display.DisplayManager
 import android.media.Image
 import android.media.ImageReader
@@ -66,12 +67,16 @@ class Camera2VideoCapturer(
 
     private var cameraDevice: CameraDevice? = null
     private var activeCameraId: String? = null
+    private var openGeneration = 0L
+    private var facingRequest = 0L
+    internal var acceptProfile: ((Long, Boolean, Boolean, Pair<Int, Int>) -> Boolean)? = null
     private var awaitingCameraRecovery: Boolean = false
     private var availabilityCallback: CameraManager.AvailabilityCallback? = null
     private var displayListener: DisplayManager.DisplayListener? = null
     private var lastDisplayRotationDeg: Int = -1
     private var captureSession: CameraCaptureSession? = null
     private var captureSessionGeneration: Long = 0L
+    private var firstCapture: (() -> Unit)? = null
     private var imageReader: ImageReader? = null
     private var nativeSessionHandle: Long = 0L
     private var nativeReaderSurface: Surface? = null
@@ -103,12 +108,16 @@ class Camera2VideoCapturer(
         availabilityListener = listener
     }
 
-    fun start() {
-        handler.post {
+    fun start() = start(null)
+
+    internal fun start(onFirstCapture: (() -> Unit)?) {
+        check(handler.post {
+            if (closed.get()) return@post
+            firstCapture = onFirstCapture
             registerAvailabilityCallbackOnHandler()
             registerDisplayListenerOnHandler()
             openSelectedCamera()
-        }
+        })
     }
 
     private fun registerDisplayListenerOnHandler() {
@@ -171,10 +180,14 @@ class Camera2VideoCapturer(
         }
     }
 
-    fun switchCamera(front: Boolean) {
+    fun switchCamera(front: Boolean) = switchCamera(front, 0L)
+
+    internal fun switchCamera(front: Boolean, request: Long) {
         if (closed.get()) return
-        frontCamera = front
         handler.post {
+            if (closed.get()) return@post
+            facingRequest = request
+            frontCamera = front
             closeCameraOnly()
             openSelectedCamera()
         }
@@ -208,9 +221,10 @@ class Camera2VideoCapturer(
     }
 
     @SuppressLint("MissingPermission")
-    private fun openSelectedCamera() {
+    private fun openSelectedCamera(requestedFront: Boolean = frontCamera) {
         if (closed.get()) return
-        val cameraId = selectCameraId(frontCamera) ?: run {
+        val opening = ++openGeneration
+        val cameraId = selectCameraId(cameraManager, frontCamera) ?: run {
             onFailure(AppStrings.get(S.media_cam_no_camera_found))
             return
         }
@@ -226,10 +240,10 @@ class Camera2VideoCapturer(
             return
         }
         sensorOrientationDeg = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 270
-        val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val yuvSizes = streamMap?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
-        val previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
-        val chosen = chooseCaptureSize(yuvSizes, previewSizes)
+        val chosen = chooseCaptureSize(chars, preset)
+        // A disconnect can pick a different lens without an explicit user switch.
+        // Hand off before allocating a native session or emitting any frame.
+        if (acceptProfile?.invoke(facingRequest, requestedFront, frontCamera, chosen.width to chosen.height) == false) return
         captureWidth = chosen.width
         captureHeight = chosen.height
         notifyPreviewAspect()
@@ -258,7 +272,7 @@ class Camera2VideoCapturer(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
-                        if (closed.get()) {
+                        if (closed.get() || openGeneration != opening) {
                             camera.close()
                             return
                         }
@@ -270,6 +284,10 @@ class Camera2VideoCapturer(
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
+                        if (closed.get() || openGeneration != opening) {
+                            camera.close()
+                            return
+                        }
                         val disconnectedId = camera.id
                         if (cameraDevice === camera) {
                             closeCameraOnly()
@@ -278,11 +296,11 @@ class Camera2VideoCapturer(
                         }
                         if (closed.get()) return
                         awaitingCameraRecovery = true
-                        val fallbackId = selectCameraId(!frontCamera)
+                        val fallbackId = selectCameraId(cameraManager, !frontCamera)
                         if (fallbackId != null && fallbackId != disconnectedId) {
                             frontCamera = !frontCamera
                             awaitingCameraRecovery = false
-                            openSelectedCamera()
+                            openSelectedCamera(requestedFront = !frontCamera)
                         } else {
                             val reason = AppStrings.get(S.media_cam_disconnected_waiting)
                             val externalListener = availabilityListener
@@ -295,6 +313,10 @@ class Camera2VideoCapturer(
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
+                        if (closed.get() || openGeneration != opening) {
+                            camera.close()
+                            return
+                        }
                         if (cameraDevice === camera) {
                             closeCameraOnly()
                         } else {
@@ -358,7 +380,20 @@ class Camera2VideoCapturer(
                                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                             }
-                            session.setRepeatingRequest(req.build(), null, handler)
+                            // Both native and ImageReader paths share this hardware completion.
+                            val callback = if (firstCapture == null) null else object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureCompleted(
+                                    session: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    result: TotalCaptureResult
+                                ) {
+                                    val ready = firstCapture ?: return
+                                    if (closed.get() || captureSession !== session || sessionGen != captureSessionGeneration) return
+                                    firstCapture = null
+                                    ready()
+                                }
+                            }
+                            session.setRepeatingRequest(req.build(), callback, handler)
                         }.onFailure { ex ->
                             if (closed.get() || cameraDevice !== device || sessionGen != captureSessionGeneration) {
                                 return
@@ -533,40 +568,6 @@ class Camera2VideoCapturer(
         }
     }
 
-    private fun selectCameraId(preferFront: Boolean): String? {
-        val targetFacing = if (preferFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-        val ids = runCatching { cameraManager.cameraIdList }.getOrDefault(emptyArray())
-        ids.forEach { id ->
-            val facing = runCatching {
-                cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
-            }.getOrNull()
-            if (facing == targetFacing) return id
-        }
-        ids.forEach { id ->
-            val facing = runCatching {
-                cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
-            }.getOrNull()
-            if (facing == CameraCharacteristics.LENS_FACING_EXTERNAL) return id
-        }
-        return ids.firstOrNull()
-    }
-
-    private fun chooseCaptureSize(yuvSizes: List<Size>, previewSizes: List<Size>): Size {
-        val previewDims = previewSizes.mapTo(HashSet()) { it.width to it.height }
-        val intersection = if (previewDims.isNotEmpty()) {
-            yuvSizes.filter { (it.width to it.height) in previewDims }
-        } else {
-            emptyList()
-        }
-        val candidates = intersection.ifEmpty { yuvSizes }
-        if (candidates.isEmpty()) return Size(1280, 720)
-        return candidates.minByOrNull { size ->
-            val areaPenalty = abs(size.width * size.height - preset.width * preset.height)
-            val aspectPenalty = if (abs(size.width * 9 - size.height * 16) <= 16) 0 else 500_000
-            areaPenalty + aspectPenalty
-        } ?: Size(1280, 720)
-    }
-
     private fun ensureNativeSessionOnHandler(w: Int, h: Int): Boolean {
         if (videoSourceHandle == 0L || w <= 0 || h <= 0) return false
         if (nativeSessionHandle != 0L && (nativeWidth != w || nativeHeight != h)) {
@@ -608,6 +609,7 @@ class Camera2VideoCapturer(
     }
 
     private fun closeCameraOnly() {
+        ++openGeneration
         captureSessionGeneration += 1L
         runCatching { captureSession?.close() }
         captureSession = null
@@ -622,6 +624,7 @@ class Camera2VideoCapturer(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         handler.post {
+            firstCapture = null
             availabilityCallback?.let { cb ->
                 runCatching { cameraManager.unregisterAvailabilityCallback(cb) }
             }
@@ -642,6 +645,53 @@ class Camera2VideoCapturer(
     }
 
     companion object {
+        // Use the same lens and stream choice at publish and capture time.
+        // A device without a usable camera is reported by the normal opener.
+        internal fun plannedSize(context: Context, front: Boolean, preset: CameraVideoPreset): Pair<Int, Int>? {
+            val manager = context.applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                ?: return null
+            val id = selectCameraId(manager, front) ?: return null
+            val size = chooseCaptureSize(manager.getCameraCharacteristics(id), preset)
+            return size.width to size.height
+        }
+
+        private fun selectCameraId(cameraManager: CameraManager, preferFront: Boolean): String? {
+            val targetFacing = if (preferFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+            val ids = runCatching { cameraManager.cameraIdList }.getOrDefault(emptyArray())
+            ids.forEach { id ->
+                val facing = runCatching {
+                    cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+                }.getOrNull()
+                if (facing == targetFacing) return id
+            }
+            ids.forEach { id ->
+                val facing = runCatching {
+                    cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+                }.getOrNull()
+                if (facing == CameraCharacteristics.LENS_FACING_EXTERNAL) return id
+            }
+            return ids.firstOrNull()
+        }
+
+        private fun chooseCaptureSize(chars: CameraCharacteristics, preset: CameraVideoPreset): Size {
+            val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val yuvSizes = streamMap?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+            val previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+            val previewDims = previewSizes.mapTo(HashSet()) { it.width to it.height }
+            val intersection = if (previewDims.isNotEmpty()) {
+                yuvSizes.filter { (it.width to it.height) in previewDims }
+            } else {
+                emptyList()
+            }
+            val candidates = intersection.ifEmpty { yuvSizes }
+            if (candidates.isEmpty()) return Size(1280, 720)
+            return candidates.minByOrNull { size ->
+                val areaPenalty = abs(size.width * size.height - preset.width * preset.height)
+                val aspectPenalty = if (abs(size.width * 9 - size.height * 16) <= 16) 0 else 500_000
+                areaPenalty + aspectPenalty
+            } ?: Size(1280, 720)
+        }
+
         @JvmStatic
         private external fun nativeCreateSession(videoSourceHandle: Long, width: Int, height: Int): Long
 

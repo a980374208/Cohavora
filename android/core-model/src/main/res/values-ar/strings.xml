@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">تعذّر تحليل بيانات استجابة الخادم</string>
     <string name="model_err_code_fallback">رمز الخطأ %1$d</string>
     <string name="model_dtmf_target_required">يلزم تحديد مشارك SIP مستهدف لإرسال نغمات DTMF.</string>
+    <string name="model_ws_mode_meeting_title">وضع الاجتماع</string>
+    <string name="model_ws_mode_channel_title">وضع قنوات المجتمع</string>
+    <string name="model_ws_mode_meeting_sub">اجتماعات مجدولة وغرف فيديو فورية ودليل المؤسسة ومحاضر الذكاء الاصطناعي</string>
+    <string name="model_ws_mode_channel_sub">خوادم دائمة وقنوات صوتية منخفضة الكمون ومنصة مشاركة HD ورسائل مباشرة</string>
+    <string name="model_voice_input_vad">النشاط الصوتي</string>
+    <string name="model_voice_input_ptt">اضغط للتحدث (PTT)</string>
+    <string name="model_dnd_15m">15 دقيقة</string>
+    <string name="model_dnd_1h">ساعة واحدة</string>
+    <string name="model_dnd_8h">8 ساعات</string>
+    <string name="model_dnd_24h">24 ساعة</string>
+    <string name="model_dnd_until_off">حتى أعيد تشغيله</string>
 </resources>

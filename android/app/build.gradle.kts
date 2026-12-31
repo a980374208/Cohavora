@@ -61,8 +61,8 @@ android {
         applicationId = "com.cohavora.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
         manifestPlaceholders["cohavoraAppLabel"] = "Cohavora"
         manifestPlaceholders["cohavoraPluginSuffix"] = ""
         manifestPlaceholders["cohavoraLocaleConfig"] = if (minimalLocales) "@xml/locales_config_minimal" else "@xml/locales_config"
@@ -218,6 +218,7 @@ dependencies {
     implementation(project(":feature-whiteboard"))
     implementation(project(":feature-annotation"))
     implementation(project(":feature-settings"))
+    implementation(project(":feature-channel"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)

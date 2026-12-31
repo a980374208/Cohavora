@@ -166,6 +166,18 @@ internal fun normalizeCommitableAiApiKey(draftKey: String): String? {
     return runCatching { AiModelCatalogClient.validateApiKey(clean) }.getOrNull()
 }
 
+// Check again against the profile passed to the settings update. It can
+// already include an edit that Compose has not recomposed yet.
+internal fun canFillChatModelFromCatalog(
+    requested: AiAgentProfile,
+    current: AiAgentProfile,
+    requestedRevision: Int,
+    currentRevision: Int,
+): Boolean = requestedRevision == currentRevision && requested.model.isBlank() && current.model.isBlank() &&
+    requested.id == current.id && requested.endpoint.trim() == current.endpoint.trim() &&
+    requested.protocol == current.protocol && requested.customHeaders == current.customHeaders &&
+    requested.connectTimeoutMs == current.connectTimeoutMs && requested.idleTimeoutMs == current.idleTimeoutMs
+
 internal fun resolveEffectiveSpeechApiKey(
     sourceMode: AiSpeechSourceMode,
     chatEndpoint: String,
@@ -1201,6 +1213,7 @@ internal fun AiConnectionAndModelCard(
     onOpenProtocolPicker: () -> Unit,
     onOpenReasoningPicker: () -> Unit,
     onOpenModelPicker: () -> Unit,
+    onEditModel: (String) -> Unit,
     onOpenInfo: (titleRef: AppStringRef, bodyRef: AppStringRef) -> Unit,
     onUpdateActiveProfile: ((AiAgentProfile) -> AiAgentProfile) -> Unit,
     onSaveApiKey: (String) -> Unit,
@@ -1417,16 +1430,13 @@ internal fun AiConnectionAndModelCard(
         ) {
             OutlinedTextField(
                 value = activeProfile.model,
-                onValueChange = { raw ->
-                    val clean = raw.take(160)
-                    onUpdateActiveProfile { it.copy(model = clean) }
-                },
+                onValueChange = { onEditModel(it.take(160)) },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(tr(S.settings_ai_model_label)) },
                 placeholder = { Text(tr(S.settings_ai_model_placeholder), fontSize = 11.5.sp) },
                 trailingIcon = {
                     if (activeProfile.model.isNotEmpty()) {
-                        IconButton(onClick = { onUpdateActiveProfile { it.copy(model = "") } }) {
+                        IconButton(onClick = { onEditModel("") }) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = tr(S.settings_ai_clear_text_cd),

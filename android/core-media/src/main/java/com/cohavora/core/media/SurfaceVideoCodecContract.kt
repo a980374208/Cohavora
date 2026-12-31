@@ -53,7 +53,18 @@ interface ScreenShareController : ScreenShareCodecPipeline, AutoCloseable {
     fun setPaused(paused: Boolean, bySystemCall: Boolean)
     override fun setPaused(paused: Boolean) = setPaused(paused, false)
     fun setSystemAudioEnabled(enabled: Boolean, screenAudioSource: Long): Boolean
-    fun updateQualityMode(mode: ShareQualityMode, onComplete: (ShareQualityMode) -> Unit)
+    /** Retire a lost publication, as distinct from temporarily muting an attached source. */
+    fun detachSystemAudioSource(source: Long) { setSystemAudioEnabled(false, 0L) }
+    /** The handler must run the actual change inside applyIfCurrent, not before it. */
+    fun submitQualityMode(mode: ShareQualityMode, applyIfCurrent: (() -> ShareQualityMode) -> Unit)
+    /** Long preparation may check the permit early. Only the final synchronous state swap is guarded. */
+    fun submitQualityMode(
+        mode: ShareQualityMode,
+        isCurrent: () -> Boolean,
+        applyIfCurrent: (() -> ShareQualityMode) -> Unit,
+    ) = submitQualityMode(mode, applyIfCurrent)
+    fun updateQualityMode(mode: ShareQualityMode, onComplete: (ShareQualityMode) -> Unit) =
+        submitQualityMode(mode) { apply -> onComplete(apply()) }
     fun updateStatusBarMask(enabled: Boolean, statusBarHeightPx: Int) {}
     fun setEncodedVideoSourceMode(enabled: Boolean) {}
 }

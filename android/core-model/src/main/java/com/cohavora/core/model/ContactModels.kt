@@ -65,7 +65,8 @@ data class ContactUi(
     val phone: String = "",
     val account: String = "",
     val employeeNo: String = "",
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val isIntimate: Boolean = false
 )
 
 data class UserProfileDetail(
@@ -111,7 +112,8 @@ data class ContactSnapshotData(
     val serverTimeMs: Long = 0L,
     val pendingCount: Long = 0L,
     val contacts: List<ContactUi> = emptyList(),
-    val groups: List<ContactGroupUi> = emptyList()
+    val groups: List<ContactGroupUi> = emptyList(),
+    val blockedContacts: List<ContactUi> = emptyList()
 )
 
 data class OrgTreeData(

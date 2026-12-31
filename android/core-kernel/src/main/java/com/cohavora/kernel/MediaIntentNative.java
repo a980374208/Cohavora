@@ -5,8 +5,8 @@ package com.cohavora.kernel;
 
 /**
  * Pure C++ MeetingMediaIntentController JNI bridge backed by cohavora_business_core.
- * Each transition returns a packed 11-element long array to avoid per-call Java
- * object allocation or GlobalRef retention.
+ * Existing methods retain the 11-long layout. V2 appends version, mic/camera
+ * preparation states and each track's requested/applied revision pair.
  */
 public final class MediaIntentNative {
     static {
@@ -19,6 +19,11 @@ public final class MediaIntentNative {
     public static native void nativeDestroy(long handle);
     public static native void nativeReset(long handle);
     public static native long[] nativeSnapshot(long handle);
+    public static native long[] nativeSnapshotV2(long handle);
+    public static native long[] nativeMarkPrepState(
+        long handle, long sessionGeneration, boolean isVideo, int state);
+    public static native long[] nativeOnMuteApplied(
+        long handle, long sessionGeneration, boolean isVideo, long revision);
     public static native String nativeSelectedCameraId(long handle);
     public static native String nativePreferredCameraId(long handle);
 

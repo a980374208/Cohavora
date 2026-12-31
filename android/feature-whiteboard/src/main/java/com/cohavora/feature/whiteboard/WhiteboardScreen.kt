@@ -81,6 +81,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -127,8 +128,14 @@ import com.cohavora.core.model.NormalizedPoint
 import com.cohavora.core.model.WhiteboardProjectionState
 import com.cohavora.core.model.WhiteboardStrokeUi
 import com.cohavora.core.model.WhiteboardTool
+import androidx.compose.ui.semantics.Role
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -165,7 +172,8 @@ fun WhiteboardScreen(
     onToggleOrientation: () -> Unit = {},
     onRestorePortrait: () -> Unit = {},
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isProjectionCurrent: () -> Boolean = { true }
 ) {
     val p = CohavoraThemeTokens.palette
     val context = LocalContext.current
@@ -209,8 +217,6 @@ fun WhiteboardScreen(
     var canvasOffsetX by rememberSaveable { mutableFloatStateOf(0f) }
     var canvasOffsetY by rememberSaveable { mutableFloatStateOf(0f) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
-    var pendingTextPos by remember { mutableStateOf<NormalizedPoint?>(null) }
-    var pendingTextDraft by remember { mutableStateOf("") }
     var toastMsg by rememberSaveable { mutableStateOf<String?>(null) }
 
     val demoSyncStrokeText = tr(S.wb_demo_sync_text)
@@ -260,12 +266,26 @@ fun WhiteboardScreen(
         .coerceAtLeast(1.0)
         .toFloat()
     val effectiveLocked = if (wbState.connectedToKernel) wbState.isLocked else locked
-    val canEditNow = if (wbState.connectedToKernel) (!wbState.isFrozen && wbState.canEdit) else (wbState.canAdmin || !locked)
+    val canEditNow = if (wbState.connectedToKernel) {
+        !wbState.isFrozen && wbState.canEdit && wbState.editTarget != null
+    } else {
+        wbState.canEdit && (wbState.canAdmin || !locked)
+    }
     val totalPageCount = if (wbState.connectedToKernel) maxOf(1, kernelPages.size) else 3
     val displayPageNumber = if (activeKernelPageIdx >= 0) activeKernelPageIdx + 1 else currentPage + 1
-    var draftStroke by remember { mutableStateOf<WhiteboardStrokeUi?>(null) }
-    val draftPoints = remember { mutableListOf<NormalizedPoint>() }
-    var draftRevision by remember { mutableIntStateOf(0) }
+    // Cancel the whole gesture, including text entry, on a page or permission
+    // transition. A peer drawing on the same page keeps the gesture alive.
+    val gesture = remember(wbState.connectedToKernel, wbState.editTarget, currentPage, canEditNow) { Any() }
+    val latestGesture by rememberUpdatedState(gesture)
+    val exportScope = rememberCoroutineScope()
+    var exporting by remember { mutableStateOf(false) }
+    val exportPage = remember(gesture, wbState.pageTarget, wbState.documentId, wbState.activePageId, wbState.activePageEpoch) { Any() }
+    val latestExportPage by rememberUpdatedState(exportPage)
+    var pendingTextPos by remember(gesture) { mutableStateOf<NormalizedPoint?>(null) }
+    var pendingTextDraft by remember(gesture) { mutableStateOf("") }
+    var draftStroke by remember(gesture) { mutableStateOf<WhiteboardStrokeUi?>(null) }
+    val draftPoints = remember(gesture) { mutableListOf<NormalizedPoint>() }
+    var draftRevision by remember(gesture) { mutableIntStateOf(0) }
     val committedCache = remember { CommittedWhiteboardCache() }
     DisposableEffect(committedCache) {
         onDispose { committedCache.release() }
@@ -430,26 +450,36 @@ fun WhiteboardScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(p.accentSoft)
-                        .clickable {
-                            val strokesToExport = if (wbState.connectedToKernel) kernelPageStrokes.orEmpty() else currentList.toList()
-                            toastMsg = runCatching {
-                                val file = exportWhiteboardPagePng(
-                                    context = context,
-                                    pageNumber = displayPageNumber,
-                                    strokes = strokesToExport,
-                                    chalkboard = chalkboardMode,
-                                    pageWidth = activePageW.toDouble(),
-                                    pageHeight = activePageH.toDouble()
-                                )
-                                onExportWhiteboardFile?.invoke(file)
-                                    ?: AppStrings.get(
-                                        S.wb_export_success,
-                                        displayPageNumber,
-                                        file.name,
-                                        file.length() / 1024
+                        .clickable(enabled = !exporting, role = Role.Button) {
+                            if (exporting || exportPage !== latestExportPage || !isProjectionCurrent()) return@clickable
+                            val snapshot = (if (wbState.connectedToKernel) kernelPageStrokes.orEmpty() else currentList).toList()
+                            val chalkboard = chalkboardMode
+                            val app = context.applicationContext
+                            exporting = true
+                            exportScope.launch {
+                                try {
+                                    deliverWhiteboardExport(
+                                        render = {
+                                            exportWhiteboardPagePng(
+                                                app, displayPageNumber, snapshot, chalkboard,
+                                                activePageW.toDouble(), activePageH.toDouble()
+                                            )
+                                        },
+                                        isCurrent = { exportPage === latestExportPage && isProjectionCurrent() },
+                                        deliver = { file, sizeKb ->
+                                            toastMsg = onExportWhiteboardFile?.invoke(file)
+                                                ?: AppStrings.get(S.wb_export_success, displayPageNumber, file.name, sizeKb)
+                                        }
                                     )
-                            }.getOrElse { ex ->
-                                AppStrings.get(S.wb_export_failed, ex.message ?: ex.javaClass.simpleName)
+                                } catch (ex: CancellationException) {
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    if (exportPage === latestExportPage && isProjectionCurrent()) {
+                                        toastMsg = AppStrings.get(S.wb_export_failed, ex.message ?: ex.javaClass.simpleName)
+                                    }
+                                } finally {
+                                    exporting = false
+                                }
                             }
                         }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
@@ -490,9 +520,12 @@ fun WhiteboardScreen(
                 .clipToBounds()
                 .background(if (chalkboardMode) Color(0xFF070B12) else p.surfaceAlt)
                 .onSizeChanged { stageSize = it }
-                .pointerInput(Unit) {
+                .pointerInput(gesture) {
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        if (gesture !== latestGesture) return@awaitEachGesture
+                        val submit = latestOnSubmitStroke
+                        val erase = latestOnEraseObject
                         val stageW = maxOf(1, latestStageSize.width).toFloat()
                         val stageH = maxOf(1, latestStageSize.height).toFloat()
                         val padPx = latestStagePadPx
@@ -553,6 +586,7 @@ fun WhiteboardScreen(
 
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Main)
+                            if (gesture !== latestGesture) return@awaitEachGesture
                             val pressed = event.changes.filter { it.pressed }
 
                             if (pressed.size >= 2) {
@@ -614,7 +648,7 @@ fun WhiteboardScreen(
                                             if (hit != null) {
                                                 erasedInGesture.add(hit.id)
                                                 if (latestConnected) {
-                                                    latestOnEraseObject(hit.id)
+                                                    erase(hit.id)
                                                 } else {
                                                     latestCurrentList.remove(hit)
                                                     latestCurrentRedo.add(hit)
@@ -662,7 +696,7 @@ fun WhiteboardScreen(
                                         latestCurrentList.add(finalized)
                                         latestCurrentRedo.clear()
                                     } else {
-                                        latestOnSubmitStroke(finalized)
+                                        submit(finalized)
                                     }
                                 }
                             } else if (!movedBeyondSlop && downNorm != null) {
@@ -679,7 +713,7 @@ fun WhiteboardScreen(
                                     val hit = sourceList.lastOrNull { isHit(it, downNorm.x, downNorm.y, rectNow, eraserTolPx) }
                                     if (hit != null) {
                                         if (latestConnected) {
-                                            latestOnEraseObject(hit.id)
+                                            erase(hit.id)
                                         } else {
                                             latestCurrentList.remove(hit)
                                             latestCurrentRedo.add(hit)
@@ -1131,6 +1165,7 @@ fun WhiteboardScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (gesture !== latestGesture || !canEditNow) return@TextButton
                     val cleaned = pendingTextDraft.trim()
                     if (cleaned.isNotEmpty()) {
                         val textStroke = WhiteboardStrokeUi(
@@ -1488,6 +1523,31 @@ private fun toNormalizedPagePoint(
     return NormalizedPoint(rawX.coerceIn(0f, 1f), rawY.coerceIn(0f, 1f))
 }
 
+// The background writer owns its output until the current page accepts
+// it. Cancellation can also arrive while switching back to the UI thread.
+internal suspend fun deliverWhiteboardExport(
+    render: () -> File,
+    isCurrent: () -> Boolean,
+    deliver: (File, Long) -> Unit
+) {
+    var pending: File? = null
+    try {
+        val (file, sizeKb) = withContext(Dispatchers.IO) {
+            val output = render()
+            pending = output
+            output to output.length() / 1024
+        }
+        if (isCurrent()) {
+            deliver(file, sizeKb)
+            pending = null
+        }
+    } finally {
+        pending?.let { file ->
+            withContext(NonCancellable + Dispatchers.IO) { file.delete() }
+        }
+    }
+}
+
 private fun exportWhiteboardPagePng(
     context: Context,
     pageNumber: Int,
@@ -1581,9 +1641,14 @@ private fun exportWhiteboardPagePng(
             }
         }
         val dir = File(context.cacheDir, "whiteboard_exports").apply { mkdirs() }
-        val file = File(dir, "whiteboard-p$pageNumber-${System.currentTimeMillis()}.png")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        val file = File.createTempFile("whiteboard-p$pageNumber-", ".png", dir)
+        try {
+            FileOutputStream(file).use { out ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG" }
+            }
+        } catch (error: Throwable) {
+            file.delete()
+            throw error
         }
         val oldFiles = dir.listFiles { f -> f.isFile && f.name.endsWith(".png") }
             ?.sortedByDescending { it.lastModified() }

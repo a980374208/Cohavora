@@ -222,19 +222,23 @@ class ChatAttachmentCoordinatorBridge : Closeable {
         }
     }
 
-    fun cancelOutbound(id: String): OutboundCancelledAttachment? {
-        return handleLock.read {
-            val h = nativeHandle
-            if (h == 0L) return@read null
-            val res = ChatAttachmentNative.nativeCancelOutboundById(h, id) ?: return@read null
-            OutboundCancelledAttachment(
-                messageId = res.getOrNull(0).orEmpty(),
-                transferId = res.getOrNull(1).orEmpty(),
-                mediaType = res.getOrNull(2).orEmpty(),
-                totalSize = res.getOrNull(3)?.toLongOrNull() ?: 0L
-            )
-        }
+    fun cancelOutbound(id: String): OutboundCancelledAttachment? = handleLock.read {
+        val h = nativeHandle
+        if (h == 0L) null else ChatAttachmentNative.nativeCancelOutboundById(h, id)?.let(::decodeCancelled)
     }
+
+    internal fun recallOutboundByTransferId(transferId: String): OutboundCancelledAttachment? = handleLock.read {
+        val h = nativeHandle
+        if (h == 0L || transferId.isEmpty()) null
+        else ChatAttachmentNative.nativeRecallOutboundByTransferId(h, transferId)?.let(::decodeCancelled)
+    }
+
+    private fun decodeCancelled(res: Array<out String?>) = OutboundCancelledAttachment(
+        messageId = res.getOrNull(0).orEmpty(),
+        transferId = res.getOrNull(1).orEmpty(),
+        mediaType = res.getOrNull(2).orEmpty(),
+        totalSize = res.getOrNull(3)?.toLongOrNull() ?: 0L
+    )
 
     fun onInboundPacket(
         coordinatorSession: Long,

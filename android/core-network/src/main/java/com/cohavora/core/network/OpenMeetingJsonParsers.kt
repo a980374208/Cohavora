@@ -262,7 +262,9 @@ object OpenMeetingJsonParsers {
         remark: String = "",
         starred: Boolean = false,
         groupIds: List<String> = emptyList(),
-        presence: PresenceStatus = PresenceStatus.Offline
+        presence: PresenceStatus = PresenceStatus.Offline,
+        isBlocked: Boolean = false,
+        isIntimate: Boolean = false
     ): ContactUi {
         val userId = profile.safeString("userID")
         val nickname = profile.safeString("nickname")
@@ -292,7 +294,9 @@ object OpenMeetingJsonParsers {
             signature = profile.safeString("signature"),
             phone = profile.safeString("phone"),
             account = account,
-            employeeNo = profile.safeString("employeeNo")
+            employeeNo = profile.safeString("employeeNo"),
+            isBlocked = isBlocked,
+            isIntimate = isIntimate
         )
     }
 
@@ -357,26 +361,35 @@ object OpenMeetingJsonParsers {
 
         val contactsArr = data.optJSONArray("contacts") ?: JSONArray()
         val contacts = ArrayList<ContactUi>(contactsArr.length())
+        val blockedContacts = ArrayList<ContactUi>()
         for (i in 0 until contactsArr.length()) {
             val rel = contactsArr.optJSONObject(i) ?: continue
-            if (rel.optBoolean("isBlocked", false)) continue
             val targetId = rel.safeString("targetUserID")
             if (targetId.isEmpty()) continue
+            val blocked = rel.optBoolean("isBlocked", false)
+            val intimate = rel.optBoolean("isIntimate", false)
             val prof = rel.optJSONObject("profile") ?: JSONObject().put("userID", targetId)
             val contact = parseUserProfileAsContact(
                 profile = prof,
                 remark = rel.safeString("remark"),
                 starred = rel.optBoolean("isFavorite", false),
-                groupIds = rel.safeStringList("groupIDs")
+                groupIds = rel.safeStringList("groupIDs"),
+                isBlocked = blocked,
+                isIntimate = intimate
             )
-            contacts.add(contact)
+            if (blocked) {
+                blockedContacts.add(contact)
+            } else {
+                contacts.add(contact)
+            }
         }
 
         return ContactSnapshotData(
             serverTimeMs = data.safeLong("serverTimeMs", 0L),
             pendingCount = data.safeLong("pendingCount", 0L),
             contacts = contacts,
-            groups = groups
+            groups = groups,
+            blockedContacts = blockedContacts
         )
     }
 
@@ -502,4 +515,17 @@ object OpenMeetingJsonParsers {
             startStr
         }
     }
+
+    fun parseGuildSnapshot(obj: JSONObject) = GuildJsonParsers.parseGuildSnapshot(obj)
+    fun parseJoinedGuildList(data: JSONObject) = GuildJsonParsers.parseJoinedGuildList(data)
+    fun parseGuildChannel(obj: JSONObject) = GuildJsonParsers.parseGuildChannel(obj)
+    fun parseVoiceMemberState(obj: JSONObject) = GuildJsonParsers.parseVoiceMemberState(obj)
+    fun parseGuildMemberList(data: JSONObject) = GuildJsonParsers.parseGuildMemberList(data)
+    fun parseChannelMessage(obj: JSONObject) = GuildJsonParsers.parseChannelMessage(obj)
+    fun parseChannelMessagePage(data: JSONObject) = GuildJsonParsers.parseChannelMessagePage(data)
+    fun parseDmThread(obj: JSONObject) = GuildJsonParsers.parseDmThread(obj)
+    fun parseDmThreadList(data: JSONObject) = GuildJsonParsers.parseDmThreadList(data)
+    fun parseDmMessage(obj: JSONObject) = GuildJsonParsers.parseDmMessage(obj)
+    fun parseDmMessagePage(data: JSONObject) = GuildJsonParsers.parseDmMessagePage(data)
+    fun parseGuildTemplatesCatalog(rawJson: String) = GuildJsonParsers.parseGuildTemplatesCatalog(rawJson)
 }

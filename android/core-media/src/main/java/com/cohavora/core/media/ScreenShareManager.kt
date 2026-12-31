@@ -28,6 +28,46 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+/** Mutated under the manager lock. The capture handler can preflight a queued resume without taking it. */
+internal class ScreenSharePauseGate {
+    @Volatile var paused = false
+        private set
+    @Volatile private var resume: Any? = null
+
+    fun pause(detach: () -> Unit) {
+        paused = true
+        resume = null
+        detach()
+    }
+
+    fun requestResume(): Any? {
+        if (!paused || resume != null) return null
+        return Any().also { resume = it }
+    }
+
+    fun isCurrent(ticket: Any): Boolean = resume === ticket
+
+    fun reject(ticket: Any): Boolean {
+        if (!isCurrent(ticket)) return false
+        resume = null
+        return true
+    }
+
+    fun complete(ticket: Any, install: () -> Boolean): Boolean {
+        if (!isCurrent(ticket) || !install()) return false
+        reset()
+        return true
+    }
+
+    fun reset() {
+        resume = null
+        paused = false
+    }
+
+    fun accepts(current: Any?, producer: Any?): Boolean =
+        !paused && producer != null && current === producer
+}
+
 /**
  * Screen-sharing media pipeline controller:
  * - Follows the Android 14 single-VirtualDisplay rule and registers MediaProjection.Callback first;
@@ -55,6 +95,7 @@ class ScreenShareManager : ScreenShareController {
     private var surfaceEncoder: SurfaceVideoCodecEncoder? = null
     private var imageReader: ImageReader? = null
     private var readerThread: HandlerThread? = null
+    @Volatile
     private var readerHandler: Handler? = null
     private var sysAudioCapturer: AudioPlaybackCaptureCapturer? = null
     private var elapsedFuture: ScheduledFuture<*>? = null
@@ -83,8 +124,9 @@ class ScreenShareManager : ScreenShareController {
     @Volatile
     private var targetMinIntervalNs: Long = 33_333_333L
 
-    @Volatile
-    private var pausedFlag: Boolean = false
+    private val output = ScreenSharePauseGate()
+    private val pausedFlag: Boolean get() = output.paused
+    private var usesEncoder = false
 
     @Volatile
     private var pausedByCallFlag: Boolean = false
@@ -117,7 +159,11 @@ class ScreenShareManager : ScreenShareController {
         onFirstFrame: () -> Unit,
         onProjectionStopped: () -> Unit
     ) {
-        if (closed.get() || projection == null) return
+        if (projection == null) return
+        if (closed.get()) {
+            runCatchingLogged(TAG, "stop_unused_media_projection") { projection.stop() }
+            return
+        }
         stopInternal()
 
         val (encW, encH) = computeAlignedCaptureSize(screenWidth, screenHeight, qualityMode)
@@ -125,7 +171,6 @@ class ScreenShareManager : ScreenShareController {
         val estKbps = targetBitrateKbpsFor(qualityMode)
         val normalizedDpi = densityDpi.coerceAtLeast(160)
         targetMinIntervalNs = 1_000_000_000L / fps
-        pausedFlag = false
         pausedByCallFlag = false
         userAudioEnabled = shareSystemAudio
         currentScreenAudioSource = screenAudioSource
@@ -171,6 +216,7 @@ class ScreenShareManager : ScreenShareController {
         }
 
         val thread = HandlerThread("cohavora-share-io").apply { start() }
+        synchronized(lock) { readerThread = thread }
         val handler = Handler(thread.looper)
 
         val callback = object : MediaProjection.Callback() {
@@ -211,7 +257,6 @@ class ScreenShareManager : ScreenShareController {
             }
         }
         synchronized(lock) {
-            readerThread = thread
             readerHandler = handler
             projectionCallback = callback
         }
@@ -223,6 +268,7 @@ class ScreenShareManager : ScreenShareController {
 
         val useZeroCopyEncodedSurface =
             (screenVideoSource == 0L) || (encodedVideoSourceMode && !statusBarMaskEnabled)
+        synchronized(lock) { usesEncoder = useZeroCopyEncodedSurface }
 
         if (!useZeroCopyEncodedSurface) {
             hwName = SurfaceVideoCodecEncoder.probeHardwareAvcName()
@@ -269,11 +315,16 @@ class ScreenShareManager : ScreenShareController {
             return
         }
 
+        synchronized(lock) { virtualDisplay = display }
         val sysAudioSupported = AudioPlaybackCaptureCapturer.isSupported()
         val sysCap = if (shareSystemAudio && screenAudioSource != 0L && sysAudioSupported) {
             AudioPlaybackCaptureCapturer.start(projection, screenAudioSource) {
-                mutableState.update {
-                    it.copy(shareSystemAudio = false, statusMessage = AppStrings.get(S.media_share_sys_audio_stopped))
+                synchronized(lock) {
+                    if (activeGeneration == captureGen && currentScreenAudioSource == screenAudioSource) {
+                        mutableState.update {
+                            it.copy(shareSystemAudio = false, statusMessage = AppStrings.get(S.media_share_sys_audio_stopped))
+                        }
+                    }
                 }
             }
         } else {
@@ -283,7 +334,6 @@ class ScreenShareManager : ScreenShareController {
         userAudioEnabled = sysAudioActive
 
         synchronized(lock) {
-            virtualDisplay = display
             sysAudioCapturer = sysCap
             elapsedFuture = ticker.scheduleWithFixedDelay({
                 if (!pausedFlag) {
@@ -333,9 +383,13 @@ class ScreenShareManager : ScreenShareController {
         onFirstFrame: (() -> Unit)?
     ): SurfaceVideoCodecEncoder? {
         var firstFrameCb = onFirstFrame
+        var instance: SurfaceVideoCodecEncoder? = null
+        fun attached() = synchronized(lock) {
+            activeGeneration == captureGen && output.accepts(surfaceEncoder, instance)
+        }
         val packetHandler: ((ByteArray, Long, Boolean, Int, Int) -> Unit)? = if (screenVideoSource != 0L) {
             { data, ptsUs, isKeyFrame, encW, encH ->
-                if (!pausedFlag && synchronized(lock) { activeGeneration == captureGen }) {
+                if (attached()) {
                     val rtpTs = ((ptsUs * 9L) / 100L).toInt()
                     val status = KernelV1.pushEncodedVideo(
                         screenVideoSource,
@@ -352,7 +406,7 @@ class ScreenShareManager : ScreenShareController {
                         0,
                         null
                     )
-                    if (status == 0) {
+                    if (status == 0 && attached()) {
                         mutableState.update { st -> st.copy(uplinkFrames = st.uplinkFrames + 1L) }
                         firstFrameCb?.invoke()
                         firstFrameCb = null
@@ -368,24 +422,25 @@ class ScreenShareManager : ScreenShareController {
             height = height,
             qualityMode = qualityMode,
             onStats = { count, kbps ->
-                if (activeGeneration == captureGen) {
+                if (attached()) {
                     mutableState.update { st ->
                         st.copy(
                             encodedFrames = count,
                             estimatedBitrateKbps = if (kbps > 0) kbps else st.estimatedBitrateKbps
                         )
                     }
-                    if (count == 1L) {
+                    // With a published source, only a successful kernel push confirms readiness.
+                    if (screenVideoSource == 0L && count == 1L) {
                         firstFrameCb?.invoke()
                         firstFrameCb = null
                     }
                 }
             },
             onError = { err ->
-                mutableState.update { it.copy(statusMessage = err) }
+                if (attached()) mutableState.update { it.copy(statusMessage = err) }
             },
             onEncodedPacket = packetHandler
-        )
+        ).also { encoder -> synchronized(lock) { instance = encoder } }
     }
 
     private fun pollEncodedFeedbackLocked(captureGen: Long, screenVideoSource: Long) {
@@ -429,8 +484,8 @@ class ScreenShareManager : ScreenShareController {
             val img = runCatchingLogged(TAG, "acquire_latest_image") { r.acquireLatestImage() }.getOrNull()
                 ?: return@setOnImageAvailableListener
             try {
-                if (!pausedFlag && synchronized(lock) { activeGeneration == captureGen && imageReader === r }) {
-                    if (pushScreenImage(img, videoSourceHandle, fallback, encW, encH)) {
+                if (synchronized(lock) { activeGeneration == captureGen && output.accepts(imageReader, r) }) {
+                    if (pushScreenImage(img, videoSourceHandle, fallback, encW, encH, captureGen, r)) {
                         firstFrame?.invoke()
                         firstFrame = null
                     }
@@ -447,7 +502,9 @@ class ScreenShareManager : ScreenShareController {
         videoSourceHandle: Long,
         fallback: Lazy<ByteBuffer>,
         encW: Int,
-        encH: Int
+        encH: Int,
+        captureGen: Long,
+        producer: ImageReader,
     ): Boolean {
         val nowNs = System.nanoTime()
         if (nowNs - lastFramePushNs < targetMinIntervalNs) return false
@@ -502,6 +559,8 @@ class ScreenShareManager : ScreenShareController {
             pushStride = rowBytes
         }
 
+        // The copy may have overlapped a pause or teardown.
+        if (synchronized(lock) { activeGeneration != captureGen || !output.accepts(imageReader, producer) }) return false
         val status = KernelV1.pushVideo(
             videoSourceHandle,
             PIXEL_FORMAT_RGBA,
@@ -549,85 +608,76 @@ class ScreenShareManager : ScreenShareController {
         )
 
     override fun setPaused(paused: Boolean, bySystemCall: Boolean) {
-        val videoSrc: Long
-        val w: Int
-        val pubH: Int
-        val gen: Long
-        val handler: Handler?
+        val generation: Long
+        val handler: Handler
         synchronized(lock) {
             if (!mutableState.value.active) return
-            pausedFlag = paused
-            pausedByCallFlag = paused && bySystemCall
-            pipelineState = if (paused) {
-                ScreenShareCodecPipelineState.Paused
-            } else {
-                ScreenShareCodecPipelineState.ActiveSurfaceStreaming
-            }
-            sysAudioCapturer?.setPaused(paused || !userAudioEnabled)
-            val vd = virtualDisplay
-            val surf = surfaceEncoder?.inputSurface ?: imageReader?.surface
-            if (vd != null) {
-                runCatchingLogged(TAG, "set_paused_surface") { vd.surface = if (paused) null else surf }
-            }
-            if (!paused || encodedVideoSourceMode) {
-                if (!paused) {
-                    surfaceEncoder?.requestKeyFrame()
+            handler = readerHandler ?: return
+            generation = activeGeneration
+            if (!paused) {
+                val ticket = output.requestResume() ?: return
+                val posted = handler.post {
+                    runCatchingLogged(TAG, "resume_share_capture") {
+                        applyCaptureConfiguration(generation, resume = ticket)
+                    }
+                    synchronized(lock) { failResumeLocked(ticket) }
                 }
-                videoSrc = 0L
-                w = 0
-                pubH = 0
-                gen = 0L
-                handler = null
-            } else {
-                videoSrc = currentScreenVideoSource
-                w = activeCaptureWidth
-                val h = activeCaptureHeight
-                val cropRows = computeCropRowsLocked(w, h)
-                pubH = if (w > 0 && h > 0) (h - cropRows).coerceAtLeast(16) else 0
-                gen = activeGeneration
-                handler = readerHandler
+                if (!posted) failResumeLocked(ticket)
+                return
+            }
+            // Never defer the privacy boundary behind a blocked capture handler.
+            output.pause {
+                runCatchingLogged(TAG, "detach_paused_surface") { virtualDisplay?.surface = null }
+            }
+            pausedByCallFlag = bySystemCall
+            pipelineState = ScreenShareCodecPipelineState.Paused
+            sysAudioCapturer?.setPaused(true)
+            mutableState.update {
+                it.copy(
+                    paused = true,
+                    pausedBySystemCall = bySystemCall,
+                    statusMessage = if (bySystemCall) AppStrings.get(S.media_share_paused_by_call_privacy) else it.statusMessage
+                )
             }
         }
+        handler.post { sendPrivacyFrame(generation, bySystemCall) }
+    }
+
+    private fun failResumeLocked(ticket: Any) {
+        if (!output.reject(ticket)) return
         mutableState.update {
-            it.copy(
-                paused = paused,
-                pausedBySystemCall = pausedByCallFlag,
-                statusMessage = when {
-                    paused && bySystemCall -> AppStrings.get(S.media_share_paused_by_call_privacy)
-                    !paused && it.pausedBySystemCall ->
-                        if (it.capturedContentVisible) null else AppStrings.get(S.media_share_content_hidden)
-                    else -> it.statusMessage
-                }
-            )
+            it.copy(paused = true, statusMessage = AppStrings.get(S.media_share_capture_start_failed))
         }
-        if (paused && videoSrc != 0L && w > 0 && pubH > 0) {
-            val title = AppStrings.get(S.media_share_paused_frame_title)
-            val subtitle = AppStrings.get(
-                if (bySystemCall) S.media_share_paused_frame_call_sub else S.media_share_paused_frame_manual_sub
-            )
-            val pushPausedFrame = {
-                val stillPaused = synchronized(lock) { activeGeneration == gen && pausedFlag }
-                if (stillPaused) {
-                    val buf = ScreenSharePrivacyFrames.buildPausedPrivacyFrameRgba(w, pubH, title, subtitle)
-                    KernelV1.pushVideo(
-                        videoSrc,
-                        PIXEL_FORMAT_RGBA,
-                        w,
-                        pubH,
-                        0,
-                        System.nanoTime() / 1_000L,
-                        arrayOf(buf),
-                        intArrayOf(w * 4)
-                    )
-                }
-            }
-            if (handler != null) {
-                handler.post(pushPausedFrame)
-            } else {
-                pushPausedFrame()
-            }
+    }
+
+    private fun sendPrivacyFrame(generation: Long, bySystemCall: Boolean) {
+        val videoSource: Long
+        val width: Int
+        val height: Int
+        synchronized(lock) {
+            if (generation != activeGeneration || !pausedFlag || pausedByCallFlag != bySystemCall || usesEncoder) return
+            videoSource = currentScreenVideoSource
+            width = activeCaptureWidth
+            val h = activeCaptureHeight
+            if (videoSource == 0L || width <= 0 || h <= 0) return
+            height = (h - computeCropRowsLocked(width, h)).coerceAtLeast(16)
         }
-        Log.i("CohavoraE2E", "[ScreenShare] paused=$paused bySystemCall=$bySystemCall")
+        val title = AppStrings.get(S.media_share_paused_frame_title)
+        val subtitle = AppStrings.get(
+            if (bySystemCall) S.media_share_paused_frame_call_sub else S.media_share_paused_frame_manual_sub
+        )
+        val buf = ScreenSharePrivacyFrames.buildPausedPrivacyFrameRgba(width, height, title, subtitle)
+        if (generation != activeGeneration || !pausedFlag || pausedByCallFlag != bySystemCall) return
+        KernelV1.pushVideo(
+            videoSource,
+            PIXEL_FORMAT_RGBA,
+            width,
+            height,
+            0,
+            System.nanoTime() / 1_000L,
+            arrayOf(buf),
+            intArrayOf(width * 4)
+        )
     }
 
     override fun setSystemAudioEnabled(enabled: Boolean, screenAudioSource: Long): Boolean {
@@ -670,12 +720,17 @@ class ScreenShareManager : ScreenShareController {
 
         val proj = snapshotProj ?: return false
         val started = AudioPlaybackCaptureCapturer.start(proj, targetAudioSource) {
-            mutableState.update {
-                it.copy(shareSystemAudio = false, statusMessage = AppStrings.get(S.media_share_sys_audio_stopped))
+            synchronized(lock) {
+                if (activeGeneration == snapshotGen && currentScreenAudioSource == targetAudioSource) {
+                    mutableState.update {
+                        it.copy(shareSystemAudio = false, statusMessage = AppStrings.get(S.media_share_sys_audio_stopped))
+                    }
+                }
             }
         }
         if (started == null) {
             userAudioEnabled = false
+            currentScreenAudioSource = 0L
             mutableState.update {
                 it.copy(
                     shareSystemAudio = false,
@@ -703,107 +758,185 @@ class ScreenShareManager : ScreenShareController {
         return true
     }
 
-    override fun updateQualityMode(mode: ShareQualityMode, onComplete: (ShareQualityMode) -> Unit) {
-        val posted = synchronized(lock) {
-            if (!mutableState.value.active || virtualDisplay == null) return@synchronized false
-            val generation = activeGeneration
-            readerHandler?.post {
-                applyCaptureConfiguration(generation, mode)
-                val actual = synchronized(lock) {
-                    mutableState.value.qualityMode.takeIf { generation == activeGeneration }
-                }
-                if (actual != null) onComplete(actual)
-            } == true
+    override fun detachSystemAudioSource(source: Long) {
+        val retired = synchronized(lock) {
+            if (source == 0L || source != currentScreenAudioSource) return
+            currentScreenAudioSource = 0L
+            userAudioEnabled = false
+            mutableState.update { it.copy(shareSystemAudio = false) }
+            sysAudioCapturer.also { sysAudioCapturer = null }
         }
-        if (!posted) onComplete(mutableState.value.qualityMode)
+        // The capture thread can be delivering its last failure under lock.
+        // Join it after detaching, before the caller destroys its kernel source.
+        runCatchingLogged(TAG, "close_retired_share_audio") { retired?.close() }
     }
 
-    // The resize callback and the quality control use the same capture handler.
+    override fun submitQualityMode(mode: ShareQualityMode, applyIfCurrent: (() -> ShareQualityMode) -> Unit) =
+        submitQualityMode(mode, { true }, applyIfCurrent)
+
+    override fun submitQualityMode(
+        mode: ShareQualityMode,
+        isCurrent: () -> Boolean,
+        applyIfCurrent: (() -> ShareQualityMode) -> Unit,
+    ) {
+        val generation = activeGeneration
+        val handler = readerHandler
+        val posted = mutableState.value.active && handler?.post {
+            if (generation != activeGeneration || !isCurrent()) return@post
+            applyCaptureConfiguration(generation, mode, isCurrent = isCurrent, applyIfCurrent = applyIfCurrent)
+        } == true
+        if (!posted) applyIfCurrent { mutableState.value.qualityMode }
+    }
+
+    // Resize callbacks and quality changes are serialized by the capture handler.
+    // Only the resource exchange is locked. Codec setup and joining the retired
+    // codec thread must not block a callback that needs the same lock.
     private fun applyCaptureConfiguration(
         generation: Long,
         requestedMode: ShareQualityMode? = null,
-        onFirstFrame: (() -> Unit)? = null
+        onFirstFrame: (() -> Unit)? = null,
+        isCurrent: () -> Boolean = { true },
+        applyIfCurrent: (() -> ShareQualityMode) -> Unit = { apply -> apply() },
+        resume: Any? = null,
     ) {
+        val display: VirtualDisplay
+        val handler: Handler
+        val oldReader: ImageReader?
+        val oldEncoder: SurfaceVideoCodecEncoder?
+        val oldWidth: Int
+        val oldHeight: Int
+        val width: Int
+        val height: Int
+        val source: Long
+        val density: Int
+        val previous: ShareQualityMode
+        val mode: ShareQualityMode
+        val useEncoder: Boolean
         synchronized(lock) {
-            if (generation != activeGeneration) return
-            val display = virtualDisplay ?: return
-            val handler = readerHandler ?: return
-            val state = mutableState.value
-            val mode = requestedMode ?: state.qualityMode
-            val oldReader = imageReader
-            val oldEncoder = surfaceEncoder
-            val (width, height) = computeAlignedCaptureSize(rawScreenWidth, rawScreenHeight, mode)
-            if (oldEncoder != null && oldReader == null && (width != activeCaptureWidth || height != activeCaptureHeight)) {
-                val nextEncoder = createSurfaceEncoderForCapture(
-                    captureGen = generation,
-                    width = width,
-                    height = height,
-                    qualityMode = mode,
-                    screenVideoSource = currentScreenVideoSource,
-                    onFirstFrame = onFirstFrame
-                )
-                val applied = nextEncoder != null && runCatchingLogged(TAG, "resize_surface_encoder_display") {
-                    display.resize(width, height, rawDensityDpi)
-                    display.surface = nextEncoder.inputSurface
-                }.isSuccess
-                if (!applied) {
-                    if (nextEncoder != null) {
-                        runCatchingLogged(TAG, "rollback_surface_encoder_display") {
-                            display.resize(activeCaptureWidth, activeCaptureHeight, rawDensityDpi)
-                            display.surface = oldEncoder.inputSurface
-                        }
-                        runCatchingLogged(TAG, "close_failed_surface_encoder") { nextEncoder.close() }
-                    }
-                    mutableState.update { it.copy(statusMessage = AppStrings.get(S.media_share_resize_failed)) }
-                    return
-                }
-                surfaceEncoder = nextEncoder
-                activeCaptureWidth = width
-                activeCaptureHeight = height
-                runCatchingLogged(TAG, "close_old_surface_encoder") { oldEncoder.close() }
-                Log.i("CohavoraE2E", "[ScreenShare] resized surface encoder ${width}x${height} source=${rawScreenWidth}x${rawScreenHeight}")
-            } else if (oldReader != null && (width != activeCaptureWidth || height != activeCaptureHeight)) {
-                val nextReader = runCatchingLogged(TAG, "create_resized_reader") {
-                    createScreenImageReader(generation, currentScreenVideoSource, width, height, handler, onFirstFrame)
-                }.getOrNull()
-                val applied = nextReader != null && runCatchingLogged(TAG, "resize_virtual_display") {
-                    display.resize(width, height, rawDensityDpi)
-                    display.surface = nextReader.surface
-                }.isSuccess
-                if (!applied) {
-                    if (nextReader != null) {
-                        runCatchingLogged(TAG, "rollback_virtual_display") {
-                            display.resize(activeCaptureWidth, activeCaptureHeight, rawDensityDpi)
-                            display.surface = oldReader.surface
-                        }
-                        runCatchingLogged(TAG, "close_failed_reader") { nextReader.close() }
-                    }
-                    mutableState.update { it.copy(statusMessage = AppStrings.get(S.media_share_resize_failed)) }
-                    return
-                }
-                imageReader = nextReader
-                activeCaptureWidth = width
-                activeCaptureHeight = height
-                runCatchingLogged(TAG, "close_old_reader") { oldReader.close() }
-                Log.i("CohavoraE2E", "[ScreenShare] resized ${width}x${height} source=${rawScreenWidth}x${rawScreenHeight}")
+            if (generation != activeGeneration || (resume != null && !output.isCurrent(resume))) return
+            display = virtualDisplay ?: return
+            handler = readerHandler ?: return
+            oldReader = imageReader
+            oldEncoder = surfaceEncoder
+            useEncoder = usesEncoder
+            if (resume != null) {
+                imageReader = null
+                surfaceEncoder = null
             }
-            if (requestedMode != null && mode != state.qualityMode) {
-                targetMinIntervalNs = 1_000_000_000L / targetFpsFor(mode)
-                surfaceEncoder?.updateBitrate(targetBitrateKbpsFor(mode) * 1000)
+            oldWidth = activeCaptureWidth
+            oldHeight = activeCaptureHeight
+            source = currentScreenVideoSource
+            density = rawDensityDpi
+            previous = mutableState.value.qualityMode
+            mode = requestedMode ?: previous
+            val size = computeAlignedCaptureSize(rawScreenWidth, rawScreenHeight, mode)
+            width = size.first
+            height = size.second
+        }
+
+        val rebuilding = resume != null
+        if (resume != null) {
+            // Drain and retire the old producer before creating a new one, even
+            // when dimensions match. An old codec packet or queued image must
+            // never be accepted as the first output after a privacy pause.
+            closeCaptureSink(oldEncoder, oldReader)
+            if (generation != activeGeneration || !output.isCurrent(resume)) return
+        }
+        val resize = width != oldWidth || height != oldHeight
+        val replace = resize || rebuilding
+        var nextEncoder: SurfaceVideoCodecEncoder? = null
+        var nextReader: ImageReader? = null
+        var displayChanged = false
+        var committed = false
+        try {
+            if (replace && isCurrent()) {
+                if (useEncoder) {
+                    nextEncoder = runCatchingLogged(TAG, "create_resized_encoder") {
+                        createSurfaceEncoderForCapture(generation, width, height, mode, source, onFirstFrame)
+                    }.getOrNull()
+                } else {
+                    nextReader = runCatchingLogged(TAG, "create_resized_reader") {
+                        createScreenImageReader(generation, source, width, height, handler, onFirstFrame)
+                    }.getOrNull()
+                }
             }
-            val cropActive = computeCropRowsLocked(activeCaptureWidth, activeCaptureHeight) > 0
-            mutableState.update {
-                it.copy(
-                    qualityMode = mode,
-                    width = activeCaptureWidth,
-                    height = activeCaptureHeight,
-                    targetFps = targetFpsFor(mode),
-                    estimatedBitrateKbps = if (mode != state.qualityMode) targetBitrateKbpsFor(mode)
-                        else it.estimatedBitrateKbps,
-                    statusBarCropActive = cropActive
-                )
+            if (generation != activeGeneration || !isCurrent() || (resume != null && !output.isCurrent(resume))) return
+            val surface = nextEncoder?.inputSurface ?: nextReader?.surface
+            val prepared = !replace || (surface != null && (!resize || runCatchingLogged(TAG, "resize_virtual_display") {
+                displayChanged = true
+                display.resize(width, height, density)
+            }.isSuccess))
+            applyIfCurrent {
+                synchronized(lock) {
+                    if (generation != activeGeneration || virtualDisplay !== display ||
+                        (resume != null && !output.isCurrent(resume))) return@synchronized previous
+                    if (replace) {
+                        // Serialize the actual Surface switch with synchronous pause.
+                        // No encoder construction, close or join occurs in this section.
+                        fun install(): Boolean {
+                            if (!prepared || runCatchingLogged(TAG, "install_share_surface") {
+                                    display.surface = if (pausedFlag && !rebuilding) null else surface
+                                }.isFailure) return false
+                            surfaceEncoder = nextEncoder
+                            imageReader = nextReader
+                            activeCaptureWidth = width
+                            activeCaptureHeight = height
+                            return true
+                        }
+                        val installed = if (resume != null) output.complete(resume, ::install) else install()
+                        if (!installed) {
+                            if (!rebuilding) {
+                                mutableState.update { it.copy(statusMessage = AppStrings.get(S.media_share_resize_failed)) }
+                            }
+                            return@synchronized previous
+                        }
+                    }
+                    committed = true
+                    if (resume != null) {
+                        pausedByCallFlag = false
+                        pipelineState = ScreenShareCodecPipelineState.ActiveSurfaceStreaming
+                        sysAudioCapturer?.setPaused(!userAudioEnabled)
+                    }
+                    targetMinIntervalNs = 1_000_000_000L / targetFpsFor(mode)
+                    val cropActive = computeCropRowsLocked(width, height) > 0
+                    mutableState.update {
+                        it.copy(
+                            qualityMode = mode,
+                            width = width,
+                            height = height,
+                            targetFps = targetFpsFor(mode),
+                            estimatedBitrateKbps = if (mode != previous) targetBitrateKbpsFor(mode)
+                                else it.estimatedBitrateKbps,
+                            statusBarCropActive = cropActive,
+                            paused = pausedFlag,
+                            pausedBySystemCall = pausedByCallFlag,
+                            statusMessage = when {
+                                !rebuilding -> it.statusMessage
+                                it.capturedContentVisible -> null
+                                else -> AppStrings.get(S.media_share_content_hidden)
+                            }
+                        )
+                    }
+                    mode
+                }
+            }
+            if (committed && generation == activeGeneration && !replace && mode != previous) {
+                oldEncoder?.updateBitrate(targetBitrateKbpsFor(mode) * 1000)
+            }
+        } finally {
+            if (replace) {
+                if (!committed && displayChanged && generation == activeGeneration) {
+                    runCatchingLogged(TAG, "rollback_virtual_display") { display.resize(oldWidth, oldHeight, density) }
+                }
+                if (!committed) closeCaptureSink(nextEncoder, nextReader)
+                else if (!rebuilding) closeCaptureSink(oldEncoder, oldReader)
             }
         }
+    }
+
+    private fun closeCaptureSink(encoder: SurfaceVideoCodecEncoder?, reader: ImageReader?) {
+        runCatchingLogged(TAG, "close_retired_encoder") { encoder?.close() }
+        runCatchingLogged(TAG, "close_retired_reader") { reader?.close() }
     }
 
     override fun stop() {
@@ -825,7 +958,7 @@ class ScreenShareManager : ScreenShareController {
             wasActive = pipelineState != ScreenShareCodecPipelineState.Idle || mediaProjection != null
             ++activeGeneration
             pipelineState = ScreenShareCodecPipelineState.Idle
-            pausedFlag = false
+            output.reset()
             pausedByCallFlag = false
             userAudioEnabled = true
             currentScreenAudioSource = 0L
@@ -853,12 +986,10 @@ class ScreenShareManager : ScreenShareController {
         runCatchingLogged(TAG, "release_virtual_display") { prevVd?.release() }
         runCatchingLogged(TAG, "close_image_reader") { prevReader?.close() }
         runCatchingLogged(TAG, "close_surface_encoder") { prevEncoder?.close() }
-        runCatchingLogged(TAG, "stop_media_projection") {
-            if (prevProj != null && prevCallback != null) {
-                prevProj.unregisterCallback(prevCallback)
-            }
-            prevProj?.stop()
+        if (prevProj != null && prevCallback != null) {
+            runCatchingLogged(TAG, "unregister_media_projection") { prevProj.unregisterCallback(prevCallback) }
         }
+        runCatchingLogged(TAG, "stop_media_projection") { prevProj?.stop() }
         if (prevThread != null) {
             runCatchingLogged(TAG, "quit_reader_thread") { prevThread.quitSafely() }
             if (Thread.currentThread() !== prevThread) {

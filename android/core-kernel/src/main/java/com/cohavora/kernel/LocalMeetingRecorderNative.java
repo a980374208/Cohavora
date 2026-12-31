@@ -22,8 +22,8 @@ public final class LocalMeetingRecorderNative {
     public static native long nativeCreate();
     public static native void nativeDestroy(long handle);
 
-    /** Returns null on success, or an explainable error message on failure. */
-    public static native String nativeStart(
+    /** True only after native start succeeds. On failure nativeSnapshot may contain details. */
+    public static native boolean nativeTryStart(
         long handle,
         String filePath,
         boolean enableBackgroundThread,

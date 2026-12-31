@@ -69,15 +69,61 @@ public final class KernelV1 {
         default void onRemoteVoiceActivity(String participant, String sid, boolean speaking) {}
         int SENDER_UNKNOWN = 0, SENDER_SERVER = 1, SENDER_REMOTE = 2, SENDER_LOCAL = 3, SENDER_UNRESOLVED = 4;
         void onPacket(int origin, String participant, String topic, byte[] payload);
+
+        // Native dispatch always selects these overloads. Listeners compiled
+        // against the identity-only contract still receive exactly one event.
+        default void onSubscribed(String participant, String participantSid, String sid, int kind, int source) {
+            onSubscribed(participant, sid, kind, source);
+        }
+        default void onUnsubscribed(String participant, String participantSid, String sid, int kind) {
+            onUnsubscribed(participant, sid, kind);
+        }
+        /** Transfers one frame reference, including when the receiver discards a stale instance. */
+        default void onVideo(String participant, String participantSid, String sid, long frame) {
+            onVideo(participant, sid, frame);
+        }
+        default void onAudio(String participant, String participantSid, String sid,
+                             short[] pcm, int sampleRate, int channels) {
+            onAudio(participant, sid, pcm, sampleRate, channels);
+        }
+        default void onRemoteVoiceActivity(String participant, String participantSid, String sid, boolean speaking) {
+            onRemoteVoiceActivity(participant, sid, speaking);
+        }
+        default void onPacket(int origin, String participant, String participantSid, String topic, byte[] payload) {
+            onPacket(origin, participant, topic, payload);
+        }
         void onText(String participant, String topic, String streamId, byte[] utf8);
+        default void onText(String participant, String participantSid, String topic, String streamId, byte[] utf8) {
+            onText(participant, topic, streamId, utf8);
+        }
         default void onTranscription(String speaker, String segmentId, String text, String sourceText,
                                      String language, long timestampMs, boolean isFinal, boolean translated) {}
+        /** speakerSid identifies the transcribed participant, never the caption agent. */
+        default void onTranscription(String speaker, String speakerSid, String segmentId, String text,
+                                     String sourceText, String language, long timestampMs,
+                                     boolean isFinal, boolean translated) {
+            onTranscription(speaker, segmentId, text, sourceText, language, timestampMs, isFinal, translated);
+        }
         default void onSipDtmf(String participant, int code, String digit) {}
         void onDataTrack(String participant, String sid, String name, boolean encrypted);
         void onDataTrackRemoved(String participant, String sid);
+        default void onDataTrack(String participant, String participantSid, String sid, String name, boolean encrypted) {
+            onDataTrack(participant, sid, name, encrypted);
+        }
+        default void onDataTrackRemoved(String participant, String participantSid, String sid) {
+            onDataTrackRemoved(participant, sid);
+        }
         default void onDataTrackFrame(String participant, String sid, byte[] payload,
                                       boolean hasTimestamp, long timestamp) {}
         default void onDataTrackClosed(String sid, int status, String detail) {}
+        default void onDataTrackFrame(String participant, String participantSid, String sid, long subscriptionId,
+                                      byte[] payload, boolean hasTimestamp, long timestamp) {
+            onDataTrackFrame(participant, sid, payload, hasTimestamp, timestamp);
+        }
+        default void onDataTrackClosed(String participant, String participantSid, String sid, long subscriptionId,
+                                       int status, String detail) {
+            onDataTrackClosed(sid, status, detail);
+        }
         void onEncryption(String participant, String sid, int state);
         RpcReply onRpc(String requestId, String caller, String method, byte[] payload, long timeoutMs);
         default void onRemoteCatalogChanged(
@@ -88,6 +134,8 @@ public final class KernelV1 {
     }
 
     public static final class RemotePublication {
+        /** Null only for the legacy identity-only constructor. */
+        public final String participantSid;
         public final String participantIdentity;
         public final String participantName;
         public final String publicationSid;
@@ -110,6 +158,23 @@ public final class KernelV1 {
             boolean mediaAvailable,
             int sourceWidth,
             int sourceHeight) {
+            this(participantIdentity, null, participantName, publicationSid, kind, source, muted,
+                subscriptionAllowed, mediaAvailable, sourceWidth, sourceHeight);
+        }
+
+        public RemotePublication(
+            String participantIdentity,
+            String participantSid,
+            String participantName,
+            String publicationSid,
+            int kind,
+            int source,
+            boolean muted,
+            boolean subscriptionAllowed,
+            boolean mediaAvailable,
+            int sourceWidth,
+            int sourceHeight) {
+            this.participantSid = participantSid;
             this.participantIdentity = participantIdentity;
             this.participantName = participantName;
             this.publicationSid = publicationSid;
@@ -333,6 +398,7 @@ public final class KernelV1 {
     }
     /** Snapshot includes participants who have no subscribed tracks. */
     public static native RoomParticipant[] roomParticipants(long room);
+    public static native boolean hasRemoteParticipant(long room, String identity, String participantSid);
     public static native String roomSid(long room);
     public static native long createInviteKey(long room, byte[] localKey);
     public static native void destroyInviteKey(long exchange);
@@ -372,6 +438,8 @@ public final class KernelV1 {
     public static native int setAudioOutputMuted(long room, boolean muted);
     public static native boolean isAudioOutputMuted(long room);
     public static native int setRemoteAudioPcmEnabled(long room, boolean enabled);
+    public static native int setParticipantVolume(long room, String identity, double volume);
+    public static native int setParticipantMuted(long room, String identity, boolean muted);
     public static native void destroyVideo(long source);
     public static native void destroyAudio(long source);
     /** Each plane must be a direct buffer sliced at its first pixel. Strides are in bytes. */
@@ -426,6 +494,10 @@ public final class KernelV1 {
     public static native int subscribeDataTrack(long room, String sid, int bufferSize,
                                               boolean hasTargetFps, double targetFps,
                                               int maxPartialFrames, Result result);
+    /** Compare this ID to queued events while owning the stream. Never query a destroyed handle. */
+    public static native long remoteDataTrackSubscriptionId(long stream);
+    /** Requires a live stream handle and caller serialization with destroyRemoteDataTrack. */
+    public static native boolean isRemoteDataTrackCurrent(long stream);
     public static native int setRemoteDataTrackPipelineOptions(long stream, int maxPartialFrames);
     public static native void closeRemoteDataTrack(long stream);
     public static native void destroyRemoteDataTrack(long stream);

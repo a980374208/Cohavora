@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Tetap menggunakan permukaan tidak transparan pada mode Sederhana; berlaku saat efek dinamis aktif</string>
     <string name="settings_search_panel_opacity_title">Opasitas Panel</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Atur tingkat transparansi kartu kaca, header, kolom input, dan bilah navigasi (40%–100%)</string>
+    <string name="settings_ws_back_cd">Kembali</string>
+    <string name="settings_ws_restart_pending">Menunggu mulai ulang</string>
+    <string name="settings_ws_mode_title">Mode Ruang Kerja Aplikasi</string>
+    <string name="settings_ws_mode_search_sub">Beralih antara Mode Rapat dan Mode Saluran Komunitas (berlaku setelah mulai ulang)</string>
+    <string name="settings_ws_mode_select_hint">Pilih mode ruang kerja awal klien</string>
+    <string name="settings_ws_mode_active_process">Aktif: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Aktif</string>
+    <string name="settings_ws_mode_restart_notice">Diatur ke \"%1$s\". Mulai ulang aplikasi untuk menerapkan; rapat atau saluran suara aktif akan diputus dengan aman terlebih dahulu.</string>
+    <string name="settings_ws_mode_restart_btn">Mulai Ulang Aplikasi Sekarang</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">Tampilkan tombol kamera di panel kanal suara</string>
+    <string name="settings_channel_show_camera_btn_sub">Tombol disembunyikan secara default dalam mode kanal. Tampilkan untuk menyalakan atau mematikan kamera dari panel.</string>
 </resources>

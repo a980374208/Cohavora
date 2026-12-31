@@ -4,7 +4,7 @@
     <string name="model_lang_zh_cn">简体中文</string>
     <string name="model_lang_en_us">English</string>
     <string name="model_error_format">%1$s: %2$s</string>
-    <string name="model_appearance_system">시스템 설정 따르기</string>
+    <string name="model_appearance_system">시스템 설정 따름</string>
     <string name="model_appearance_obsidian">옵시디언 다크</string>
     <string name="model_appearance_teal">청란 Teal</string>
     <string name="model_appearance_business_light">비즈니스 라이트</string>
@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">서버 응답 데이터를 구문 분석할 수 없습니다</string>
     <string name="model_err_code_fallback">오류 코드 %1$d</string>
     <string name="model_dtmf_target_required">DTMF 톤을 보내려면 대상 SIP 참가자를 지정해야 합니다.</string>
+    <string name="model_ws_mode_meeting_title">회의 모드</string>
+    <string name="model_ws_mode_channel_title">커뮤니티 채널 모드</string>
+    <string name="model_ws_mode_meeting_sub">예약 회의, 즉시 화상 회의실, 기업 조직도 및 AI 회의록</string>
+    <string name="model_ws_mode_channel_sub">상시 서버, 저지연 음성 채널, HD 화면 공유 스테이지 및 DM</string>
+    <string name="model_voice_input_vad">음성 감지</string>
+    <string name="model_voice_input_ptt">눌러서 말하기 (PTT)</string>
+    <string name="model_dnd_15m">15분</string>
+    <string name="model_dnd_1h">1시간</string>
+    <string name="model_dnd_8h">8시간</string>
+    <string name="model_dnd_24h">24시간</string>
+    <string name="model_dnd_until_off">직접 다시 켤 때까지</string>
 </resources>

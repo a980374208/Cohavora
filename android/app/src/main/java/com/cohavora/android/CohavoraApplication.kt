@@ -11,6 +11,9 @@ import com.cohavora.core.media.MeetingRoomEngine
 import com.cohavora.core.model.AppLanguage
 import com.cohavora.core.model.AppLocale
 import com.cohavora.core.model.FloatingDockState
+import com.cohavora.core.model.MeetingRoomUiState
+import com.cohavora.core.model.RoomSessionKey
+import com.cohavora.core.model.WorkspaceMode
 import com.cohavora.core.storage.AppSettingsStore
 import com.cohavora.core.storage.PushRegistrationStore
 import com.cohavora.android.push.PushWakeManager
@@ -18,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,8 +30,39 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private data class MeetingServiceDemand(
+    val session: RoomSessionKey?,
+    val title: String,
+    val micEnabled: Boolean,
+    val camEnabled: Boolean,
+)
+
+// Activity collection stops at onStop. Keep observing terminal states even
+// when no window is started, and retry permitted starts on foreground entry.
+internal suspend fun observeMeetingService(
+    rooms: StateFlow<MeetingRoomUiState>,
+    foreground: StateFlow<Boolean>,
+    languages: Flow<AppLanguage>,
+    sync: (active: Boolean, title: String) -> Unit,
+) {
+    val demand = rooms.map { room ->
+        if (room.isRealMeetingActive) {
+            MeetingServiceDemand(room.sessionKey, room.meetingTitle, room.micEnabled, room.camEnabled)
+        } else null
+    }.distinctUntilChanged()
+    combine(demand, foreground, languages.distinctUntilChanged()) { _, _, _ -> Unit }.collect {
+        // A later join may already have replaced the event waiting on Main.
+        val current = rooms.value
+        sync(current.isRealMeetingActive, if (current.isRealMeetingActive) current.meetingTitle else "")
+    }
+}
+
 class CohavoraApplication : Application() {
     lateinit var settingsStore: AppSettingsStore
+        private set
+
+    @Volatile
+    var activeWorkspaceMode: WorkspaceMode = WorkspaceMode.MEETING
         private set
 
     val pushRegistrationStore: PushRegistrationStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -40,7 +75,7 @@ class CohavoraApplication : Application() {
         get() = mutableStartupReady.value
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val callObserverInstalled = AtomicBoolean(false)
+    private val sessionObserversInstalled = AtomicBoolean(false)
 
     @Volatile
     private var callNotificationController: CallNotificationController? = null
@@ -56,7 +91,7 @@ class CohavoraApplication : Application() {
             meetingEngine = meetingEngine,
             pushRegistrationStore = pushRegistrationStore
         ).also { controller ->
-            installIncomingCallNotificationObserver(controller)
+            installSessionObservers(controller)
             markStartupReady()
             PushWakeManager.onSessionControllerReady(this, controller)
         }
@@ -99,9 +134,13 @@ class CohavoraApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (WorkspaceRestartActivity.isRestartHelperProcess(WorkspaceRestartActivity.currentProcessName())) {
+            return
+        }
         val appVersion = runCatching { BuildConfig.VERSION_NAME }.getOrNull().orEmpty().ifBlank { "1.0.0" }
         CrashEvidenceStore.installAndCollect(this, appVersion)
         settingsStore = AppSettingsStore(this)
+        activeWorkspaceMode = settingsStore.state.value.configuredWorkspaceMode
         if (!settingsStore.hasStoredAppLanguage()) {
             val platformLang = AppLocale.readPlatformPerAppLocale(this)?.let { AppLanguage.coerceSupported(it) }
             if (platformLang != null && platformLang != AppLanguage.System) {
@@ -135,8 +174,13 @@ class CohavoraApplication : Application() {
         callNotificationController?.cancel()
     }
 
-    private fun installIncomingCallNotificationObserver(controller: AppSessionController) {
-        if (!callObserverInstalled.compareAndSet(false, true)) return
+    private fun installSessionObservers(controller: AppSessionController) {
+        if (!sessionObserversInstalled.compareAndSet(false, true)) return
+        appScope.launch {
+            observeMeetingService(meetingEngine.uiState, appInForeground, settingsStore.state.map { it.appLanguage }) { active, title ->
+                MeetingForegroundService.sync(this@CohavoraApplication, active, title)
+            }
+        }
         appScope.launch {
             val notifController = CallNotificationController(
                 context = this@CohavoraApplication,

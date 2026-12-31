@@ -195,6 +195,33 @@ class ContactSnapshotCache internal constructor(
                             .put("phone", c.phone)
                             .put("account", c.account)
                             .put("empNo", c.employeeNo)
+                            .put("intimate", c.isIntimate)
+                            .put("blocked", c.isBlocked)
+                    )
+                }
+            })
+            .put("blockedContacts", JSONArray().apply {
+                snapshot.blockedContacts.forEach { c ->
+                    put(
+                        JSONObject()
+                            .put("id", c.userId)
+                            .put("name", c.name)
+                            .put("short", c.shortName)
+                            .put("dept", c.department)
+                            .put("title", c.title)
+                            .put("group", c.groupId)
+                            .put("groups", JSONArray(c.groupIds))
+                            .put("starred", c.starred)
+                            .put("pmi", c.personalMeetingCode)
+                            .put("email", c.email)
+                            .put("color", c.avatarColorHex)
+                            .put("remark", c.remark)
+                            .put("sig", c.signature)
+                            .put("phone", c.phone)
+                            .put("account", c.account)
+                            .put("empNo", c.employeeNo)
+                            .put("intimate", c.isIntimate)
+                            .put("blocked", true)
                     )
                 }
             })
@@ -214,14 +241,6 @@ class ContactSnapshotCache internal constructor(
             val contacts = ArrayList<ContactUi>(contactsArr.length())
             for (i in 0 until contactsArr.length()) {
                 val c = contactsArr.getJSONObject(i)
-                val gIdsArr = c.optJSONArray("groups")
-                val gIds = mutableListOf<String>()
-                if (gIdsArr != null) {
-                    for (j in 0 until gIdsArr.length()) {
-                        val s = gIdsArr.optString(j)
-                        if (s.isNotEmpty()) gIds.add(s)
-                    }
-                }
                 val gid = c.optString("group", "")
                 val id = c.getString("id")
                 val hasAccountField = c.has("account")
@@ -241,7 +260,7 @@ class ContactSnapshotCache internal constructor(
                         status = PresenceStatus.Offline,
                         statusDetail = PresenceStatus.Offline.label,
                         groupId = gid,
-                        groupIds = if (gIds.isNotEmpty()) gIds else if (gid.isNotEmpty()) listOf(gid) else emptyList(),
+                        groupIds = parseGroupIds(c, gid),
                         starred = c.optBoolean("starred", false),
                         personalMeetingCode = sanitizedPmi,
                         email = sanitizedEmail,
@@ -250,16 +269,71 @@ class ContactSnapshotCache internal constructor(
                         signature = c.optString("sig", ""),
                         phone = c.optString("phone", ""),
                         account = cachedAccount,
-                        employeeNo = cachedEmpNo
+                        employeeNo = cachedEmpNo,
+                        isBlocked = c.optBoolean("blocked", false),
+                        isIntimate = c.optBoolean("intimate", false)
                     )
                 )
+            }
+            val blockedArr = root.optJSONArray("blockedContacts")
+            val blockedContacts = ArrayList<ContactUi>(blockedArr?.length() ?: 0)
+            if (blockedArr != null) {
+                for (i in 0 until blockedArr.length()) {
+                    val c = blockedArr.optJSONObject(i) ?: continue
+                    val id = c.optString("id")
+                    if (id.isEmpty()) continue
+                    val gid = c.optString("group", "")
+                    blockedContacts.add(
+                        ContactUi(
+                            userId = id,
+                            name = c.optString("name"),
+                            shortName = c.optString("short"),
+                            department = c.optString("dept"),
+                            title = c.optString("title"),
+                            status = PresenceStatus.Offline,
+                            statusDetail = PresenceStatus.Offline.label,
+                            groupId = gid,
+                            groupIds = parseGroupIds(c, gid),
+                            starred = c.optBoolean("starred", false),
+                            personalMeetingCode = c.optString("pmi"),
+                            email = c.optString("email"),
+                            avatarColorHex = c.optLong("color", 0xFF0969DA),
+                            remark = c.optString("remark", ""),
+                            signature = c.optString("sig", ""),
+                            phone = c.optString("phone", ""),
+                            account = c.optString("account", ""),
+                            employeeNo = c.optString("empNo", ""),
+                            isBlocked = true,
+                            isIntimate = c.optBoolean("intimate", false)
+                        )
+                    )
+                }
             }
             ContactSnapshotData(
                 serverTimeMs = root.optLong("serverTimeMs", 0L),
                 pendingCount = root.optLong("pendingCount", 0L),
                 contacts = contacts,
-                groups = groups
+                groups = groups,
+                blockedContacts = blockedContacts
             )
+        }
+    }
+
+    private fun parseGroupIds(c: JSONObject, fallbackGroupId: String): List<String> {
+        val gIdsArr = c.optJSONArray("groups")
+        val gIds = mutableListOf<String>()
+        if (gIdsArr != null) {
+            for (j in 0 until gIdsArr.length()) {
+                val s = gIdsArr.optString(j)
+                if (s.isNotEmpty()) gIds.add(s)
+            }
+        }
+        return if (gIds.isNotEmpty()) {
+            gIds
+        } else if (fallbackGroupId.isNotEmpty()) {
+            listOf(fallbackGroupId)
+        } else {
+            emptyList()
         }
     }
 

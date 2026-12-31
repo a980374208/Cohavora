@@ -42,6 +42,17 @@ enum class ShareQualityStatus(val code: Int) {
     }
 }
 
+/** An attempt records that preparation ran, not whether capture is ready. */
+enum class MediaPrepState(val code: Int) {
+    NotStarted(0),
+    SkippedByIntent(1),
+    Attempted(2);
+
+    companion object {
+        fun fromCode(code: Int): MediaPrepState = entries.first { it.code == code }
+    }
+}
+
 data class MediaIntentSnapshot(
     val sessionGeneration: Long = 0L,
     val reconnectPolicy: ReconnectMediaPolicy = ReconnectMediaPolicy.PreserveIntent,
@@ -65,7 +76,13 @@ data class MediaIntentSnapshot(
     val shareQualityStatus: ShareQualityStatus = ShareQualityStatus.Idle,
     val preferredCameraId: String = "",
     val selectedCameraId: String = "",
-    val staleEventCount: Int = 0
+    val staleEventCount: Int = 0,
+    val micPrepState: MediaPrepState = MediaPrepState.NotStarted,
+    val camPrepState: MediaPrepState = MediaPrepState.NotStarted,
+    val micMuteRevision: Long = 0L,
+    val appliedMicMuteRevision: Long = 0L,
+    val camMuteRevision: Long = 0L,
+    val appliedCamMuteRevision: Long = 0L,
 )
 
 data class MediaIntentTransition(
@@ -79,6 +96,12 @@ interface MediaIntentDriver : AutoCloseable {
 
     fun reset()
     fun snapshot(): MediaIntentSnapshot
+
+    fun markPrepState(sessionGeneration: Long, isVideo: Boolean, state: MediaPrepState): MediaIntentTransition =
+        error("Media intent preparation reporting is unavailable")
+
+    fun onMuteApplied(sessionGeneration: Long, isVideo: Boolean, revision: Long): MediaIntentTransition =
+        error("Media intent acknowledgement is unavailable")
 
     fun beginSession(
         sessionGeneration: Long,

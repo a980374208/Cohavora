@@ -411,6 +411,9 @@ data class MeetingLiveTickerUi(
     val qosMetrics: MeetingQosMetrics = MeetingQosMetrics()
 )
 
+/** Process-local identity for a single join, including retries of the same meeting ID. */
+class RoomSessionKey
+
 data class MeetingRoomUiState(
     val meetingId: String = "",
     val meetingTitle: String = AppStrings.get(S.model_default_meeting_title),
@@ -449,6 +452,7 @@ data class MeetingRoomUiState(
     val qosMetrics: MeetingQosMetrics = MeetingQosMetrics(),
     val activeScreenShareTrackKey: String? = null,
     val activeScreenShareSize: VideoFrameSize? = null,
+    val remoteVideoSizes: Map<String, VideoFrameSize> = emptyMap(),
     val localRecordingActive: Boolean = false,
     val localRecordingSeconds: Long = 0L,
     val localRecordingSummary: String? = null,
@@ -471,7 +475,8 @@ data class MeetingRoomUiState(
     val systemNetworkHint: SystemNetworkHint = SystemNetworkHint.None,
     val localIsHost: Boolean = false,
     val allMutedByHost: Boolean = false,
-    val spotlightParticipantId: String? = null
+    val spotlightParticipantId: String? = null,
+    val sessionKey: RoomSessionKey? = null
 ) {
     val isRealMeetingActive: Boolean
         get() = connectionState in setOf(
@@ -502,6 +507,14 @@ enum class ChatTransferStatus {
     Cancelled
 }
 
+/** The sender can finish publishing before its local copy is ready. */
+enum class ChatAttachmentCacheStatus {
+    None,
+    Pending,
+    Available,
+    Failed
+}
+
 data class ChatMessageUi(
     val id: String,
     val senderName: String,
@@ -521,7 +534,8 @@ data class ChatMessageUi(
     val attachmentSequence: Long = 0L,
     val displayOrder: Long = 0L,
     val recipientIdentity: String = "",
-    val recipientName: String = ""
+    val recipientName: String = "",
+    val attachmentCacheStatus: ChatAttachmentCacheStatus = ChatAttachmentCacheStatus.None
 )
 
 data class CopilotActionItemUi(

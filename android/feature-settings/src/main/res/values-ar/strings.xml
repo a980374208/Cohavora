@@ -715,4 +715,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">ثابت على أسطح معتمة في الوضع البسيط؛ يسري مع المؤثرات الديناميكية</string>
     <string name="settings_search_panel_opacity_title">عتامة اللوحة</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">ضبط شفافية البطاقات الزجاجية والرؤوس وحقول الإدخال وشريط التنقل (40%–100%)</string>
+    <string name="settings_ws_back_cd">رجوع</string>
+    <string name="settings_ws_restart_pending">بانتظار إعادة التشغيل</string>
+    <string name="settings_ws_mode_title">وضع مساحة عمل التطبيق</string>
+    <string name="settings_ws_mode_search_sub">التبديل بين وضع الاجتماع ووضع قنوات المجتمع (يُطبّق بعد إعادة التشغيل)</string>
+    <string name="settings_ws_mode_select_hint">اختر وضع مساحة العمل عند بدء التطبيق</string>
+    <string name="settings_ws_mode_active_process">النشط: %1$s</string>
+    <string name="settings_ws_mode_active_badge">نشط</string>
+    <string name="settings_ws_mode_restart_notice">تم الضبط على «%1$s». أعد تشغيل التطبيق للتطبيق؛ سيتم فصل الاجتماعات أو القنوات الصوتية النشطة بأمان أولاً.</string>
+    <string name="settings_ws_mode_restart_btn">إعادة تشغيل التطبيق الآن</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
+    <string name="settings_channel_show_camera_btn_title">إظهار زر الكاميرا في لوحة القناة الصوتية</string>
+    <string name="settings_channel_show_camera_btn_sub">يكون الزر مخفيًا تلقائيًا في وضع القناة. أظهره لتشغيل الكاميرا أو إيقافها من اللوحة.</string>
 </resources>

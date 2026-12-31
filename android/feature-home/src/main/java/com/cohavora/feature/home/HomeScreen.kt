@@ -161,6 +161,46 @@ import kotlinx.coroutines.delay
 
 private enum class HomeSheet { Join, WirelessShare, Schedule, MeetingDetail, ProfileEdit, Assistant, ActiveSessions }
 
+class ScheduledMeetingChanges(
+    val title: String?,
+    val delayMinutes: Int?,
+    val durationMinutes: Int?,
+    val password: String?,
+    val repeatType: String?,
+    val inviteeUserIds: List<String>?
+)
+
+// Capture the controls as first displayed. Recomputing the delay on save moves the meeting.
+internal class ScheduleEditBaseline(
+    private val title: String,
+    private val delayMinutes: String,
+    private val durationMinutes: String,
+    private val repeatType: String,
+    private val inviteeUserIds: List<String>
+) : java.io.Serializable {
+    fun changes(
+        newTitle: String,
+        newDelay: String,
+        newDuration: String,
+        editedPassword: String?,
+        newRepeat: String,
+        newInvitees: List<String>
+    ): ScheduledMeetingChanges? {
+        val changes = ScheduledMeetingChanges(
+            newTitle.trim().takeIf { it != title.trim() },
+            newDelay.takeIf { it != delayMinutes }?.toIntOrNull()?.takeIf { it > 0 },
+            newDuration.takeIf { it != durationMinutes }?.toIntOrNull()?.coerceIn(15, 240),
+            editedPassword,
+            newRepeat.takeIf { it != repeatType },
+            newInvitees.takeIf { it != inviteeUserIds }?.toList()
+        )
+        return changes.takeUnless {
+            it.title == null && it.delayMinutes == null && it.durationMinutes == null &&
+                it.password == null && it.repeatType == null && it.inviteeUserIds == null
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
@@ -212,15 +252,7 @@ fun HomeScreen(
         e2eeRequired: Boolean
     ) -> Unit = { _, _, _, _, _, _, _ -> },
     onInspectMeeting: (meetingId: String) -> Unit = {},
-    onUpdateMeeting: (
-        meetingId: String,
-        title: String,
-        delayMinutes: Int,
-        durationMinutes: Int,
-        password: String,
-        repeatType: String,
-        inviteeUserIds: List<String>
-    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onUpdateMeeting: (meetingId: String, changes: ScheduledMeetingChanges) -> Unit = { _, _ -> },
     onCancelMeeting: (meetingId: String) -> Unit = {},
     onUpdateProfile: (nickname: String, signature: String, email: String, phone: String) -> Unit = { _, _, _, _ -> },
     onOpenShare: () -> Unit = {},
@@ -354,6 +386,8 @@ fun HomeScreen(
     var scheduleE2ee by rememberSaveable { mutableStateOf(defaultE2eeEnabled) }
     var showInviteePicker by rememberSaveable { mutableStateOf(false) }
     var editingMeetingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editBaseline by rememberSaveable { mutableStateOf<ScheduleEditBaseline?>(null) }
+    var schedulePwdEdited by rememberSaveable { mutableStateOf(false) }
     var inspectedMeetingId by rememberSaveable { mutableStateOf<String?>(null) }
     var cancelConfirmMeetingId by rememberSaveable { mutableStateOf<String?>(null) }
     var profileNick by rememberSaveable { mutableStateOf("") }
@@ -419,6 +453,8 @@ fun HomeScreen(
             showLocalToast(AppStrings.get(S.home_guest_schedule_requires_account))
         } else {
             editingMeetingId = null
+            editBaseline = null
+            schedulePwdEdited = false
             scheduleTitle = AppStrings.get(S.home_default_schedule_title)
             scheduleDelayMin = "30"
             scheduleDurationMin = "45"
@@ -442,6 +478,10 @@ fun HomeScreen(
         schedulePwd = item.password
         scheduleRepeatType = item.repeatType.ifBlank { "None" }
         scheduleInviteeIds = item.inviteeUserIds
+        editBaseline = ScheduleEditBaseline(
+            scheduleTitle, scheduleDelayMin, scheduleDurationMin, scheduleRepeatType, scheduleInviteeIds.toList()
+        )
+        schedulePwdEdited = false
         scheduleE2ee = item.e2eeState == E2eePolicyState.ENABLED
         showInviteePicker = item.inviteeUserIds.isNotEmpty()
         activeSheet = HomeSheet.Schedule
@@ -1229,7 +1269,10 @@ fun HomeScreen(
                         )
                         OutlinedTextField(
                             value = schedulePwd,
-                            onValueChange = { schedulePwd = it },
+                            onValueChange = {
+                                schedulePwd = it
+                                schedulePwdEdited = true
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text(tr(S.home_schedule_password_label)) },
                             singleLine = true,
@@ -1345,16 +1388,21 @@ fun HomeScreen(
                         CohavoraPrimaryButton(
                             text = if (isEditing) tr(S.home_save_changes_btn) else tr(S.home_submit_schedule_btn),
                             onClick = {
-                                val delay = scheduleDelayMin.toIntOrNull()?.coerceAtLeast(1) ?: 30
-                                val dur = scheduleDurationMin.toIntOrNull()?.coerceIn(15, 240) ?: 45
                                 val targetEditId = editingMeetingId
                                 activeSheet = null
                                 editingMeetingId = null
                                 if (targetEditId != null) {
-                                    onUpdateMeeting(targetEditId, scheduleTitle, delay, dur, schedulePwd, scheduleRepeatType, scheduleInviteeIds)
+                                    editBaseline?.changes(
+                                        scheduleTitle, scheduleDelayMin, scheduleDurationMin,
+                                        schedulePwd.takeIf { schedulePwdEdited }, scheduleRepeatType, scheduleInviteeIds
+                                    )?.let { onUpdateMeeting(targetEditId, it) }
+                                    editBaseline = null
                                 } else {
+                                    val delay = scheduleDelayMin.toIntOrNull()?.coerceAtLeast(1) ?: 30
+                                    val dur = scheduleDurationMin.toIntOrNull()?.coerceIn(15, 240) ?: 45
                                     onBookMeeting(scheduleTitle, delay, dur, schedulePwd, scheduleRepeatType, scheduleInviteeIds, scheduleE2ee)
                                 }
+                                schedulePwd = ""
                             },
                             modifier = Modifier.fillMaxWidth()
                         )

@@ -147,6 +147,8 @@
     <string name="settings_camera_lens_sub">Switch between front selfie camera and rear main camera</string>
     <string name="settings_cam_mirror_title">Mirror local preview</string>
     <string name="settings_cam_mirror_sub">Applies only to local front preview; remote viewers see normal video</string>
+    <string name="settings_channel_show_camera_btn_title">Show camera button in voice channel console</string>
+    <string name="settings_channel_show_camera_btn_sub">Hidden by default in Channel Mode; enable to toggle camera in the voice console</string>
     <string name="settings_video_codec_section">Video Encoding (MediaCodec / NativeFramePainter)</string>
     <string name="settings_video_codec_title">Hardware encoder preference</string>
     <string name="settings_select_btn">Select</string>
@@ -740,4 +742,16 @@
     <string name="settings_fx_panel_opacity_simple_hint">Fixed to opaque surfaces in Simple mode; takes effect with dynamic effects</string>
     <string name="settings_search_panel_opacity_title">Panel Opacity</string>
     <string name="settings_search_panel_opacity_sub" formatted="false">Adjust translucency of glass cards, headers, inputs, and navigation bar (40%–100%)</string>
+
+    <!-- Workspace mode settings -->
+    <string name="settings_ws_back_cd">Back</string>
+    <string name="settings_ws_restart_pending">Restart pending</string>
+    <string name="settings_ws_mode_title">Application Workspace Mode</string>
+    <string name="settings_ws_mode_search_sub">Switch between Meeting Mode and Channel Mode (takes effect on restart)</string>
+    <string name="settings_ws_mode_select_hint">Select client startup workspace mode</string>
+    <string name="settings_ws_mode_active_process">Active: %1$s</string>
+    <string name="settings_ws_mode_active_badge">Active</string>
+    <string name="settings_ws_mode_restart_notice">Configured to \'%1$s\'. Restart the app to apply; active meetings or voice channels will disconnect cleanly first.</string>
+    <string name="settings_ws_mode_restart_btn">Restart App Now</string>
+    <string name="settings_ws_mode_summary_pending">● %1$s (%2$s)</string>
 </resources>

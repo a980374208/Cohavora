@@ -180,4 +180,17 @@
     <string name="model_err_parse_failed">无法解析服务器返回的数据</string>
     <string name="model_err_code_fallback">错误码 %1$d</string>
     <string name="model_dtmf_target_required">发送 DTMF 拨号音须指定单个 SIP 参会端。</string>
+
+    <!-- Workspace mode, channel voice input, and DND durations -->
+    <string name="model_ws_mode_meeting_title">会议模式</string>
+    <string name="model_ws_mode_channel_title">频道模式</string>
+    <string name="model_ws_mode_meeting_sub">日程排期、快速视频入会、企业组织通讯录与 AI 会议纪要</string>
+    <string name="model_ws_mode_channel_sub">常驻服务器、低延迟开黑语音频道、高清屏幕共享舞台与好友私信</string>
+    <string name="model_voice_input_vad">语音感应</string>
+    <string name="model_voice_input_ptt">按住说话 PTT</string>
+    <string name="model_dnd_15m">15 分钟</string>
+    <string name="model_dnd_1h">1 小时</string>
+    <string name="model_dnd_8h">8 小时</string>
+    <string name="model_dnd_24h">24 小时</string>
+    <string name="model_dnd_until_off">直到手动关闭</string>
 </resources>

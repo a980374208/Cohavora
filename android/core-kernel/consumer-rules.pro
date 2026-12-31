@@ -9,6 +9,7 @@
 -keep class com.cohavora.kernel.MeetingCatalogNative { *; }
 -keep class com.cohavora.kernel.PresenceWatchNative { *; }
 -keep class com.cohavora.kernel.UserEventRetryNative { *; }
+-keep class com.cohavora.kernel.GuildPolicyNative { *; }
 -keep interface com.cohavora.kernel.CohavoraKernelBridge$* { *; }
 -keep class * implements com.cohavora.kernel.CohavoraKernelBridge$TlsVerifier {
     boolean verifyServerChain(java.lang.String, byte[][]);

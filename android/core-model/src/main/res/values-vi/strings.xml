@@ -160,4 +160,15 @@
     <string name="model_err_parse_failed">Không thể phân tích dữ liệu phản hồi từ máy chủ</string>
     <string name="model_err_code_fallback">Mã lỗi %1$d</string>
     <string name="model_dtmf_target_required">Cần chỉ định người tham gia SIP đích để gửi âm DTMF.</string>
+    <string name="model_ws_mode_meeting_title">Chế độ Cuộc họp</string>
+    <string name="model_ws_mode_channel_title">Chế độ Kênh cộng đồng</string>
+    <string name="model_ws_mode_meeting_sub">Cuộc họp theo lịch, phòng video tức thì, danh bạ doanh nghiệp &amp; biên bản AI</string>
+    <string name="model_ws_mode_channel_sub">Máy chủ thường trực, kênh thoại độ trễ thấp, sân khấu chia sẻ HD &amp; DM</string>
+    <string name="model_voice_input_vad">Kích hoạt giọng nói</string>
+    <string name="model_voice_input_ptt">Nhấn để nói (PTT)</string>
+    <string name="model_dnd_15m">15 phút</string>
+    <string name="model_dnd_1h">1 giờ</string>
+    <string name="model_dnd_8h">8 giờ</string>
+    <string name="model_dnd_24h">24 giờ</string>
+    <string name="model_dnd_until_off">Cho đến khi tôi bật lại</string>
 </resources>
