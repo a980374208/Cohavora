@@ -642,15 +642,32 @@ jobs:
         env:
           BUILD_MODE: ${{ steps.config.outputs.build_mode }}
           HVIGOR_BUILD_MODE: ${{ steps.config.outputs.hvigor_build_mode }}
-          COHAVORA_OHOS_STORE_PASSWORD: ${{ secrets.COHAVORA_OHOS_STORE_PASSWORD }}
-          COHAVORA_OHOS_KEY_ALIAS: ${{ secrets.COHAVORA_OHOS_KEY_ALIAS }}
-          COHAVORA_OHOS_KEY_PASSWORD: ${{ secrets.COHAVORA_OHOS_KEY_PASSWORD }}
-          COHAVORA_OHOS_SIGN_ALG: ${{ vars.COHAVORA_OHOS_SIGN_ALG }}
+          COHAVORA_OHOS_STORE_PASSWORD: ${{ steps.config.outputs.build_mode == 'release' && secrets.COHAVORA_OHOS_STORE_PASSWORD || '' }}
+          COHAVORA_OHOS_KEY_ALIAS: ${{ steps.config.outputs.build_mode == 'release' && secrets.COHAVORA_OHOS_KEY_ALIAS || '' }}
+          COHAVORA_OHOS_KEY_PASSWORD: ${{ steps.config.outputs.build_mode == 'release' && secrets.COHAVORA_OHOS_KEY_PASSWORD || '' }}
+          COHAVORA_OHOS_SIGN_ALG: ${{ steps.config.outputs.build_mode == 'release' && vars.COHAVORA_OHOS_SIGN_ALG || '' }}
           COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX: ${{ vars.COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX }}
         run: |
           set -euo pipefail
           cd harmony
           "$OHPM_BIN" install --all
+          if [ "$BUILD_MODE" != "release" ]; then
+            unset \
+              COHAVORA_OHOS_STORE_FILE \
+              COHAVORA_OHOS_STORE_PASSWORD \
+              COHAVORA_OHOS_KEY_ALIAS \
+              COHAVORA_OHOS_KEY_PASSWORD \
+              COHAVORA_OHOS_PROFILE \
+              COHAVORA_OHOS_CERTPATH \
+              COHAVORA_OHOS_SIGN_ALG \
+              COHAVORA_OHOS_EXTERNAL_SIGN
+            pubkey_trimmed="$(printf '%s' "${COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX:-}" | tr -d '[:space:]')"
+            if [[ ! "$pubkey_trimmed" =~ ^[0-9a-fA-F]{64}$ ]] || [[ "$pubkey_trimmed" =~ ^0{64}$ ]]; then
+              unset COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX
+            else
+              export COHAVORA_OHOS_UPDATE_PUBLIC_KEY_HEX="$pubkey_trimmed"
+            fi
+          fi
           if [ "$BUILD_MODE" = "unsigned-release" ]; then
             export COHAVORA_OHOS_ALLOW_LOCAL_UNSIGNED_RELEASE=1
           elif [ "$BUILD_MODE" = "release" ]; then
