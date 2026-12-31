@@ -22,6 +22,7 @@ inline constexpr int64_t kWsRetryInitialMs = 500;
 inline constexpr int64_t kWsRetryMaximumMs = 30000;
 inline constexpr size_t kMaxFixedPresenceWatchIds = 500;
 inline constexpr size_t kMaxViewportPresenceWatchIds = 200;
+inline constexpr size_t kMaxGuildWatchIds = 200;
 
 enum class EventStreamState : int32_t {
     Disconnected = 0,
@@ -63,6 +64,15 @@ enum class EventStreamFrameType : int32_t {
     CallTimeout = 14,
     SessionDevicesChanged = 15,
     CallHandledElsewhere = 16,
+    GuildJoined = 17,
+    GuildLeft = 18,
+    GuildStructureUpdated = 19,
+    GuildMemberRoleUpdated = 20,
+    GuildVoiceStateUpdated = 21,
+    ChannelMessageCreated = 22,
+    ChannelMessageUpdated = 23,
+    ChannelMessageDeleted = 24,
+    DmMessageCreated = 25,
 };
 
 struct ParsedEventFrame {
@@ -93,6 +103,7 @@ EventStreamAuthFailureKind ClassifyEventStreamAuthFailure(
     uint32_t http_status,
     std::string_view handshake_detail) noexcept;
 std::string BuildCallAcceptedAckFrameJson(std::string_view call_id);
+std::string BuildGuildWatchFrameJson(const std::vector<std::string>& guild_ids);
 
 struct WsConnectRequest {
     uint64_t connection_id = 0;
@@ -141,6 +152,7 @@ public:
 
     void SendPresenceWatch(const std::vector<std::string>* fixed_user_ids,
                            const std::vector<std::string>* viewport_user_ids);
+    void SendGuildWatch(const std::vector<std::string>& guild_ids);
 
     void AckEventDelivered(int64_t seq);
 
@@ -169,6 +181,7 @@ private:
     void DispatchParsedFrame(const ParsedEventFrame& frame);
     void SendPingFrame();
     void SendCachedPresenceWatch();
+    void SendCachedGuildWatch();
     void ArmTimer(TimerKind kind, int32_t delay_ms);
     void CancelTimerKind(TimerKind kind);
     void CancelAllTimers();
@@ -191,6 +204,8 @@ private:
     std::vector<std::string> cached_fixed_watch_;
     bool has_viewport_watch_ = false;
     std::vector<std::string> cached_viewport_watch_;
+    bool has_guild_watch_ = false;
+    std::vector<std::string> cached_guild_watch_;
 
     uint64_t next_timer_id_ = 0;
     uint64_t op_serial_ = 0;

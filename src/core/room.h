@@ -347,6 +347,12 @@ public:
     std::shared_ptr<LocalParticipant> local_participant() const;
     std::map<std::string, std::shared_ptr<RemoteParticipant>> remote_participants() const;
     std::shared_ptr<RemoteParticipant> remote_participant(const std::string& identity) const;
+    // Capture the exact callback object, never a replacement with the same identity.
+    ParticipantTicket remote_participant_ticket(const std::shared_ptr<RemoteParticipant>& participant) const;
+    bool has_remote_participant(const std::string& identity, const std::string& sid) const;
+    // After full restart, find the publication to which this exact stream was restored.
+    std::shared_ptr<RemoteDataTrack> remote_data_track_for_stream(
+        const std::shared_ptr<DataTrackStream>& stream) const;
     std::shared_ptr<const proto::JoinResponse> join_response() const;
     std::vector<std::string> enabled_publish_codecs() const;
     RoomInfo room_info() const;
@@ -963,6 +969,7 @@ private:
         bool settings_dirty = false;
         bool in_flight = false;
         std::shared_ptr<SubscriptionTelemetryOperation> telemetry_operation;
+        MediaBindingTicket resized_camera;
     };
     struct SubscriptionSyncSnapshot {
         uint64_t logical_session = 0;
@@ -999,6 +1006,8 @@ private:
         telemetry::OperationOutcome outcome);
     void CancelPendingSubscriptionUpdateLocked(const SubscriptionIntentKey& key);
     void ScheduleSubscriptionDrainLocked();
+    void ScheduleCameraKeyFrameLocked(const SubscriptionIntentKey& key,
+                                      const PendingSubscriptionUpdate& update);
     asio::awaitable<void> DrainSubscriptionUpdates(
         uint64_t logical_session,
         uint64_t sender_operation,
@@ -1202,6 +1211,7 @@ private:
 
     struct ReconnectRemoteDataSubRecord {
         std::string publisher_identity;
+        std::string publisher_sid;
         std::string track_name;
         std::string previous_sid;
         std::optional<uint32_t> target_fps;
@@ -1567,12 +1577,15 @@ private:
     asio::awaitable<DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>>
     SubscribeRemoteDataTrackAsync(std::string track_sid,
                                   DataTrackSubscribeOptions options,
-                                  uint64_t generation);
+                                  uint64_t generation,
+                                  std::weak_ptr<RemoteDataTrackEntry> source);
     DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>
     SubscribeRemoteDataTrackSync(const std::string& track_sid,
                                  const DataTrackSubscribeOptions& options,
-                                 uint64_t generation);
-    void OnDataTrackStreamClosed(const std::string& track_sid, uint64_t generation);
+                                 uint64_t generation,
+                                 std::weak_ptr<RemoteDataTrackEntry> source);
+    void OnDataTrackStreamClosed(const std::string& track_sid, uint64_t generation,
+                                 const std::weak_ptr<RemoteDataTrackEntry>& source);
     void HandlePublishDataTrackResponse(const proto::PublishDataTrackResponse& resp,
                                         uint64_t event_generation);
     void HandleUnpublishDataTrackResponse(const proto::UnpublishDataTrackResponse& resp,
@@ -1781,10 +1794,11 @@ private:
 
 private:
     // Protected by room_mutex_ together with the native generation check.
-    std::unique_ptr<IncomingDataStreamAssembler> incoming_data_streams_ =
-        std::make_unique<IncomingDataStreamAssembler>();
     std::shared_ptr<DataStreamReaderBudget> incoming_reader_budget_ =
         std::make_shared<DataStreamReaderBudget>();
+    std::unique_ptr<IncomingDataStreamAssembler> incoming_data_streams_ =
+        std::make_unique<IncomingDataStreamAssembler>(
+            IncomingDataStreamAssembler::Limits{}, incoming_reader_budget_);
     template <typename Reader> struct IncomingReader {
         std::shared_ptr<Reader> reader;
         EncryptionType encryption_type;

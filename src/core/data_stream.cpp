@@ -132,14 +132,30 @@ void DataStreamReaderBudget::ReleaseReader() {
     if (active_readers_ > 0) --active_readers_;
 }
 
+bool DataStreamReaderBudget::TryReserveLocked(size_t &pool, size_t bytes) {
+    if (bytes > limits_.max_buffered_bytes - buffered_bytes_ - assembly_bytes_) return false;
+    pool += bytes;
+    return true;
+}
+
 bool DataStreamReaderBudget::TryReserveBuffered(size_t bytes) {
     std::lock_guard lock(mutex_);
-    if (bytes > limits_.max_buffered_bytes -
-                    std::min(buffered_bytes_, limits_.max_buffered_bytes)) {
-        return false;
-    }
-    buffered_bytes_ += bytes;
-    return true;
+    return TryReserveLocked(buffered_bytes_, bytes);
+}
+
+bool DataStreamReaderBudget::TryReserveAssembly(size_t bytes) {
+    std::lock_guard lock(mutex_);
+    return TryReserveLocked(assembly_bytes_, bytes);
+}
+
+void DataStreamReaderBudget::ReleaseAssembly(size_t bytes) {
+    std::lock_guard lock(mutex_);
+    assembly_bytes_ -= std::min(bytes, assembly_bytes_);
+}
+
+size_t DataStreamReaderBudget::retained_bytes() const {
+    std::lock_guard lock(mutex_);
+    return buffered_bytes_ + assembly_bytes_;
 }
 
 void DataStreamReaderBudget::ReleaseBuffered(size_t bytes) {

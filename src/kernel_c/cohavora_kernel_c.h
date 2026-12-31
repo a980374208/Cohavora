@@ -333,6 +333,27 @@ typedef struct cohavora_remote_media_callbacks {
         void* user_data);
 } cohavora_remote_media_callbacks;
 
+/* Catalog v2 binds each publication to its original participant instance.
+ * All views and strings are borrowed until on_catalog_changed returns. */
+typedef struct cohavora_remote_publication_view_v2 {
+    cohavora_remote_publication_view common;
+    const char* participant_sid;
+} cohavora_remote_publication_view_v2;
+
+typedef struct cohavora_remote_media_callbacks_v2 {
+    uint32_t struct_size;
+    void* user_data;
+    void (*on_plan_applied)(
+        const cohavora_remote_media_plan_result* result,
+        void* user_data);
+    void (*on_catalog_changed)(
+        uint64_t native_room_generation,
+        uint64_t catalog_revision,
+        const cohavora_remote_publication_view_v2* publications,
+        size_t publication_count,
+        void* user_data);
+} cohavora_remote_media_callbacks_v2;
+
 typedef struct cohavora_platform_identity {
     const char* os;
     const char* os_version;
@@ -730,6 +751,25 @@ typedef struct cohavora_room_media_callbacks {
         void* user_data);
 } cohavora_room_media_callbacks;
 
+/* Same frame ownership as v1. All strings are borrowed until return.
+ * participant_sid comes from the subscription and never changes in flight. */
+typedef struct cohavora_room_media_callbacks_v2 {
+    uint32_t struct_size;
+    void* user_data;
+    void (*on_remote_track_subscribed)(
+        const char* participant_identity, const char* participant_sid,
+        const char* track_sid, int32_t kind, int32_t source, void* user_data);
+    void (*on_remote_track_unsubscribed)(
+        const char* participant_identity, const char* participant_sid,
+        const char* track_sid, int32_t kind, void* user_data);
+    void (*on_remote_video_frame)(
+        const char* participant_identity, const char* participant_sid,
+        const char* track_sid, cohavora_video_frame* frame, void* user_data);
+    void (*on_remote_audio_frame)(
+        const char* participant_identity, const char* participant_sid,
+        const char* track_sid, const cohavora_audio_frame_view* frame, void* user_data);
+} cohavora_room_media_callbacks_v2;
+
 /* Data packets, text streams, and independent DataTracks */
 typedef struct cohavora_data_publish_options {
     uint32_t struct_size;
@@ -780,6 +820,19 @@ typedef void (*cohavora_remote_data_track_closed_fn)(
     cohavora_status status,
     const char* safe_detail,
     void* user_data);
+
+/* Borrowed callback values. subscription_id is nonzero and identifies a single
+ * subscription, including when different streams use the same track SID. */
+typedef void (*cohavora_remote_data_track_frame_v2_fn)(
+    const char* participant_identity, const char* participant_sid,
+    const char* track_sid, uint64_t subscription_id,
+    const uint8_t* payload, size_t payload_len,
+    uint8_t has_user_timestamp, uint64_t user_timestamp, void* user_data);
+
+typedef void (*cohavora_remote_data_track_closed_v2_fn)(
+    const char* participant_identity, const char* participant_sid,
+    const char* track_sid, uint64_t subscription_id,
+    cohavora_status status, const char* safe_detail, void* user_data);
 
 typedef struct cohavora_room_data_callbacks {
     uint32_t struct_size;
@@ -846,6 +899,45 @@ typedef struct cohavora_room_data_callbacks_v2 {
     cohavora_room_data_callbacks common;
     cohavora_data_received_v2_fn on_data_received;
 } cohavora_room_data_callbacks_v2;
+
+/* Same lifetimes and lengths as v2. The SID is the instance bound by Room
+ * at receipt. Server packets have an empty SID. Unresolved senders confer
+ * no authority, even if the transport supplied a non-empty SID. */
+typedef void (*cohavora_data_received_v3_fn)(
+    uint32_t origin, const char* identity, size_t identity_len,
+    const char* participant_sid, size_t participant_sid_len,
+    const char* topic, size_t topic_len, const uint8_t* payload, size_t payload_len,
+    void* user_data);
+
+typedef void (*cohavora_text_stream_received_v3_fn)(
+    const char* participant_identity, const char* participant_sid,
+    const char* topic, const char* stream_id, const char* text, size_t text_len, void* user_data);
+
+/* speaker_sid identifies the transcribed speaker, not the publishing agent.
+ * System or unbound speech may have no participant SID. */
+typedef void (*cohavora_transcription_segment_v3_fn)(
+    const char* speaker_identity, const char* speaker_sid,
+    const char* segment_id, const char* text, const char* source_text, const char* language,
+    int64_t timestamp_ms, uint8_t is_final, uint8_t is_translated, void* user_data);
+
+typedef void (*cohavora_remote_data_track_published_v3_fn)(
+    const char* participant_identity, const char* participant_sid,
+    const char* track_sid, const char* track_name, uint8_t uses_e2ee, void* user_data);
+
+typedef void (*cohavora_remote_data_track_unpublished_v3_fn)(
+    const char* participant_identity, const char* participant_sid,
+    const char* track_sid, void* user_data);
+
+typedef struct cohavora_room_data_callbacks_v3 {
+    uint32_t struct_size;
+    cohavora_room_data_callbacks common; /* Same initialization rules as v2. */
+    cohavora_data_received_v3_fn on_data_received;
+    /* Leave the corresponding common callbacks NULL for each v3 opt-in. */
+    cohavora_text_stream_received_v3_fn on_text_stream_received;
+    cohavora_transcription_segment_v3_fn on_transcription_segment;
+    cohavora_remote_data_track_published_v3_fn on_remote_data_track_published;
+    cohavora_remote_data_track_unpublished_v3_fn on_remote_data_track_unpublished;
+} cohavora_room_data_callbacks_v3;
 
 /* LiveKit RPC */
 typedef struct cohavora_rpc_invocation {
@@ -1014,6 +1106,9 @@ COHAVORA_KERNEL_C_API cohavora_connection_state cohavora_room_connection_state(
     const cohavora_room* room);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_visit_participants_v3(
     const cohavora_room* room, cohavora_participant_visitor_v3_fn visit, void* user_data);
+/* Instantaneous exact match for a queued remote event. Returns 0 on error. */
+COHAVORA_KERNEL_C_API uint8_t cohavora_room_has_remote_participant_v1(
+    const cohavora_room* room, const char* participant_identity, const char* participant_sid);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_get_sid(
     const cohavora_room* room,
     char* out_buf,
@@ -1072,6 +1167,10 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_configure_remote_media_plan(
     cohavora_room* room,
     const cohavora_remote_media_plan_config* config,
     const cohavora_remote_media_callbacks* callbacks);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_configure_remote_media_plan_v2(
+    cohavora_room* room,
+    const cohavora_remote_media_plan_config* config,
+    const cohavora_remote_media_callbacks_v2* callbacks);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_update_remote_media_plan_budget(
     cohavora_room* room,
     uint32_t video_budget,
@@ -1205,6 +1304,8 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_encoded_video_source_create(
     int32_t height,
     const char* codec,
     cohavora_video_source** out_source);
+/* OK is local admission only. QUEUE_FULL or INVALID_STATE means the
+ * subscribed RTC path needs a fresh key frame. Poll encoder feedback. */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_encoded_video_source_push(
     cohavora_video_source* source,
     const cohavora_encoded_video_packet* packet);
@@ -1239,9 +1340,17 @@ typedef void (*cohavora_remote_voice_activity_fn)(
     uint8_t speaking,
     void* user_data);
 
+typedef void (*cohavora_remote_voice_activity_v2_fn)(
+    const char* participant_identity, const char* participant_sid,
+    const char* track_sid, uint8_t speaking, void* user_data);
+
+/* Setting either version replaces the other. NULL clears both versions. */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_media_callbacks(
     cohavora_room* room,
     const cohavora_room_media_callbacks* callbacks);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_media_callbacks_v2(
+    cohavora_room* room,
+    const cohavora_room_media_callbacks_v2* callbacks);
 /* Gates per-frame on_remote_audio_frame PCM delivery in C++ core. Defaults to 1
  * (enabled) for backward compatibility; mobile hosts disable during ordinary
  * playback and enable on demand when transcription or JVM recording is active. */
@@ -1253,6 +1362,10 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_remote_audio_pcm_enabled
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_remote_voice_activity_callback(
     cohavora_room* room,
     cohavora_remote_voice_activity_fn on_voice_activity,
+    void* user_data);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_remote_voice_activity_callback_v2(
+    cohavora_room* room,
+    cohavora_remote_voice_activity_v2_fn on_voice_activity,
     void* user_data);
 /* Attaches a cohavora_recorder handle directly to remote room audio tracks so PCM
  * frames are fed in C++ without crossing FFI/Swift. Pass NULL to detach. */
@@ -1289,14 +1402,20 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_audio_output_muted(
     cohavora_room* room, uint8_t muted);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_is_audio_output_muted(
     cohavora_room* room, uint8_t* out_muted);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_participant_volume(
+    cohavora_room* room, const char* participant_identity, double volume);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_participant_muted(
+    cohavora_room* room, const char* participant_identity, uint8_t muted);
 
 /* Data packets, text streams, and DataTracks */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_data_callbacks(
     cohavora_room* room,
     const cohavora_room_data_callbacks* callbacks);
-/* Replaces either registration atomically. NULL clears both. Extend by new versions only. */
+/* Replaces any data registration atomically. NULL clears all versions. */
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_data_callbacks_v2(
     cohavora_room* room, const cohavora_room_data_callbacks_v2* callbacks);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_set_data_callbacks_v3(
+    cohavora_room* room, const cohavora_room_data_callbacks_v3* callbacks);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_room_publish_data(
     cohavora_room* room,
     const cohavora_data_publish_options* options,
@@ -1341,6 +1460,21 @@ COHAVORA_KERNEL_C_API cohavora_status cohavora_room_subscribe_data_track_async(
     void* stream_user_data,
     cohavora_remote_data_track_subscribe_fn on_complete,
     void* complete_user_data);
+COHAVORA_KERNEL_C_API cohavora_status cohavora_room_subscribe_data_track_async_v2(
+    cohavora_room* room,
+    const char* track_sid,
+    const cohavora_data_track_subscribe_options* options,
+    cohavora_remote_data_track_frame_v2_fn on_frame,
+    cohavora_remote_data_track_closed_v2_fn on_closed,
+    void* stream_user_data,
+    cohavora_remote_data_track_subscribe_fn on_complete,
+    void* complete_user_data);
+/* Call while holding the live stream handle. A closed or superseded stream is
+ * not current. Do not retain the handle after destroy. */
+COHAVORA_KERNEL_C_API uint64_t cohavora_remote_data_track_subscription_id_v1(
+    const cohavora_remote_data_track_stream* stream);
+COHAVORA_KERNEL_C_API uint8_t cohavora_remote_data_track_is_current_v1(
+    const cohavora_remote_data_track_stream* stream);
 COHAVORA_KERNEL_C_API cohavora_status cohavora_remote_data_track_set_pipeline_options(
     cohavora_remote_data_track_stream* stream,
     uint32_t max_partial_frames);

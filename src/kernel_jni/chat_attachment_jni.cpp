@@ -657,9 +657,8 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeHandleMediaResume(
     });
 }
 
-JNIEXPORT jobjectArray JNICALL
-Java_com_cohavora_kernel_ChatAttachmentNative_nativeCancelOutboundById(
-    JNIEnv* env, jclass, jlong handle, jstring id) {
+static jobjectArray RetireOutboundById(
+    JNIEnv* env, jlong handle, jstring id, decltype(&cohavora_outbound_queue_cancel_by_id) retire) {
     return JniBoundary<jobjectArray>(env, nullptr, [&]() -> jobjectArray {
         auto* sess = SessionFromHandle(handle);
         if (!sess) return nullptr;
@@ -676,7 +675,7 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeCancelOutboundById(
         cohavora_business_status st = COHAVORA_BIZ_STATUS_NOT_FOUND;
         {
             std::lock_guard<std::mutex> lock(sess->mutex);
-            st = cohavora_outbound_queue_cancel_by_id(
+            st = retire(
                 sess->outbound,
                 cancelId.c_str(),
                 [](const cohavora_outbound_cancelled_view* item, void* user_data) {
@@ -698,6 +697,18 @@ Java_com_cohavora_kernel_ChatAttachmentNative_nativeCancelOutboundById(
             std::to_string(res.total_size),
         });
     });
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeCancelOutboundById(
+    JNIEnv* env, jclass, jlong handle, jstring id) {
+    return RetireOutboundById(env, handle, id, cohavora_outbound_queue_cancel_by_id);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_cohavora_kernel_ChatAttachmentNative_nativeRecallOutboundByTransferId(
+    JNIEnv* env, jclass, jlong handle, jstring transferId) {
+    return RetireOutboundById(env, handle, transferId, cohavora_outbound_queue_recall_by_transfer_id);
 }
 
 JNIEXPORT jobjectArray JNICALL

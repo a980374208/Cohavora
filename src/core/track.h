@@ -106,10 +106,11 @@ struct PublishedVideoLayer {
     uint32_t width = 0;
     uint32_t height = 0;
     std::string rid;
+    uint32_t bitrate_bps = 0; // Advertised target, zero when unspecified.
 
     bool operator==(const PublishedVideoLayer& other) const {
         return quality == other.quality && width == other.width &&
-            height == other.height && rid == other.rid;
+            height == other.height && rid == other.rid && bitrate_bps == other.bitrate_bps;
     }
 };
 
@@ -122,10 +123,15 @@ inline std::vector<PublishedVideoLayer> NormalizePublishedVideoLayers(
         return !known_quality || layer.width == 0 || layer.height == 0;
     }), layers.end());
     std::sort(layers.begin(), layers.end(), [](const auto& left, const auto& right) {
-        return std::tie(left.quality, left.width, left.height, left.rid) <
-            std::tie(right.quality, right.width, right.height, right.rid);
+        return std::tie(left.quality, left.width, left.height, left.rid, left.bitrate_bps) <
+            std::tie(right.quality, right.width, right.height, right.rid, right.bitrate_bps);
     });
-    layers.erase(std::unique(layers.begin(), layers.end()), layers.end());
+    // Conflicting targets do not create another spatial layer. Keep the
+    // smallest declared value so a duplicate cannot inflate the demand.
+    layers.erase(std::unique(layers.begin(), layers.end(), [](const auto& left, const auto& right) {
+        return std::tie(left.quality, left.width, left.height, left.rid) ==
+            std::tie(right.quality, right.width, right.height, right.rid);
+    }), layers.end());
     return layers;
 }
 
@@ -267,6 +273,10 @@ struct VideoPublishOptions {
     // Optional to preserve backward compatibility with legacy field callers.
     std::optional<VideoPublishPolicy> policy;
     bool low_power_mode = false;
+    // Optional per-RTP-encoding ceilings for raw camera and screen sources.
+    // Zero leaves the codec's preset unchanged, including on republication.
+    int max_framerate_fps = 0;
+    int max_bitrate_bps = 0;
     bool operator==(const VideoPublishOptions&) const = default;
 };
 

@@ -20,6 +20,7 @@ add_library(cohavora_business_c STATIC
     ${PROJECT_SOURCE_DIR}/src/business_c/agent_c.cpp
     ${PROJECT_SOURCE_DIR}/src/business_c/screen_share_policy_c.cpp
     ${PROJECT_SOURCE_DIR}/src/business_c/events_fb_v4_c.cpp
+    ${PROJECT_SOURCE_DIR}/src/business_c/guild_policy_c.cpp
 )
 
 find_package(flatbuffers CONFIG QUIET)

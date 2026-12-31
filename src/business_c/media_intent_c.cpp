@@ -18,6 +18,11 @@ using Snapshot = cohavora::media::MediaIntentSnapshot;
 using Transition = cohavora::media::MediaIntentTransition;
 using ReconnectPolicy = cohavora::session::ReconnectMediaPolicy;
 using QualityStatus = cohavora::media::ShareQualityStatus;
+using PrepState = cohavora::media::PrepAttemptState;
+
+static_assert(static_cast<int32_t>(PrepState::NotStarted) == COHAVORA_MEDIA_PREP_NOT_STARTED);
+static_assert(static_cast<int32_t>(PrepState::SkippedByIntent) == COHAVORA_MEDIA_PREP_SKIPPED_BY_INTENT);
+static_assert(static_cast<int32_t>(PrepState::Attempted) == COHAVORA_MEDIA_PREP_ATTEMPTED);
 
 void FillSnapshot(const Snapshot& src, cohavora_media_intent_snapshot* dst) noexcept {
     std::memset(dst, 0, sizeof(*dst));
@@ -89,6 +94,67 @@ cohavora_business_status cohavora_media_intent_snapshot_get(
             return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
         }
         FillSnapshot(controller->impl.snapshot(), out_snapshot);
+        return COHAVORA_BIZ_STATUS_OK;
+    });
+}
+
+cohavora_business_status cohavora_media_intent_snapshot_get_v2(
+    const cohavora_media_intent* controller,
+    cohavora_media_intent_snapshot_v2* out_snapshot) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!controller || !HasValidStructSize(out_snapshot)) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        const auto& src = controller->impl.snapshot();
+        out_snapshot->struct_size = sizeof(*out_snapshot);
+        out_snapshot->version = COHAVORA_MEDIA_INTENT_SNAPSHOT_VERSION_V2;
+        FillSnapshot(src, &out_snapshot->base);
+        out_snapshot->mic_prep_state = static_cast<uint8_t>(src.mic_prep_state);
+        out_snapshot->cam_prep_state = static_cast<uint8_t>(src.cam_prep_state);
+        std::memset(out_snapshot->reserved, 0, sizeof(out_snapshot->reserved));
+        out_snapshot->mic_mute_revision = src.mic_mute_revision;
+        out_snapshot->applied_mic_mute_revision = src.applied_mic_mute_revision;
+        out_snapshot->cam_mute_revision = src.cam_mute_revision;
+        out_snapshot->applied_cam_mute_revision = src.applied_cam_mute_revision;
+        return COHAVORA_BIZ_STATUS_OK;
+    });
+}
+
+cohavora_business_status cohavora_media_intent_mark_prep_state(
+    cohavora_media_intent* controller,
+    uint64_t session_generation,
+    uint8_t is_video,
+    int32_t state,
+    cohavora_media_intent_transition* out_transition) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!controller || is_video > 1 ||
+            state < COHAVORA_MEDIA_PREP_NOT_STARTED || state > COHAVORA_MEDIA_PREP_ATTEMPTED ||
+            (out_transition && !HasValidStructSize(out_transition))) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        const auto prep = static_cast<PrepState>(state);
+        FillTransition(
+            is_video ? controller->impl.MarkCamPrepState(session_generation, prep)
+                     : controller->impl.MarkMicPrepState(session_generation, prep),
+            out_transition);
+        return COHAVORA_BIZ_STATUS_OK;
+    });
+}
+
+cohavora_business_status cohavora_media_intent_on_mute_applied(
+    cohavora_media_intent* controller,
+    uint64_t session_generation,
+    uint8_t is_video,
+    uint64_t revision,
+    cohavora_media_intent_transition* out_transition) {
+    return GuardStatus([&]() -> cohavora_business_status {
+        if (!controller || is_video > 1 || (out_transition && !HasValidStructSize(out_transition))) {
+            return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        }
+        FillTransition(
+            is_video ? controller->impl.OnCamMuteApplied(session_generation, revision)
+                     : controller->impl.OnMicMuteApplied(session_generation, revision),
+            out_transition);
         return COHAVORA_BIZ_STATUS_OK;
     });
 }

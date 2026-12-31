@@ -3,16 +3,6 @@
 
 include_guard(GLOBAL)
 
-if(COHAVORA_IS_OHOS)
-    set(cohavora_ohos_napi_default ON)
-else()
-    set(cohavora_ohos_napi_default OFF)
-endif()
-
-option(COHAVORA_BUILD_OHOS_NAPI
-    "Build libcohavora_ohos_napi shared library for HarmonyOS NEXT"
-    ${cohavora_ohos_napi_default})
-
 if(NOT COHAVORA_BUILD_OHOS_NAPI)
     return()
 endif()
@@ -84,6 +74,7 @@ add_library(cohavora_ohos_napi SHARED
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/business_c_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/cohavora_ohos_napi_entry.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/danmaku_poll_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/guild_policy_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/kernel_c_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/media_plugin_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/napi_common.h
@@ -202,6 +193,7 @@ cohavora_optimize_sources_for_size(cohavora_ohos_napi
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/business_c_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/cohavora_ohos_napi_entry.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/danmaku_poll_napi.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/guild_policy_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/kernel_c_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/media_plugin_napi.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_ohos_napi/offline_asr_napi.cpp

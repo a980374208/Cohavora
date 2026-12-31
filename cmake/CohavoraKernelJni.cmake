@@ -3,16 +3,6 @@
 
 include_guard(GLOBAL)
 
-if(ANDROID)
-    set(cohavora_jni_default ON)
-else()
-    set(cohavora_jni_default OFF)
-endif()
-
-option(COHAVORA_BUILD_JNI
-    "Build libcohavora_kernel_jni shared library"
-    ${cohavora_jni_default})
-
 if(NOT COHAVORA_BUILD_JNI)
     return()
 endif()
@@ -24,6 +14,7 @@ add_library(cohavora_kernel_jni SHARED
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/chat_attachment_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/cohavora_kernel_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/danmaku_poll_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/guild_policy_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/kernel_v1_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/local_meeting_recorder_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_intent_jni.cpp
@@ -104,6 +95,7 @@ cohavora_optimize_sources_for_size(cohavora_kernel_jni
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/chat_attachment_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/cohavora_kernel_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/danmaku_poll_jni.cpp
+    ${PROJECT_SOURCE_DIR}/src/kernel_jni/guild_policy_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/kernel_v1_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/local_meeting_recorder_jni.cpp
     ${PROJECT_SOURCE_DIR}/src/kernel_jni/media_intent_jni.cpp

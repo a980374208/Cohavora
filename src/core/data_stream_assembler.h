@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -15,6 +16,8 @@
 #include <vector>
 
 namespace livekit {
+
+class DataStreamReaderBudget;
 
 struct AssembledDataStream {
     std::vector<uint8_t> payload;
@@ -44,6 +47,8 @@ public:
 
     IncomingDataStreamAssembler();
     explicit IncomingDataStreamAssembler(Limits limits);
+    IncomingDataStreamAssembler(Limits limits, std::shared_ptr<DataStreamReaderBudget> budget);
+    ~IncomingDataStreamAssembler();
 
     bool Begin(std::string stream_id,
                std::string topic,
@@ -89,6 +94,7 @@ private:
     void EraseLocked(StreamMap::iterator stream);
 
     Limits limits_;
+    std::shared_ptr<DataStreamReaderBudget> budget_;
     mutable std::mutex mutex_;
     StreamMap streams_;
     size_t buffered_bytes_ = 0;

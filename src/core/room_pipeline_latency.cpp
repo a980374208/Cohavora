@@ -11,6 +11,7 @@
 #include "telemetry/pipeline_latency_metrics.h"
 
 #include <algorithm>
+#include <array>
 #include <asio/steady_timer.hpp>
 #include <cmath>
 #include <nlohmann/json.hpp>
@@ -416,6 +417,36 @@ struct Room::FrameTraceState {
     std::unordered_map<std::string, webrtc::scoped_refptr<RtcVideoSource>> active_sources;
     std::uint64_t active_generation = 0;
     std::shared_ptr<std::atomic<bool>> active_flag;
+
+    static std::optional<telemetry::FrameTraceRemoteTrackInfo> RemoteTrack(const auto& binding) {
+        const auto& sid = binding.track_key.publication_sid;
+        const auto& owner = binding.track_key.participant.sid;
+        if (!binding.media_binding || !binding.media_binding->active.load(std::memory_order_acquire) ||
+            !binding.telemetry_probe || binding.audio_telemetry_probe ||
+            !telemetry::IsValidFrameTraceTrackSid(sid) || owner.empty()) {
+            return std::nullopt;
+        }
+        return telemetry::FrameTraceRemoteTrackInfo{
+            sid, owner, static_cast<std::uint32_t>(binding.binding_serial),
+            binding.telemetry_probe->on_frame_count.load(std::memory_order_relaxed)};
+    }
+
+    // Called synchronously with the Room lock held, before the first topology tick if needed.
+    static std::optional<telemetry::FrameTraceRemoteTrackInfo> LookupLocked(
+            const Room& room, const std::string& sid) {
+        std::optional<telemetry::FrameTraceRemoteTrackInfo> result;
+        for (const auto& binding : room.remote_track_sinks_) {
+            if (binding.track_key.publication_sid != sid) continue;
+            auto track = RemoteTrack(binding);
+            if (!track) continue;
+            const auto owner = room.remote_participants_.find(track->participant_sid);
+            if (result || owner == room.remote_participants_.end() || !owner->second) {
+                return std::nullopt;
+            }
+            result = std::move(track);
+        }
+        return result;
+    }
 };
 
 namespace {
@@ -476,9 +507,11 @@ bool Room::SetFrameTraceConfig(const telemetry::FrameTraceConfig& config) {
                 if (src) sources_to_clear.push_back(src);
             }
             state->active_sources.clear();
+            state->track_salts.clear();
         } else if (connection_state_ == ConnectionState::Connected) {
             const auto gen = session_generation_.load(std::memory_order_acquire);
             state->active_generation = gen;
+            state->engine.SetConnection(true, gen, now_us);
             if (state->active_flag) {
                 state->active_flag->store(true, std::memory_order_release);
             }
@@ -496,6 +529,7 @@ bool Room::SetFrameTraceConfig(const telemetry::FrameTraceConfig& config) {
                 if (src) sources_to_clear.push_back(src);
             }
             state->active_sources.clear();
+            state->track_salts.clear();
         }
     }
     DisableAutoSampleSources(sources_to_clear);
@@ -524,20 +558,16 @@ bool Room::ReportFramePresentation(const telemetry::FramePresentationReport& rep
     if (!frame_trace_active_->load(std::memory_order_acquire) || report.frame_id == 0) {
         return false;
     }
-    std::shared_ptr<FrameTraceState> state;
-    {
-        std::lock_guard room_lock(room_mutex_);
-        if (connection_state_ != ConnectionState::Connected || !frame_trace_) {
-            return false;
-        }
-        state = frame_trace_;
-    }
-    const auto now_us = telemetry::sampled::Now();
-    std::lock_guard state_lock(state->mutex);
-    if (state->engine.mode() == telemetry::FrameTraceMode::Off) {
+    std::lock_guard room_lock(room_mutex_);
+    if (connection_state_ != ConnectionState::Connected || !frame_trace_) {
         return false;
     }
-    return state->engine.RecordExternalPresentation(report, now_us);
+    std::lock_guard state_lock(frame_trace_->mutex);
+    if (!IsNativeGenerationCurrentLocked(frame_trace_->active_generation)) {
+        return false;
+    }
+    return frame_trace_->engine.RecordExternalPresentation(report, telemetry::sampled::Now(),
+        [this](const std::string& sid) { return FrameTraceState::LookupLocked(*this, sid); });
 }
 
 void Room::OnFrameTraceSessionConnectedLocked(uint64_t generation) {
@@ -549,7 +579,9 @@ void Room::OnFrameTraceSessionConnectedLocked(uint64_t generation) {
     if (state->engine.mode() == telemetry::FrameTraceMode::Off) {
         return;
     }
-    state->engine.ResetSession(telemetry::sampled::Now());
+    const auto now_us = telemetry::sampled::Now();
+    state->engine.ResetSession(now_us);
+    state->engine.SetConnection(true, generation, now_us);
     state->active_generation = generation;
     if (state->active_flag) {
         state->active_flag->store(true, std::memory_order_release);
@@ -564,6 +596,7 @@ void Room::ResetFrameTraceForReconnectLocked() {
     auto state = frame_trace_;
     std::lock_guard state_lock(state->mutex);
     CancelTimerLocked(state->timer);
+    state->track_salts.clear();
     state->active_generation = 0;
     if (state->active_flag) {
         state->active_flag->store(false, std::memory_order_release);
@@ -583,6 +616,7 @@ std::shared_ptr<void> Room::DetachFrameTraceSessionLocked(bool stop_mode) {
     auto state = frame_trace_;
     std::lock_guard state_lock(state->mutex);
     CancelTimerLocked(state->timer);
+    state->track_salts.clear();
     state->active_generation = 0;
     if (state->active_flag) {
         state->active_flag->store(false, std::memory_order_release);
@@ -723,6 +757,7 @@ void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t
             cleanup_lease = std::move(state->lease.token);
             state->lease = {};
             retired_sources = std::move(state->active_sources);
+            state->track_salts.clear();
         } else {
             telemetry::FrameTraceTopology topo;
             topo.session_enable_packet_trailer = session_enable_packet_trailer_;
@@ -733,6 +768,10 @@ void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t
             std::unordered_map<std::string, std::uint8_t> current_salts;
             sender = local_participant_;
             if (sender) {
+                std::array<bool, 256> used_salts{};
+                for (const auto& [_, salt] : state->track_salts) {
+                    used_salts[salt] = true;
+                }
                 for (const auto& [sid, pub] : sender->tracks()) {
                     if (!pub || !telemetry::IsValidFrameTraceTrackSid(sid)) {
                         continue;
@@ -743,9 +782,23 @@ void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t
                         continue;
                     }
                     auto salt_it = state->track_salts.find(sid);
-                    const std::uint8_t salt = (salt_it != state->track_salts.end() && salt_it->second != 0)
-                        ? salt_it->second
-                        : (state->track_salts[sid] = telemetry::AllocateFrameTraceSalt());
+                    std::uint8_t salt = 0;
+                    if (salt_it != state->track_salts.end()) {
+                        salt = salt_it->second;
+                    } else {
+                        // The allocator wraps after 255. Leave sampling disabled on exhaustion.
+                        for (unsigned attempt = 0; attempt < 255; ++attempt) {
+                            const auto candidate = telemetry::AllocateFrameTraceSalt();
+                            if (!used_salts[candidate]) {
+                                salt = candidate;
+                                used_salts[salt] = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (salt != 0) {
+                        current_salts.emplace(sid, salt);
+                    }
                     const auto opts = video->publish_options();
                     const bool has_frame_id = opts.frame_metadata_features && opts.frame_metadata_features->frame_id;
                     const bool muted = snap.muted || video->muted();
@@ -753,7 +806,6 @@ void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t
                         sid, salt, has_frame_id, muted});
                     if (const auto src = video->rtc_source()) {
                         current_sources.emplace(sid, src);
-                        current_salts.emplace(sid, salt);
                     }
                 }
             }
@@ -765,21 +817,9 @@ void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t
                 topo.remote_peers.push_back(telemetry::FrameTraceRemotePeerInfo{psid, rp->identity()});
             }
             for (const auto& binding : remote_track_sinks_) {
-                if (!binding.media_binding ||
-                    !binding.media_binding->active.load(std::memory_order_acquire) ||
-                    !binding.telemetry_probe ||
-                    binding.audio_telemetry_probe) {
-                    continue;
+                if (auto track = FrameTraceState::RemoteTrack(binding)) {
+                    topo.remote_tracks.push_back(std::move(*track));
                 }
-                const auto& sid = binding.track_key.publication_sid;
-                const auto& psid = binding.track_key.participant.sid;
-                if (!telemetry::IsValidFrameTraceTrackSid(sid) || psid.empty()) {
-                    continue;
-                }
-                const auto on_frames =
-                    binding.telemetry_probe->on_frame_count.load(std::memory_order_relaxed);
-                topo.remote_tracks.push_back(telemetry::FrameTraceRemoteTrackInfo{
-                    sid, psid, static_cast<std::uint32_t>(binding.binding_serial), on_frames});
             }
 
             const auto now_us = telemetry::sampled::Now();
@@ -793,10 +833,13 @@ void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t
             }
             for (const auto& [sid, src] : current_sources) {
                 const auto interval_us = state->engine.AutoSampleIntervalUsForTrack(sid);
-                sample_updates.push_back(SourceSampleSetting{src, interval_us, current_salts[sid]});
+                const auto salt = current_salts.find(sid);
+                sample_updates.push_back(SourceSampleSetting{
+                    src, interval_us, salt == current_salts.end() ? std::uint8_t{0} : salt->second});
             }
             retired_sources = std::move(state->active_sources);
             state->active_sources = std::move(current_sources);
+            state->track_salts = std::move(current_salts);
 
             auto tick = state->engine.Tick(now_us);
             outgoing = std::move(tick.outgoing);
@@ -804,6 +847,7 @@ void Room::RunFrameTraceTick(std::weak_ptr<FrameTraceState> weak_state, uint64_t
             if (diagnostic_expired) {
                 CancelTimerLocked(state->timer);
                 state->active_generation = 0;
+                state->track_salts.clear();
                 if (state->active_flag) {
                     state->active_flag->store(false, std::memory_order_release);
                 }
@@ -870,7 +914,8 @@ void Room::ReceiveFrameTrace(
             sender->identity(),
             std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size()),
             recv_us,
-            [] { return telemetry::sampled::Now(); });
+            [] { return telemetry::sampled::Now(); },
+            [this](const std::string& sid) { return FrameTraceState::LookupLocked(*this, sid); });
     }
     if (reply && local && local->permission().can_publish_data) {
         PublishData(

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "detail/data_track_metadata.h"
+#include "detail/camera_receive_feedback.h"
 #include "detail/room_internal.h"
 #include "webrtc_manager.h"
 #include "kernel/kernel_runtime.h"
@@ -21,6 +22,7 @@
 #include <cctype>
 #include <cmath>
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+#include "telemetry/diagnostic_publisher_pacing.h"
 #include <cstdlib>
 #endif
 #include <future>
@@ -95,7 +97,7 @@ std::vector<PublishedVideoLayer> PublishedVideoLayersFromProto(
             }
             if (!advertised.width() || !advertised.height()) continue;
             layers.push_back({quality, advertised.width(), advertised.height(),
-                              advertised.rid()});
+                              advertised.rid(), advertised.bitrate()});
         }
         return layers;
     };
@@ -162,6 +164,21 @@ class RoomPeerConnectionObserver : public webrtc::PeerConnectionObserver {
 public:
     RoomPeerConnectionObserver(std::shared_ptr<Room> room, int pc_type, uint64_t generation)
         : room_(room), pc_type_(pc_type), generation_(generation) {}
+
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    // Only Room::CreatePeerConnectionObserver populates the publisher slot.
+    // Write the readback before native commit, then only read it under room_mutex_.
+    static telemetry::PublisherPacing& Pacing(webrtc::PeerConnectionObserver& observer) {
+        return static_cast<RoomPeerConnectionObserver&>(observer).pacing_;
+    }
+    static std::optional<telemetry::PublisherPacing> CurrentPacing(Room& room, uint64_t generation) {
+        std::lock_guard lock(room.room_mutex_);
+        if (!generation || !room.IsNativeGenerationCurrentLocked(generation) ||
+            room.connection_state_ != ConnectionState::Connected ||
+            !room.publisher_pc_ || !room.publisher_observer_) return std::nullopt;
+        return Pacing(*room.publisher_observer_);
+    }
+#endif
 
     void OnSignalingChange(webrtc::PeerConnectionInterface::SignalingState) override {}
     void OnAddStream(webrtc::scoped_refptr<webrtc::MediaStreamInterface>) override {}
@@ -276,7 +293,16 @@ private:
     std::weak_ptr<Room> room_;
     int pc_type_; // 0 = Publisher, 1 = Subscriber
     const uint64_t generation_;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    telemetry::PublisherPacing pacing_;
+#endif
 };
+
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+std::optional<telemetry::PublisherPacing> telemetry::ReadPublisherPacing(Room& room, uint64_t generation) {
+    return RoomPeerConnectionObserver::CurrentPacing(room, generation);
+}
+#endif
 
 class RoomDataChannelObserver : public webrtc::DataChannelObserver {
 public:
@@ -751,6 +777,21 @@ std::shared_ptr<RemoteParticipant> Room::remote_participant(const std::string& i
     if (identity.empty()) return nullptr;
     std::lock_guard lock(room_mutex_);
     return RemoteParticipantByIdentityLocked(identity);
+}
+
+ParticipantTicket Room::remote_participant_ticket(const std::shared_ptr<RemoteParticipant>& participant) const {
+    std::lock_guard lock(room_mutex_);
+    return FindMembershipLocked(participant);
+}
+
+bool Room::has_remote_participant(const std::string& identity, const std::string& sid) const {
+    if (identity.empty() || sid.empty()) return false;
+    std::lock_guard lock(room_mutex_);
+    const auto it = remote_participants_.find(sid);
+    if (it == remote_participants_.end()) return false;
+    const auto member = FindMembershipLocked(it->second);
+    return member && member->key.sid == sid && member->key.identity == identity &&
+        member->active.load(std::memory_order_acquire);
 }
 
 std::shared_ptr<RemoteParticipant> Room::RemoteParticipantByIdentityLocked(const std::string& identity) const {
@@ -1650,8 +1691,17 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
         attempt.publisher_observer = CreatePeerConnectionObserver(0, generation);
         attempt.subscriber_observer = CreatePeerConnectionObserver(1, generation);
         webrtc::PeerConnectionDependencies pub_deps(attempt.publisher_observer.get());
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        auto& pacing = RoomPeerConnectionObserver::Pacing(*attempt.publisher_observer);
+        pacing.requested = telemetry::diagnostic_smooth_pacing.load();
+        auto pub_res = pacing.WithConfiguration(config, [&](const auto& publisher_config) {
+            return WebRTCManager::Instance().factory()->CreatePeerConnectionOrError(
+                publisher_config, std::move(pub_deps));
+        });
+#else
         auto pub_res = WebRTCManager::Instance().factory()->CreatePeerConnectionOrError(
             config, std::move(pub_deps));
+#endif
         if (!pub_res.ok()) {
             throw OperationError(OperationKind::Connect,
                                  OperationErrorCode::PeerConnectionCreateFailed,
@@ -1659,6 +1709,9 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                                  pub_res.error().message());
         }
         attempt.publisher = pub_res.MoveValue();
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        pacing.Created(*attempt.publisher);
+#endif
         InitializePeerConnectionCapabilities(attempt.publisher.get(), single_pc_mode, video_enabled);
 
         webrtc::DataChannelInit rel_init;
@@ -2076,7 +2129,14 @@ asio::awaitable<void> Room::ConnectAsync(std::string url, std::string token, Sig
                 if (early_native && early_native->publisher && early_offer_sdp &&
                     attempt_signal->is_single_pc_mode_active() && video_enabled &&
                     early_native->e2ee_owner == current_e2ee) {
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+                    const auto& pacing = RoomPeerConnectionObserver::Pacing(*early_native->publisher_observer);
+                    auto cfg_err = pacing.WithConfiguration(config, [&](const auto& publisher_config) {
+                        return early_native->publisher->SetConfiguration(publisher_config);
+                    });
+#else
                     auto cfg_err = early_native->publisher->SetConfiguration(config);
+#endif
                     if (cfg_err.ok()) {
                         native.publisher_observer = std::move(early_native->publisher_observer);
                         native.subscriber_observer = std::move(early_native->subscriber_observer);
@@ -3375,8 +3435,8 @@ asio::awaitable<void> Room::WaitForReliableDataChannel(
 Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
     if (auto cancel = std::exchange(cancel_pending_join_, {})) cancel();
     // Retire only this bundle's streams, under the same lock as DC commits.
-    for (auto& [id, entry] : active_text_readers_) entry.reader->OnStreamClose("session closed", {});
-    for (auto& [id, entry] : active_byte_readers_) entry.reader->OnStreamClose("session closed", {});
+    for (auto& [id, entry] : active_text_readers_) entry.reader->OnStreamError("session closed");
+    for (auto& [id, entry] : active_byte_readers_) entry.reader->OnStreamError("session closed");
     active_text_readers_.clear();
     active_byte_readers_.clear();
     incoming_stream_deadlines_.clear();
@@ -3385,8 +3445,9 @@ Room::PendingOperationCleanup Room::TakePendingOperationsLocked() {
         incoming_stream_cleanup_timer_->cancel(ignored);
         incoming_stream_cleanup_timer_.reset();
     }
-    incoming_data_streams_ = std::make_unique<IncomingDataStreamAssembler>();
     incoming_reader_budget_ = std::make_shared<DataStreamReaderBudget>();
+    incoming_data_streams_ = std::make_unique<IncomingDataStreamAssembler>(
+        IncomingDataStreamAssembler::Limits{}, incoming_reader_budget_);
     PendingOperationCleanup pending;
     if (inbound_rpc_admission_) {
         inbound_rpc_admission_->ResetDedup();
@@ -6960,6 +7021,11 @@ asio::awaitable<void> Room::AttemptReconnect(
                     reconnect_attempts_ = 0;
                     reconnect_active_ = false;
                     subscription_recovery_barrier_ = false;
+                    const auto resumed = std::chrono::steady_clock::now();
+                    for (const auto& sink : remote_track_sinks_) {
+                        if (sink.media_binding && sink.media_binding->camera_feedback)
+                            sink.media_binding->camera_feedback->ResumeAfterRecovery(resumed);
+                    }
                     ScheduleSubscriptionDrainLocked();
                     if (local_participant_) {
                         EnqueueParticipantEventLocked(MakeParticipantEventLocked(
@@ -7503,10 +7569,16 @@ asio::awaitable<void> Room::RestartIceConnections(
     uint64_t generation = 0;
     std::optional<RtcConfig> user_cfg;
     bool disable_ice_tcp = false;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    telemetry::PublisherPacing publisher_pacing;
+#endif
     {
         std::lock_guard lock(room_mutex_);
         pub_pc = publisher_pc_;
         sub_pc = subscriber_pc_;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        if (publisher_observer_) publisher_pacing = RoomPeerConnectionObserver::Pacing(*publisher_observer_);
+#endif
         generation = session_generation_.load(std::memory_order_acquire);
         user_cfg = session_rtc_config_;
         disable_ice_tcp = disable_ice_tcp_for_inspection_;
@@ -7524,8 +7596,15 @@ asio::awaitable<void> Room::RestartIceConnections(
     }
 
     std::string configuration_error;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    WebRTCManager::Instance().signaling_thread()->BlockingCall([pub_pc, sub_pc, &new_config, &configuration_error, publisher_pacing]() {
+        auto pub_result = publisher_pacing.WithConfiguration(new_config, [&](const auto& publisher_config) {
+            return pub_pc->SetConfiguration(publisher_config);
+        });
+#else
     WebRTCManager::Instance().signaling_thread()->BlockingCall([pub_pc, sub_pc, &new_config, &configuration_error]() {
         auto pub_result = pub_pc->SetConfiguration(new_config);
+#endif
         if (!pub_result.ok()) configuration_error = pub_result.message();
         if (sub_pc && sub_pc != pub_pc) {
             auto sub_result = sub_pc->SetConfiguration(new_config);
@@ -7784,6 +7863,9 @@ asio::awaitable<RoomStatsReport> Room::GetStats(
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> publisher;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> subscriber;
     std::chrono::steady_clock::time_point requested_at{};
+    std::shared_ptr<detail::CameraStatsSampler> camera_sampler;
+    detail::CameraStatsSampler::Request camera_request;
+    uint64_t camera_epoch = 0;
     {
         std::lock_guard lock(room_mutex_);
         if (connection_state_ == ConnectionState::Connected) {
@@ -7791,6 +7873,20 @@ asio::awaitable<RoomStatsReport> Room::GetStats(
         }
         publisher = publisher_pc_;
         subscriber = subscriber_pc_;
+        if (subscriber && requested_at != std::chrono::steady_clock::time_point{} &&
+            !subscription_recovery_barrier_ && !reconnect_active_) {
+            for (const auto& sink : remote_track_sinks_) {
+                if (sink.media_binding && sink.media_binding->camera_feedback &&
+                    sink.media_binding->active.load(std::memory_order_acquire) &&
+                    sink.track_key.participant.native_room_generation == generation) {
+                    camera_sampler = sink.media_binding->camera_feedback->sampler;
+                    camera_epoch = camera_sampler->epoch;
+                    camera_sampler->last_attempt = requested_at;
+                    camera_request.CaptureAudio(remote_track_sinks_);
+                    break;
+                }
+            }
+        }
     }
 
     const auto append = [&room_report](RtcStatsCollectionResult result,
@@ -7836,6 +7932,17 @@ asio::awaitable<RoomStatsReport> Room::GetStats(
         RoomStatsReport discarded;
         discarded.superseded = true;
         co_return discarded;
+    }
+    for (const auto& report : room_report.reports) {
+        if (report.peer_role != StatsReport::PeerRole::Subscriber &&
+            report.peer_role != StatsReport::PeerRole::Shared) continue;
+        std::lock_guard lock(room_mutex_);
+        if (!camera_sampler || camera_sampler->epoch != camera_epoch ||
+            !IsNativeGenerationCurrentLocked(generation) || subscriber_pc_ != subscriber ||
+            connection_state_ != ConnectionState::Connected || subscription_recovery_barrier_ ||
+            reconnect_active_) break;
+        detail::RecordSubscriberCameras(report, remote_track_sinks_,
+            remote_participants_, *camera_sampler, requested_at, camera_request);
     }
     SamplePipelineLatency(room_report, generation, requested_at);
     co_return room_report;
@@ -8664,6 +8771,9 @@ void Room::SetParticipantVolume(const std::string& identity_or_sid, double volum
             if (p->identity() == identity_or_sid || p->sid() == identity_or_sid) {
                 for (auto& [tsid, pub] : p->tracks()) {
                     if (auto track = pub ? pub->track() : nullptr; track && track->kind() == TrackKind::Audio) {
+                        if (std::fabs(track->volume_ - volume) < 1e-6) {
+                            continue;
+                        }
                         track->volume_ = volume;
                         if (auto native = track->rtc_track()) {
                             bindings.push_back({track, std::move(native)});
@@ -8674,6 +8784,17 @@ void Room::SetParticipantVolume(const std::string& identity_or_sid, double volum
                 }
             }
         }
+        if (volume <= 0.001 && !changed.empty()) {
+            for (const auto& sink : remote_track_sinks_) {
+                const auto& member = sink.track_key.participant;
+                if (sink.media_binding && sink.media_binding->camera_feedback &&
+                    (member.sid == identity_or_sid || member.identity == identity_or_sid))
+                    sink.media_binding->camera_feedback->SilencePlayout();
+            }
+        }
+    }
+    if (bindings.empty() && changed.empty()) {
+        return;
     }
     for (const auto& binding : bindings) ApplyRemoteOutput(binding, true);
     if (const auto telemetry_owner = session_telemetry_.lock()) {
@@ -8706,6 +8827,9 @@ void Room::SetParticipantMuted(const std::string& identity_or_sid, bool muted) {
             if (p->identity() == identity_or_sid || p->sid() == identity_or_sid) {
                 for (auto& [tsid, pub] : p->tracks()) {
                     if (auto track = pub ? pub->track() : nullptr; track && track->kind() == TrackKind::Audio) {
+                        if (track->playout_muted_.load(std::memory_order_relaxed) == muted) {
+                            continue;
+                        }
                         track->playout_muted_.store(muted, std::memory_order_relaxed);
                         if (auto native = track->rtc_track()) {
                             bindings.push_back({track, std::move(native)});
@@ -8716,6 +8840,9 @@ void Room::SetParticipantMuted(const std::string& identity_or_sid, bool muted) {
                 }
             }
         }
+    }
+    if (bindings.empty() && changed.empty()) {
+        return;
     }
     for (const auto& binding : bindings) ApplyRemoteOutput(binding, false);
     if (const auto telemetry_owner = session_telemetry_.lock()) {
@@ -8740,12 +8867,17 @@ void Room::SetAudioOutputMuted(bool muted) {
     std::vector<OutputBinding> bindings;
     std::vector<std::pair<std::shared_ptr<Participant>,
                           std::shared_ptr<TrackPublication>>> changed;
+    bool state_changed = false;
     {
         std::lock_guard lock(room_mutex_);
+        state_changed = (audio_output_muted_ != muted);
         audio_output_muted_ = muted;
         for (auto& [sid, p] : remote_participants_) {
             for (auto& [tsid, pub] : p->tracks()) {
                 if (auto track = pub ? pub->track() : nullptr; track && track->kind() == TrackKind::Audio) {
+                    if (track->output_muted_.load(std::memory_order_relaxed) == muted) {
+                        continue;
+                    }
                     track->output_muted_.store(muted, std::memory_order_relaxed);
                     if (auto native = track->rtc_track()) {
                         bindings.push_back({track, std::move(native)});
@@ -8754,6 +8886,9 @@ void Room::SetAudioOutputMuted(bool muted) {
                 }
             }
         }
+    }
+    if (!state_changed && bindings.empty() && changed.empty()) {
+        return;
     }
     for (const auto& binding : bindings) ApplyRemoteOutput(binding, false);
     if (const auto telemetry_owner = session_telemetry_.lock()) {

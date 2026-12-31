@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace cohavora::session {
 
@@ -116,8 +117,8 @@ struct TransitionResult {
 };
 
 /**
- * Pure C++ session startup & reconnect lifecycle state machine shared across
- * Windows and Android hosts. Contains zero Qt, JNI, WebRTC, or ASIO types.
+ * Shared session startup and reconnect lifecycle. The owning host serializes
+ * calls and applies resource actions to the original publication.
  */
 class MeetingSessionLifecycle final {
 public:
@@ -145,6 +146,11 @@ public:
     const SessionLifecycleSnapshot& snapshot() const { return _snapshot; }
 
 private:
+    TransitionResult OnStartupResult(
+        std::uint64_t session_generation,
+        std::optional<MediaTrackKind> track,
+        TrackStartupState result,
+        bool fatal_encryption_error);
     TransitionResult RejectStale(std::uint32_t actions = kActionNone);
     TransitionResult RejectIdempotent();
     TransitionResult Accept(std::uint32_t actions);

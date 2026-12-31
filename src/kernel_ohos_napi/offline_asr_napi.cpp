@@ -4,6 +4,7 @@
 #include "napi_common.h"
 
 #include "business_c/cohavora_business_c.h"
+#include "business_c/offline_asr_internal.h"
 
 #include <atomic>
 #include <cstdint>
@@ -33,7 +34,7 @@ struct NapiAsrState {
     std::atomic<bool> stopped{false};
 
     void Shutdown() {
-        stopped.store(true, std::memory_order_release);
+        if (stopped.exchange(true, std::memory_order_acq_rel)) return;
         if (handle) {
             cohavora_offline_asr_stop(handle);
         }
@@ -116,41 +117,84 @@ napi_value NapiOfflineAsrIsBackendAvailable(napi_env env, napi_callback_info) {
     return MakeBool(env, cohavora_offline_asr_is_backend_available() != 0);
 }
 
-napi_value NapiOfflineAsrCreate(napi_env env, napi_callback_info info) {
-    size_t argc = 3;
-    napi_value argv[3]{};
-    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-    if (argc < 3 || cohavora_offline_asr_is_backend_available() == 0) {
-        return MakeNull(env);
-    }
+struct OfflineAsrStart {
     std::string model_path;
     std::string language;
-    if (!GetUtf8(env, argv[0], &model_path) || model_path.empty() ||
-        !GetOptionalUtf8(env, argv[1], &language)) {
-        return MakeNull(env);
-    }
-    auto state = std::make_shared<NapiAsrState>();
-    if (!CreateThreadsafeCallback(env, argv[2], "cohavora_offline_asr",
-                                  &CallAsrCaptionJs, nullptr, &state->tsfn)) {
-        return MakeNull(env);
-    }
-    cohavora_offline_asr_options opts{};
-    opts.struct_size = sizeof(opts);
-    opts.partial_throttle_ms = 0; // <= 0 defaults to 350 ms in business_c
-    opts.model_path = model_path.c_str();
-    opts.language = language.empty() ? "zh" : language.c_str();
+    std::shared_ptr<NapiAsrState> state = std::make_shared<NapiAsrState>();
+    napi_deferred deferred = nullptr;
+    napi_async_work work = nullptr;
 
-    state->handle = cohavora_offline_asr_create(&opts, &OnCoreOfflineAsrCaption, state.get());
-    if (!state->handle) {
+    bool Prepare(napi_env env, napi_callback_info info) {
+        size_t argc = 3;
+        napi_value argv[3]{};
+        return napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) == napi_ok && argc >= 3 &&
+            GetUtf8(env, argv[0], &model_path) && !model_path.empty() &&
+            GetOptionalUtf8(env, argv[1], &language) &&
+            CreateThreadsafeCallback(env, argv[2], "cohavora_offline_asr",
+                                     &CallAsrCaptionJs, nullptr, &state->tsfn);
+    }
+
+    bool Start() noexcept {
+        cohavora_offline_asr_options opts{};
+        opts.struct_size = sizeof(opts);
+        opts.model_path = model_path.c_str();
+        opts.language = language.empty() ? "zh" : language.c_str();
+        state->handle = cohavora_offline_asr_create(&opts, &OnCoreOfflineAsrCaption, state.get());
+        return state->handle != nullptr;
+    }
+
+    napi_value Wrap(napi_env env) noexcept {
+        std::unique_ptr<OfflineAsrBox> box(new (std::nothrow) OfflineAsrBox{std::move(state)});
+        if (!box) return MakeNull(env);
+        napi_value result = WrapHandle(env, HandleMagic::kOfflineAsr, box.get(), [](void* p) {
+            delete static_cast<OfflineAsrBox*>(p);
+        });
+        if (!result) return MakeNull(env);
+        box.release();
+        return result;
+    }
+};
+
+// Keep the original synchronous handle-only ABI for existing native callers.
+napi_value NapiOfflineAsrCreate(napi_env env, napi_callback_info info) {
+    OfflineAsrStart request;
+    if (!cohavora_offline_asr_is_backend_available() || !request.Prepare(env, info) || !request.Start()) {
         return MakeNull(env);
     }
-    auto* box = new (std::nothrow) OfflineAsrBox{std::move(state)};
-    if (!box) {
-        return MakeNull(env);
+    return request.Wrap(env);
+}
+
+napi_value NapiOfflineAsrCreateReady(napi_env env, napi_callback_info info) {
+    auto request = std::make_unique<OfflineAsrStart>();
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &request->deferred, &promise) != napi_ok) return MakeNull(env);
+    const auto execute = [](napi_env, void* data) noexcept {
+        auto& req = *static_cast<OfflineAsrStart*>(data);
+        // The request is the only owner until readiness. No UI-thread destroy
+        // can race the barrier or join a worker while its model is loading.
+        if (!req.Start() || !business_c::WaitForOfflineAsrReady(req.state->handle)) {
+            req.state.reset();
+        }
+    };
+    const auto complete = [](napi_env env, napi_status status, void* data) noexcept {
+        std::unique_ptr<OfflineAsrStart> req(static_cast<OfflineAsrStart*>(data));
+        if (!env) return;
+        napi_delete_async_work(env, req->work);
+        napi_value value = status == napi_ok && req->state ? req->Wrap(env) : MakeNull(env);
+        if (napi_resolve_deferred(env, req->deferred, value) != napi_ok) {
+            delete static_cast<OfflineAsrBox*>(ClearHandle(env, value, HandleMagic::kOfflineAsr));
+        }
+    };
+    if (request->Prepare(env, info) &&
+        napi_create_async_work(env, nullptr, MakeString(env, "offlineAsrCreateReady"),
+            execute, complete, request.get(), &request->work) == napi_ok &&
+        napi_queue_async_work(env, request->work) == napi_ok) {
+        request.release();
+    } else {
+        if (request->work) napi_delete_async_work(env, request->work);
+        napi_resolve_deferred(env, request->deferred, MakeNull(env));
     }
-    return WrapHandle(env, HandleMagic::kOfflineAsr, box, [](void* p) {
-        delete static_cast<OfflineAsrBox*>(p);
-    });
+    return promise;
 }
 
 napi_value NapiOfflineAsrOfferPcm(napi_env env, napi_callback_info info) {
@@ -265,6 +309,7 @@ bool OfferOfflineAsrNativeFrame(void* asr_token,
 void RegisterOfflineAsrNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("offlineAsrIsBackendAvailable", &NapiOfflineAsrIsBackendAvailable));
     out.push_back(MakeMethod("offlineAsrCreate", &NapiOfflineAsrCreate));
+    out.push_back(MakeMethod("offlineAsrCreateReady", &NapiOfflineAsrCreateReady));
     out.push_back(MakeMethod("offlineAsrOfferPcm", &NapiOfflineAsrOfferPcm));
     out.push_back(MakeMethod("offlineAsrDestroy", &NapiOfflineAsrDestroy));
 }

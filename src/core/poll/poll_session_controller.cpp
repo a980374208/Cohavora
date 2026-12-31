@@ -292,6 +292,7 @@ void PollSessionController::ConfigureOnStrand(
         }
     }
 
+    ++authorityBinding_;
     localIdentity_ = config.localIdentity;
     cohavora::poll::PollRuntimeConfig rtCfg;
     rtCfg.room_sid = std::move(config.roomSid);
@@ -304,7 +305,8 @@ void PollSessionController::ConfigureOnStrand(
     if (!runtime_) {
         runtime_ = std::make_unique<cohavora::poll::PollRuntime>(std::move(rtCfg));
     } else {
-        runtime_->configure(std::move(rtCfg));
+        const auto transition = runtime_->configure(std::move(rtCfg), nowMs());
+        sendHandoverOnStrand(transition);
     }
 
     registerRoomRpcHandlersOnStrand();
@@ -406,8 +408,12 @@ asio::awaitable<std::string> PollSessionController::HandleInboundRpc(
                     const std::uint64_t prevRev = ctrl.runtime_->roomRevision();
                     const bool isCohost =
                         ctrl.isCallerCohostOnStrand(invocation.caller_identity);
+                    const bool wasPending = ctrl.runtime_->handoverPending();
                     std::string out = ctrl.runtime_->handleManageRpc(
                         invocation.caller_identity, isCohost, invocation.payload, now);
+                    if (wasPending && !ctrl.runtime_->handoverPending() && ctrl.onAuthorityChanged_) {
+                        ctrl.onAuthorityChanged_(ctrl.runtime_->hostIdentity(), ctrl.runtime_->localIsAuthority());
+                    }
                     if (ctrl.runtime_->roomRevision() != prevRev) {
                         ctrl.pendingCoalescedBroadcast_ = true;
                         ctrl.flushOrScheduleTickOnStrand();
@@ -440,6 +446,38 @@ asio::awaitable<std::string> PollSessionController::HandleInboundRpc(
     co_return *res;
 }
 
+void PollSessionController::sendHandoverOnStrand(
+    const cohavora::poll::PollAuthorityTransition &transition) {
+    const auto targetNewHost = runtime_->hostIdentity();
+    if (transition.handover_manage_rpc_json.has_value() &&
+        !targetNewHost.empty() &&
+        performRpc_) {
+        performRpc_(
+            targetNewHost,
+            std::string(cohavora::poll::kRpcManage),
+            *transition.handover_manage_rpc_json,
+            kDefaultRpcTimeoutSec,
+            [weak = weak_from_this(), binding = authorityBinding_, targetNewHost,
+             snapshot = *transition.handover_manage_rpc_json](
+                    bool ok, bool timedOut, std::string, std::string) mutable {
+                // The receiver consumes the old authority exactly once. A lost
+                // response may be retried once, only within the same binding.
+                if (ok || !timedOut) return;
+                if (auto ctrl = weak.lock()) {
+                    ctrl->post([binding, targetNewHost, snapshot = std::move(snapshot)](
+                                   PollSessionController& current) mutable {
+                        if (current.retired_ || !current.runtime_ || !current.performRpc_ ||
+                            current.authorityBinding_ != binding ||
+                            current.runtime_->hostIdentity() != targetNewHost) return;
+                        current.performRpc_(targetNewHost, std::string(cohavora::poll::kRpcManage),
+                            std::move(snapshot), kDefaultRpcTimeoutSec,
+                            [](bool, bool, std::string, std::string) {});
+                    });
+                }
+            });
+    }
+}
+
 void PollSessionController::SetAuthority(
     std::string hostIdentity,
     bool localIsCohost,
@@ -458,19 +496,11 @@ void PollSessionController::SetAuthority(
         }
 
         const std::string targetNewHost = hostIdentity;
+        if (targetNewHost != self.runtime_->hostIdentity()) ++self.authorityBinding_;
         const auto transition = self.runtime_->setAuthority(
             std::move(hostIdentity), localIsCohost, self.nowMs());
 
-        if (transition.handover_manage_rpc_json.has_value() &&
-            !targetNewHost.empty() &&
-            self.performRpc_) {
-            self.performRpc_(
-                targetNewHost,
-                std::string(cohavora::poll::kRpcManage),
-                *transition.handover_manage_rpc_json,
-                kDefaultRpcTimeoutSec,
-                [](bool, bool, std::string, std::string) {});
-        }
+        self.sendHandoverOnStrand(transition);
 
         if (self.runtime_->localIsPrimaryHost()) {
             self.registerRoomRpcHandlersOnStrand();
@@ -1040,7 +1070,7 @@ void PollSessionController::emitLocalStateOnStrand() {
 }
 
 void PollSessionController::flushOrScheduleTickOnStrand() {
-    if (retired_ || !runtime_ || !runtime_->localIsPrimaryHost()) {
+    if (retired_ || !runtime_ || !runtime_->localIsPrimaryHost() || runtime_->handoverPending()) {
         stopTickOnStrand();
         return;
     }

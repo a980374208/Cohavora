@@ -81,6 +81,14 @@ enum class BusinessErrorKey : int32_t {
     PasswordChanged = 31,
     SessionRevoked = 32,
     RefreshTokenExpired = 33,
+    GuildNotFound = 34,
+    GuildInviteInvalid = 35,
+    GuildPermissionDenied = 36,
+    ChannelNotFound = 37,
+    VoiceChannelFull = 38,
+    DmBlockedByPrivacy = 39,
+    GuildOwnerCannotLeave = 40,
+    ChannelPassword = 41,
 };
 
 enum class HttpTransportErrorKind : int32_t {

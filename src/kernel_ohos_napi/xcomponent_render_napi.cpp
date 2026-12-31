@@ -1059,6 +1059,9 @@ napi_value NapiDetachXComponentSurface(napi_env env, napi_callback_info info) {
 }
 
 struct CameraCaptureBox {
+    // The capture holds the native video source until teardown, even if its
+    // external handle is destroyed first. Retain the corresponding runtime.
+    std::shared_ptr<livekit::KernelRuntime> runtime_lease;
     std::unique_ptr<livekit::ohos::OhosCameraCapture> capture;
     std::weak_ptr<SafeVideoSourceBox> video_box;
     // Opaque handle key for LocalCameraPreviewBridge identity matching; never dereferenced.
@@ -1103,23 +1106,22 @@ napi_value NapiCameraCaptureCreate(napi_env env, napi_callback_info info) {
 
     std::shared_ptr<SafeVideoSourceBox> video_box;
     cohavora_video_source* preview_id = nullptr;
-    std::shared_ptr<livekit::VideoSource> live_video_src;
+    std::weak_ptr<livekit::VideoSource> expected_source;
     if (argc >= 2 && !IsNullOrUndefined(env, argv[1])) {
         video_box = ExtractVideoSourceBox(env, argv[1]);
         if (!video_box) {
             return MakeNull(env);
         }
         std::lock_guard<std::mutex> lock(video_box->mutex);
-        if (!video_box->source) {
+        if (!video_box->source || !video_box->source->source) {
             return MakeNull(env);
         }
         preview_id = video_box->source;
-        live_video_src = video_box->source->source;
+        expected_source = video_box->source->source;
     }
 
     auto box = std::make_unique<CameraCaptureBox>();
     box->video_box = video_box;
-    box->preview_handle_id = preview_id;
 
     if (argc >= 3 && !IsNullOrUndefined(env, argv[2])) {
         CreateThreadsafeCallback(
@@ -1140,7 +1142,7 @@ napi_value NapiCameraCaptureCreate(napi_env env, napi_callback_info info) {
             return;
         }
         std::lock_guard<std::mutex> lock(v_box->mutex);
-        if (!v_box->source) {
+        if (!v_box->source || v_box->source != raw_box->preview_handle_id) {
             if (desc.release_fn) desc.release_fn(desc.release_owner, nullptr);
             return;
         }
@@ -1189,7 +1191,22 @@ napi_value NapiCameraCaptureCreate(napi_env env, napi_callback_info info) {
     if (!box->capture) {
         return MakeNull(env);
     }
-    if (preview_id && live_video_src) {
+    if (video_box) {
+        std::shared_ptr<livekit::VideoSource> live_video_src;
+        {
+            // Camera discovery ran without the handle lock. Recheck both the
+            // handle and the source owner before committing the selected size.
+            std::lock_guard<std::mutex> lock(video_box->mutex);
+            if (video_box->source == preview_id &&
+                !expected_source.owner_before(preview_id->source) &&
+                !preview_id->source.owner_before(expected_source) &&
+                box->capture->BindSourceBeforeStart(preview_id->source)) {
+                box->runtime_lease = preview_id->runtime_lease;
+                box->preview_handle_id = preview_id;
+                live_video_src = preview_id->source;
+            }
+        }
+        if (!live_video_src) return MakeNull(env);
         LocalCameraPreviewBridge::Instance().OnCameraSourceCreated(
             preview_id, live_video_src);
     }

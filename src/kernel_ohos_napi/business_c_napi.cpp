@@ -2538,17 +2538,15 @@ napi_value BuildCancelledResult(napi_env env, cohavora_business_status st,
     return obj;
 }
 
-napi_value NapiOutboundQueueCancelById(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2]{};
-    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+napi_value RetireOutboundById(
+    napi_env env, size_t argc, const napi_value* argv, decltype(&cohavora_outbound_queue_cancel_by_id) retire) {
     auto* q = argc >= 1 ? UnwrapHandle<cohavora_outbound_attachment_queue>(env, argv[0], HandleMagic::kOutboundQueue) : nullptr;
     std::string id;
     if (!q || argc < 2 || !GetUtf8(env, argv[1], &id)) {
         return BuildCancelledResult(env, COHAVORA_BIZ_STATUS_INVALID_ARGUMENT, {});
     }
     std::vector<std::tuple<std::string, std::string, std::string, int64_t>> items;
-    const auto st = cohavora_outbound_queue_cancel_by_id(
+    const auto st = retire(
         q, id.c_str(),
         [](const cohavora_outbound_cancelled_view* v, void* ud) {
             if (!v || !ud) return;
@@ -2560,6 +2558,20 @@ napi_value NapiOutboundQueueCancelById(napi_env env, napi_callback_info info) {
         },
         &items);
     return BuildCancelledResult(env, st, items);
+}
+
+napi_value NapiOutboundQueueCancelById(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    return RetireOutboundById(env, argc, argv, cohavora_outbound_queue_cancel_by_id);
+}
+
+napi_value NapiOutboundQueueRecallByTransferId(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    return RetireOutboundById(env, argc, argv, cohavora_outbound_queue_recall_by_transfer_id);
 }
 
 napi_value NapiOutboundQueueClearAll(napi_env env, napi_callback_info info) {
@@ -2770,10 +2782,24 @@ napi_value NapiNetworkObservePath(napi_env env, napi_callback_info info) {
 // =========================================================================
 // 5. Media Intent Arbitration
 // =========================================================================
-napi_value MediaIntentSnapshotToObject(napi_env env, const cohavora_media_intent_snapshot& s) {
+napi_value MakeMediaUint64(napi_env env, uint64_t value) {
+    napi_value result = nullptr;
+    napi_create_bigint_uint64(env, value, &result);
+    return result;
+}
+
+bool GetMediaUint64(napi_env env, napi_value value, uint64_t* out) {
+    bool lossless = false;
+    return napi_get_value_bigint_uint64(env, value, out, &lossless) == napi_ok && lossless;
+}
+
+napi_value MediaIntentSnapshotToObject(napi_env env, const cohavora_media_intent_snapshot& s,
+                                       const cohavora_media_intent_snapshot_v2* v2 = nullptr) {
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
-    SetProp(env, obj, "sessionGeneration", MakeUint64Number(env, s.session_generation));
+    // Preserve the numeric fields of the v1 API. All v2 uint64_t values are bigint.
+    const auto make64 = v2 ? MakeMediaUint64 : MakeUint64Number;
+    SetProp(env, obj, "sessionGeneration", make64(env, s.session_generation));
     SetProp(env, obj, "reconnectPolicy", MakeInt32(env, s.reconnect_policy));
     SetProp(env, obj, "activeInterrupts", MakeUint32(env, s.active_interrupts));
     SetProp(env, obj, "micDesired", MakeBool(env, s.mic_desired != 0));
@@ -2790,12 +2816,21 @@ napi_value MediaIntentSnapshotToObject(napi_env env, const cohavora_media_intent
     SetProp(env, obj, "shareEffectivePaused", MakeBool(env, s.share_effective_paused != 0));
     SetProp(env, obj, "shareAutoResumePermitted", MakeBool(env, s.share_auto_resume_permitted != 0));
     SetProp(env, obj, "shareQualityStatus", MakeUint32(env, s.share_quality_status));
-    SetProp(env, obj, "shareQualityRevision", MakeUint64Number(env, s.share_quality_revision));
+    SetProp(env, obj, "shareQualityRevision", make64(env, s.share_quality_revision));
     SetProp(env, obj, "requestedShareQuality", MakeInt32(env, s.requested_share_quality));
     SetProp(env, obj, "effectiveShareQuality", MakeInt32(env, s.effective_share_quality));
     SetProp(env, obj, "staleEventCount", MakeUint32(env, s.stale_event_count));
     SetProp(env, obj, "preferredCameraId", MakeString(env, s.preferred_camera_id));
     SetProp(env, obj, "selectedCameraId", MakeString(env, s.selected_camera_id));
+    if (v2) {
+        SetProp(env, obj, "version", MakeUint32(env, v2->version));
+        SetProp(env, obj, "micPrepState", MakeUint32(env, v2->mic_prep_state));
+        SetProp(env, obj, "camPrepState", MakeUint32(env, v2->cam_prep_state));
+        SetProp(env, obj, "micMuteRevision", make64(env, v2->mic_mute_revision));
+        SetProp(env, obj, "appliedMicMuteRevision", make64(env, v2->applied_mic_mute_revision));
+        SetProp(env, obj, "camMuteRevision", make64(env, v2->cam_mute_revision));
+        SetProp(env, obj, "appliedCamMuteRevision", make64(env, v2->applied_cam_mute_revision));
+    }
     return obj;
 }
 
@@ -2860,6 +2895,58 @@ napi_value NapiMediaIntentSnapshotGet(napi_env env, napi_callback_info info) {
     SetProp(env, obj, "status", MakeInt32(env, st));
     SetProp(env, obj, "snapshot", MediaIntentSnapshotToObject(env, s));
     return obj;
+}
+
+napi_value NapiMediaIntentSnapshotGetV2(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* c = argc >= 1 ? UnwrapHandle<cohavora_media_intent>(env, argv[0], HandleMagic::kMediaIntent) : nullptr;
+    cohavora_media_intent_snapshot_v2 s{};
+    s.struct_size = sizeof(s);
+    const auto st = c ? cohavora_media_intent_snapshot_get_v2(c, &s) : COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    SetProp(env, obj, "status", MakeInt32(env, st));
+    SetProp(env, obj, "snapshot", MediaIntentSnapshotToObject(env, s.base, &s));
+    return obj;
+}
+
+napi_value NapiMediaIntentMarkPrepState(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* c = argc >= 1 ? UnwrapHandle<cohavora_media_intent>(env, argv[0], HandleMagic::kMediaIntent) : nullptr;
+    cohavora_media_intent_transition tr{};
+    InitTransitionStruct(tr);
+    uint64_t gen = 0;
+    bool video = false;
+    int32_t state = 0;
+    double raw_state = 0;
+    if (!c || argc < 4 || !GetMediaUint64(env, argv[1], &gen) ||
+        napi_get_value_bool(env, argv[2], &video) != napi_ok ||
+        !GetInt32(env, argv[3], &state) || !GetDouble(env, argv[3], &raw_state) || raw_state != state) {
+        return MediaIntentTransitionResult(env, COHAVORA_BIZ_STATUS_INVALID_ARGUMENT, tr);
+    }
+    const auto st = cohavora_media_intent_mark_prep_state(c, gen, video ? 1 : 0, state, &tr);
+    return MediaIntentTransitionResult(env, st, tr);
+}
+
+napi_value NapiMediaIntentOnMuteApplied(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* c = argc >= 1 ? UnwrapHandle<cohavora_media_intent>(env, argv[0], HandleMagic::kMediaIntent) : nullptr;
+    cohavora_media_intent_transition tr{};
+    InitTransitionStruct(tr);
+    uint64_t gen = 0, revision = 0;
+    bool video = false;
+    if (!c || argc < 4 || !GetMediaUint64(env, argv[1], &gen) ||
+        napi_get_value_bool(env, argv[2], &video) != napi_ok || !GetMediaUint64(env, argv[3], &revision)) {
+        return MediaIntentTransitionResult(env, COHAVORA_BIZ_STATUS_INVALID_ARGUMENT, tr);
+    }
+    const auto st = cohavora_media_intent_on_mute_applied(c, gen, video ? 1 : 0, revision, &tr);
+    return MediaIntentTransitionResult(env, st, tr);
 }
 
 napi_value NapiMediaIntentBeginSession(napi_env env, napi_callback_info info) {
@@ -5146,6 +5233,7 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("outboundQueueMarkCurrentPacketSent", &NapiOutboundQueueMarkCurrentPacketSent));
     out.push_back(MakeMethod("outboundQueueHandleResumeRequestRaw", &NapiOutboundQueueHandleResumeRequestRaw));
     out.push_back(MakeMethod("outboundQueueCancelById", &NapiOutboundQueueCancelById));
+    out.push_back(MakeMethod("outboundQueueRecallByTransferId", &NapiOutboundQueueRecallByTransferId));
     out.push_back(MakeMethod("outboundQueueClearAll", &NapiOutboundQueueClearAll));
     out.push_back(MakeMethod("outboundQueuePruneCache", &NapiOutboundQueuePruneCache));
 
@@ -5181,6 +5269,9 @@ void RegisterBusinessCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("mediaIntentDestroy", &NapiMediaIntentDestroy));
     out.push_back(MakeMethod("mediaIntentReset", &NapiMediaIntentReset));
     out.push_back(MakeMethod("mediaIntentSnapshotGet", &NapiMediaIntentSnapshotGet));
+    out.push_back(MakeMethod("mediaIntentSnapshotGetV2", &NapiMediaIntentSnapshotGetV2));
+    out.push_back(MakeMethod("mediaIntentMarkPrepState", &NapiMediaIntentMarkPrepState));
+    out.push_back(MakeMethod("mediaIntentOnMuteApplied", &NapiMediaIntentOnMuteApplied));
     out.push_back(MakeMethod("mediaIntentBeginSession", &NapiMediaIntentBeginSession));
     out.push_back(MakeMethod("mediaIntentSetUserMicDesired", &NapiMediaIntentSetUserMicDesired));
     out.push_back(MakeMethod("mediaIntentSetUserCamDesired", &NapiMediaIntentSetUserCamDesired));

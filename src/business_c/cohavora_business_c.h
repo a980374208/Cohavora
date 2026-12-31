@@ -840,6 +840,12 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_outbound_queue_cancel_
     const char* message_or_transfer_id,
     cohavora_outbound_cancelled_visitor_fn visitor,
     void* user_data);
+/* After authorizing recall, retire exactly the original wire transfer, including cached replays. */
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_outbound_queue_recall_by_transfer_id(
+    cohavora_outbound_attachment_queue* queue,
+    const char* transfer_id,
+    cohavora_outbound_cancelled_visitor_fn visitor,
+    void* user_data);
 COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_outbound_queue_clear_all(
     cohavora_outbound_attachment_queue* queue,
     cohavora_outbound_cancelled_visitor_fn visitor,
@@ -1095,6 +1101,34 @@ typedef struct cohavora_media_intent_snapshot {
     char selected_camera_id[256];
 } cohavora_media_intent_snapshot;
 
+typedef enum cohavora_media_prep_state {
+    COHAVORA_MEDIA_PREP_NOT_STARTED = 0,
+    COHAVORA_MEDIA_PREP_SKIPPED_BY_INTENT = 1,
+    COHAVORA_MEDIA_PREP_ATTEMPTED = 2
+} cohavora_media_prep_state;
+
+#define COHAVORA_MEDIA_INTENT_SNAPSHOT_VERSION_V2 UINT32_C(2)
+
+/*
+ * Set only the outer struct_size before snapshot_get_v2. The returned base
+ * and extensions describe the same controller state. Attempted does not imply
+ * device readiness. A zero revision means no request or no acknowledgement,
+ * respectively. A nonzero request is confirmed only when its applied revision
+ * matches within the same session_generation.
+ */
+typedef struct cohavora_media_intent_snapshot_v2 {
+    uint32_t struct_size;
+    uint32_t version;
+    cohavora_media_intent_snapshot base;
+    uint8_t mic_prep_state; /* cohavora_media_prep_state */
+    uint8_t cam_prep_state; /* cohavora_media_prep_state */
+    uint8_t reserved[6];
+    uint64_t mic_mute_revision;
+    uint64_t applied_mic_mute_revision;
+    uint64_t cam_mute_revision;
+    uint64_t applied_cam_mute_revision;
+} cohavora_media_intent_snapshot_v2;
+
 typedef struct cohavora_media_intent_transition {
     uint32_t struct_size;
     uint8_t accepted;
@@ -1109,6 +1143,27 @@ COHAVORA_BUSINESS_C_API void cohavora_media_intent_reset(cohavora_media_intent* 
 COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_media_intent_snapshot_get(
     const cohavora_media_intent* controller,
     cohavora_media_intent_snapshot* out_snapshot);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_media_intent_snapshot_get_v2(
+    const cohavora_media_intent* controller,
+    cohavora_media_intent_snapshot_v2* out_snapshot);
+/*
+ * Serialize calls on the controller. Use is_video=0 for mic, 1 for camera.
+ * Report prep attempts in order. For mute completion pass the generation and
+ * revision captured when issuing the operation. Stale events return OK with
+ * accepted=0 in the optional v1 transition.
+ */
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_media_intent_mark_prep_state(
+    cohavora_media_intent* controller,
+    uint64_t session_generation,
+    uint8_t is_video,
+    int32_t state, /* cohavora_media_prep_state */
+    cohavora_media_intent_transition* out_transition);
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_media_intent_on_mute_applied(
+    cohavora_media_intent* controller,
+    uint64_t session_generation,
+    uint8_t is_video,
+    uint64_t revision,
+    cohavora_media_intent_transition* out_transition);
 COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_media_intent_begin_session(
     cohavora_media_intent* controller,
     uint64_t session_generation,
@@ -2124,7 +2179,15 @@ typedef enum cohavora_om_error_key {
     COHAVORA_OM_ERR_ACCOUNT_DISABLED = 30,
     COHAVORA_OM_ERR_PASSWORD_CHANGED = 31,
     COHAVORA_OM_ERR_SESSION_REVOKED = 32,
-    COHAVORA_OM_ERR_REFRESH_TOKEN_EXPIRED = 33
+    COHAVORA_OM_ERR_REFRESH_TOKEN_EXPIRED = 33,
+    COHAVORA_OM_ERR_GUILD_NOT_FOUND = 34,
+    COHAVORA_OM_ERR_GUILD_INVITE_INVALID = 35,
+    COHAVORA_OM_ERR_GUILD_PERMISSION_DENIED = 36,
+    COHAVORA_OM_ERR_CHANNEL_NOT_FOUND = 37,
+    COHAVORA_OM_ERR_VOICE_CHANNEL_FULL = 38,
+    COHAVORA_OM_ERR_DM_BLOCKED_BY_PRIVACY = 39,
+    COHAVORA_OM_ERR_GUILD_OWNER_CANNOT_LEAVE = 40,
+    COHAVORA_OM_ERR_CHANNEL_PASSWORD = 41
 } cohavora_om_error_key;
 
 typedef enum cohavora_event_stream_state {
@@ -2398,6 +2461,12 @@ COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_send_presence_watch(
     size_t fixed_count,
     const char* const* viewport_user_ids,
     size_t viewport_count);
+COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_send_guild_watch(
+    cohavora_user_event_stream* stream,
+    const char* const* guild_ids,
+    size_t guild_count);
+COHAVORA_BUSINESS_C_API int32_t cohavora_event_stream_classify_frame_type(
+    const char* type_name);
 COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_start(
     cohavora_user_event_stream* stream);
 COHAVORA_BUSINESS_C_API void cohavora_user_event_stream_stop(
@@ -3125,6 +3194,123 @@ COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_update_verify_hap_file
     size_t* out_len,
     char* out_err_buf,
     size_t out_err_cap);
+
+/* =========================================================================
+ * 20. Dual Workspace Mode & Oopz Channel / Guild Shared Policies
+ * ========================================================================= */
+
+typedef enum cohavora_workspace_mode {
+    COHAVORA_WORKSPACE_MODE_MEETING = 0,
+    COHAVORA_WORKSPACE_MODE_CHANNEL = 1
+} cohavora_workspace_mode;
+
+typedef enum cohavora_event_stream_frame_type {
+    COHAVORA_EVENT_FRAME_UNKNOWN = 0,
+    COHAVORA_EVENT_FRAME_HELLO_OK = 1,
+    COHAVORA_EVENT_FRAME_PONG = 2,
+    COHAVORA_EVENT_FRAME_SESSION_KICKED = 3,
+    COHAVORA_EVENT_FRAME_CONTACT_RELATION_UPDATED = 4,
+    COHAVORA_EVENT_FRAME_CONTACT_REQUEST_RECEIVED = 5,
+    COHAVORA_EVENT_FRAME_CONTACT_REQUEST_HANDLED = 6,
+    COHAVORA_EVENT_FRAME_ORG_TREE_UPDATED = 7,
+    COHAVORA_EVENT_FRAME_MEETING_INVITED = 8,
+    COHAVORA_EVENT_FRAME_PRESENCE_CHANGED_BATCH = 9,
+    COHAVORA_EVENT_FRAME_CALL_INCOMING = 10,
+    COHAVORA_EVENT_FRAME_CALL_ACCEPTED = 11,
+    COHAVORA_EVENT_FRAME_CALL_REJECTED = 12,
+    COHAVORA_EVENT_FRAME_CALL_CANCELLED = 13,
+    COHAVORA_EVENT_FRAME_CALL_TIMEOUT = 14,
+    COHAVORA_EVENT_FRAME_SESSION_DEVICES_CHANGED = 15,
+    COHAVORA_EVENT_FRAME_CALL_HANDLED_ELSEWHERE = 16,
+    COHAVORA_EVENT_FRAME_GUILD_JOINED = 17,
+    COHAVORA_EVENT_FRAME_GUILD_LEFT = 18,
+    COHAVORA_EVENT_FRAME_GUILD_STRUCTURE_UPDATED = 19,
+    COHAVORA_EVENT_FRAME_GUILD_MEMBER_ROLE_UPDATED = 20,
+    COHAVORA_EVENT_FRAME_GUILD_VOICE_STATE_UPDATED = 21,
+    COHAVORA_EVENT_FRAME_CHANNEL_MESSAGE_CREATED = 22,
+    COHAVORA_EVENT_FRAME_CHANNEL_MESSAGE_UPDATED = 23,
+    COHAVORA_EVENT_FRAME_CHANNEL_MESSAGE_DELETED = 24,
+    COHAVORA_EVENT_FRAME_DM_MESSAGE_CREATED = 25
+} cohavora_event_stream_frame_type;
+
+#pragma pack(push, 8)
+typedef struct cohavora_voice_self_audio_state {
+    uint32_t struct_size;
+    uint8_t self_muted;
+    uint8_t self_deafened;
+    uint8_t pre_deafen_muted;
+    uint8_t reserved;
+} cohavora_voice_self_audio_state;
+#pragma pack(pop)
+
+COHAVORA_BUSINESS_C_API int32_t cohavora_workspace_mode_from_string(
+    const char* mode_str);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_workspace_mode_to_string(
+    int32_t mode,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+COHAVORA_BUSINESS_C_API uint8_t cohavora_workspace_mode_needs_restart(
+    int32_t active_mode,
+    int32_t configured_mode);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_guild_build_templates_catalog_json(
+    const char* lang_code,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_guild_build_ws_watch_frame_json(
+    const char* const* guild_ids,
+    size_t guild_count,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+// Metadata only. current/page contain {id,seq,deleted}, changed lists live IDs since
+// dispatch (including deletions), hasMore describes the latest page. Returns sorted
+// zero-based indices into current followed by page, without copying message bodies.
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_guild_plan_message_history_json(
+    const char* request_json,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_guild_voice_toggle_mic_mute(
+    const cohavora_voice_self_audio_state* current_state,
+    cohavora_voice_self_audio_state* out_next_state);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_guild_voice_toggle_deafen(
+    const cohavora_voice_self_audio_state* current_state,
+    cohavora_voice_self_audio_state* out_next_state);
+
+COHAVORA_BUSINESS_C_API int32_t cohavora_guild_clamp_participant_volume_percent(
+    int32_t volume_percent);
+
+COHAVORA_BUSINESS_C_API float cohavora_guild_participant_volume_to_linear_gain(
+    int32_t volume_percent);
+
+COHAVORA_BUSINESS_C_API int32_t cohavora_guild_linear_gain_to_participant_volume(
+    float linear_gain);
+
+COHAVORA_BUSINESS_C_API cohavora_business_status cohavora_guild_apply_participant_gain_pcm16(
+    int16_t* samples,
+    size_t sample_count,
+    int32_t volume_percent,
+    uint8_t locally_muted);
+
+COHAVORA_BUSINESS_C_API uint8_t cohavora_guild_is_supported_dnd_duration(
+    int32_t duration_minutes);
+
+COHAVORA_BUSINESS_C_API int64_t cohavora_guild_compute_dnd_mute_until_ms(
+    int32_t duration_minutes,
+    int64_t now_ms);
+
+COHAVORA_BUSINESS_C_API uint8_t cohavora_guild_is_dnd_muted_at(
+    int64_t mute_until_ms,
+    int64_t now_ms);
 
 #ifdef __cplusplus
 }

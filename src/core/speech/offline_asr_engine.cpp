@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <type_traits>
@@ -520,11 +521,53 @@ std::string ExtractJsonField(const char* raw_json, const char* key) {
 #endif
 }
 
+using DecoderHandle = std::unique_ptr<void, void (*)(void*)>;
+
+// A failed input does not own an empty pool slot. Keep a bounded retry history
+// independent of which decoder the next speaker will reuse.
+class DecoderFailures {
+public:
+    struct Entry {
+        std::string speaker;
+        std::string track;
+        int32_t sample_rate = 0;
+        std::chrono::steady_clock::time_point retry_after{};
+    };
+
+    Entry* Find(const std::string& speaker, const std::string& track, int32_t sample_rate) {
+        for (auto& entry : entries_) {
+            if (entry.sample_rate == sample_rate && entry.speaker == speaker && entry.track == track) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    void Record(Entry* prior, std::string speaker, std::string track, int32_t sample_rate) {
+        if (prior) {
+            prior->retry_after = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+            return;
+        }
+        // The first failure permits an immediate retry on the next input frame.
+        auto target = std::find_if(entries_.begin(), entries_.end(),
+                                   [](const Entry& entry) { return entry.sample_rate == 0; });
+        if (target == entries_.end()) {
+            target = entries_.begin() + next_eviction_;
+            next_eviction_ = (next_eviction_ + 1) % entries_.size();
+        }
+        *target = {std::move(speaker), std::move(track), sample_rate, {}};
+    }
+
+private:
+    std::array<Entry, kOfflineAsrMaxRecognizerPool> entries_{};
+    size_t next_eviction_ = 0;
+};
+
 struct DecoderSlot {
     bool active = false;
     std::string speaker;
     std::string track;
-    void* recognizer = nullptr;
+    DecoderHandle recognizer{nullptr, nullptr};
     int32_t rate = 16000;
     std::string segment_id;
     std::string previous_partial;
@@ -532,11 +575,22 @@ struct DecoderSlot {
     int64_t partial_at_ms = 0;
     uint64_t last_used_seq = 0;
 
+    template <typename Create>
+    bool EnsureDecoder(Create create, void (*destroy)(void*)) noexcept {
+        if (recognizer) return true;
+        try {
+            recognizer = DecoderHandle(create(), destroy);
+        } catch (...) {
+            return false;
+        }
+        return bool(recognizer);
+    }
+
     void Clear() {
         active = false;
         speaker.clear();
         track.clear();
-        recognizer = nullptr;
+        recognizer.reset();
         rate = 16000;
         segment_id.clear();
         previous_partial.clear();
@@ -686,11 +740,14 @@ bool OfflineAsrEngine::Start() {
         }
         segment_prefix_ += '_';
         started_.store(true, std::memory_order_release);
-        if (use_sherpa) {
-            worker_ = std::thread(&OfflineAsrEngine::RunSherpaWorker, this, sherpa_api);
-        } else {
-            worker_ = std::thread(&OfflineAsrEngine::RunWorker, this, vosk_api);
-        }
+        worker_ = std::thread([this, use_sherpa, sherpa_api, vosk_api] {
+            try {
+                if (use_sherpa) RunSherpaWorker(sherpa_api);
+                else RunWorker(vosk_api);
+            } catch (...) {
+                ReportReadiness(false);
+            }
+        });
     } catch (...) {
         started_.store(false, std::memory_order_release);
         return false;
@@ -704,15 +761,15 @@ bool OfflineAsrEngine::WaitUntilReady() {
         return false;
     }
     queue_cv_.wait(lock, [this] {
-        return model_ready_ || stopped_.load(std::memory_order_acquire);
+        return ready_ || stopped_.load(std::memory_order_acquire);
     });
-    return model_ready_ && !stopped_.load(std::memory_order_acquire);
+    return ready_ && !stopped_.load(std::memory_order_acquire);
 }
 
-void OfflineAsrEngine::ReportModelLoad(bool success) {
+void OfflineAsrEngine::ReportReadiness(bool success) {
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        model_ready_ = success;
+        ready_ = success;
         if (!success) {
             stopped_.store(true, std::memory_order_release);
         }
@@ -842,30 +899,23 @@ void OfflineAsrEngine::EmitCaption(const std::string& speaker,
 
 void OfflineAsrEngine::RunWorker(VoskApiTable api) {
     ThreadUtilityQosGuard qos_guard;
-    void* model = nullptr;
-    try {
-        model = api.model_new(options_.model_path.c_str());
-    } catch (...) {
-        ReportModelLoad(false);
-        return;
-    }
-    ReportModelLoad(model != nullptr);
-    if (!model) {
+    const DecoderHandle model(api.model_new(options_.model_path.c_str()), api.model_free);
+    if (!model || stopped_.load(std::memory_order_acquire)) {
+        ReportReadiness(false);
         return;
     }
 
     // Fixed-capacity 8-slot LRU recognizer pool (zero linked-list or map node heap churn).
     std::array<DecoderSlot, kOfflineAsrMaxRecognizerPool> slots{};
+    DecoderFailures failures;
     uint64_t lru_use_seq = 0;
 
-    auto evict_all = [&]() {
-        for (auto& slot : slots) {
-            if (slot.active && slot.recognizer) {
-                api.recognizer_free(slot.recognizer);
-            }
-            slot.Clear();
-        }
-    };
+    // Reserve no speaker identity. The first frame can reuse this 16 kHz decoder
+    // or replace it at its actual input rate, just like a later rate change.
+    slots.front().recognizer = DecoderHandle(
+        api.recognizer_new(model.get(), static_cast<float>(slots.front().rate)), api.recognizer_free);
+    ReportReadiness(bool(slots.front().recognizer));
+    if (!slots.front().recognizer) return;
 
     while (!stopped_.load(std::memory_order_acquire)) {
         PcmFrame frame;
@@ -927,15 +977,13 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
         }
 
         size_t slot_idx = kOfflineAsrMaxRecognizerPool;
+        DecoderSlot* rate_change = nullptr;
         for (size_t i = 0; i < slots.size(); ++i) {
             if (slots[i].active &&
                 slots[i].speaker == frame.speaker &&
                 slots[i].track == frame.track) {
                 if (slots[i].rate != target_rate) {
-                    if (slots[i].recognizer) {
-                        api.recognizer_free(slots[i].recognizer);
-                    }
-                    slots[i].Clear();
+                    rate_change = &slots[i];
                 } else {
                     slot_idx = i;
                 }
@@ -944,6 +992,9 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
         }
 
         if (slot_idx == kOfflineAsrMaxRecognizerPool) {
+            auto* prior = failures.Find(frame.speaker, frame.track, frame.sample_rate);
+            if (prior && std::chrono::steady_clock::now() < prior->retry_after) continue;
+            if (rate_change) rate_change->Clear();
             size_t free_idx = kOfflineAsrMaxRecognizerPool;
             size_t oldest_idx = 0;
             uint64_t oldest_seq = (std::numeric_limits<uint64_t>::max)();
@@ -961,20 +1012,21 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
                 slot_idx = free_idx;
             } else {
                 slot_idx = oldest_idx;
-                if (slots[slot_idx].recognizer) {
-                    api.recognizer_free(slots[slot_idx].recognizer);
-                }
                 slots[slot_idx].Clear();
             }
 
-            void* rec = api.recognizer_new(model, static_cast<float>(target_rate));
-            if (!rec) {
+            auto& slot = slots[slot_idx];
+            if (slot.recognizer && slot.rate != target_rate) slot.Clear();
+            if (!slot.EnsureDecoder([&] {
+                    return api.recognizer_new(model.get(), static_cast<float>(target_rate));
+                }, api.recognizer_free)) {
+                failures.Record(prior, std::move(frame.speaker), std::move(frame.track), frame.sample_rate);
                 continue;
             }
+            if (prior) *prior = {};
             slots[slot_idx].active = true;
             slots[slot_idx].speaker = std::move(frame.speaker);
             slots[slot_idx].track = std::move(frame.track);
-            slots[slot_idx].recognizer = rec;
             slots[slot_idx].rate = target_rate;
             slots[slot_idx].segment_id = NextSegmentId();
             slots[slot_idx].previous_partial.clear();
@@ -986,7 +1038,7 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
         active.last_used_seq = ++lru_use_seq;
 
         const int accepted = api.recognizer_accept_waveform_s(
-            active.recognizer, feed_ptr, static_cast<int>(feed_len));
+            active.recognizer.get(), feed_ptr, static_cast<int>(feed_len));
         const bool is_final = accepted != 0;
         const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch())
@@ -999,8 +1051,8 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
         active.partial_at_ms = now_ms;
 
         const char* raw_json = is_final
-            ? api.recognizer_result(active.recognizer)
-            : api.recognizer_partial_result(active.recognizer);
+            ? api.recognizer_result(active.recognizer.get())
+            : api.recognizer_partial_result(active.recognizer.get());
         const std::string text = ExtractJsonField(raw_json, is_final ? "text" : "partial");
         if (!text.empty() && (is_final || text != active.previous_partial)) {
             EmitCaption(active.speaker, active.track, active.segment_id, text, is_final);
@@ -1014,25 +1066,20 @@ void OfflineAsrEngine::RunWorker(VoskApiTable api) {
         }
     }
 
-    evict_all();
-    api.model_free(model);
 }
 
 void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
     ThreadUtilityQosGuard qos_guard;
-    void* recognizer = nullptr;
-    try {
-        recognizer = api.create_recognizer(options_.model_path.c_str(), options_.language.c_str());
-    } catch (...) {
-        ReportModelLoad(false);
-        return;
-    }
-    ReportModelLoad(recognizer != nullptr);
-    if (!recognizer) {
+    const DecoderHandle owner(api.create_recognizer(options_.model_path.c_str(), options_.language.c_str()),
+                              api.destroy_recognizer);
+    void* recognizer = owner.get();
+    if (!recognizer || stopped_.load(std::memory_order_acquire)) {
+        ReportReadiness(false);
         return;
     }
 
     std::array<DecoderSlot, kOfflineAsrMaxRecognizerPool> slots{};
+    DecoderFailures failures;
     uint64_t lru_use_seq = 0;
     std::vector<int16_t> mono_scratch;
     std::vector<int16_t> resampled_scratch;
@@ -1042,14 +1089,9 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
     std::vector<PcmFrame> drained_frames;
     drained_frames.reserve(16);
 
-    auto evict_all = [&]() {
-        for (auto& slot : slots) {
-            if (slot.active && slot.recognizer) {
-                api.destroy_stream(slot.recognizer);
-            }
-            slot.Clear();
-        }
-    };
+    slots.front().recognizer = DecoderHandle(api.create_stream(recognizer), api.destroy_stream);
+    ReportReadiness(bool(slots.front().recognizer));
+    if (!slots.front().recognizer) return;
 
     while (!stopped_.load(std::memory_order_acquire)) {
         drained_frames.clear();
@@ -1125,6 +1167,8 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
                 }
             }
             if (slot_idx == kOfflineAsrMaxRecognizerPool) {
+                auto* prior = failures.Find(frame.speaker, frame.track, frame.sample_rate);
+                if (prior && std::chrono::steady_clock::now() < prior->retry_after) continue;
                 size_t free_idx = kOfflineAsrMaxRecognizerPool;
                 size_t oldest_idx = 0;
                 uint64_t oldest_seq = (std::numeric_limits<uint64_t>::max)();
@@ -1142,20 +1186,19 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
                     slot_idx = free_idx;
                 } else {
                     slot_idx = oldest_idx;
-                    if (slots[slot_idx].recognizer) {
-                        api.destroy_stream(slots[slot_idx].recognizer);
-                    }
                     slots[slot_idx].Clear();
                 }
 
-                void* stream = api.create_stream(recognizer);
-                if (!stream) {
+                if (!slots[slot_idx].EnsureDecoder([&] {
+                        return api.create_stream(recognizer);
+                    }, api.destroy_stream)) {
+                    failures.Record(prior, std::move(frame.speaker), std::move(frame.track), frame.sample_rate);
                     continue;
                 }
+                if (prior) *prior = {};
                 slots[slot_idx].active = true;
                 slots[slot_idx].speaker = std::move(frame.speaker);
                 slots[slot_idx].track = std::move(frame.track);
-                slots[slot_idx].recognizer = stream;
                 slots[slot_idx].rate = target_rate;
                 slots[slot_idx].segment_id = NextSegmentId();
                 slots[slot_idx].previous_partial.clear();
@@ -1167,7 +1210,7 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
             float_scratch.resize(feed_len);
             cohavora::simd::S16ToFloatNormalized(feed_ptr, float_scratch.data(), feed_len);
             api.accept_waveform(
-                slots[slot_idx].recognizer,
+                slots[slot_idx].recognizer.get(),
                 target_rate,
                 float_scratch.data(),
                 static_cast<int32_t>(feed_len));
@@ -1181,8 +1224,8 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
             int32_t batch_count = 0;
             for (size_t i = 0; i < slots.size() && batch_count < static_cast<int32_t>(kOfflineAsrSherpaMaxBatch); ++i) {
                 if (slots[i].active && slots[i].recognizer &&
-                    api.is_ready(recognizer, slots[i].recognizer) != 0) {
-                    batch_streams[batch_count] = slots[i].recognizer;
+                    api.is_ready(recognizer, slots[i].recognizer.get()) != 0) {
+                    batch_streams[batch_count] = slots[i].recognizer.get();
                     batch_slot_indices[batch_count] = i;
                     ++batch_count;
                 }
@@ -1210,7 +1253,7 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
                 continue;
             }
             auto& active = slots[i];
-            const bool is_final = api.is_endpoint(recognizer, active.recognizer) != 0;
+            const bool is_final = api.is_endpoint(recognizer, active.recognizer.get()) != 0;
             if (!is_final && active.has_partial_time &&
                 (now_ms - active.partial_at_ms) < options_.partial_throttle_ms) {
                 continue;
@@ -1219,7 +1262,7 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
             active.partial_at_ms = now_ms;
 
             const SherpaOnnxOnlineRecognizerResultView* res =
-                api.get_result(recognizer, active.recognizer);
+                api.get_result(recognizer, active.recognizer.get());
             std::string text;
             if (res && res->text) {
                 text = TrimUtf8(std::string(res->text));
@@ -1231,7 +1274,7 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
                 EmitCaption(active.speaker, active.track, active.segment_id, text, is_final);
             }
             if (is_final) {
-                api.reset(recognizer, active.recognizer);
+                api.reset(recognizer, active.recognizer.get());
                 active.previous_partial.clear();
                 active.segment_id = NextSegmentId();
                 active.has_partial_time = false;
@@ -1241,8 +1284,6 @@ void OfflineAsrEngine::RunSherpaWorker(SherpaOnnxApiTable api) {
         }
     }
 
-    evict_all();
-    api.destroy_recognizer(recognizer);
 }
 
 } // namespace cohavora::speech

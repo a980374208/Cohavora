@@ -149,7 +149,7 @@ public:
     OfflineAsrEngine& operator=(const OfflineAsrEngine&) = delete;
 
     bool Start();
-    // For background callers that need the actual model load result after Start().
+    // Background callers wait for both the model and the first decoder, before offering PCM.
     bool WaitUntilReady();
     bool OfferFrame(std::string speaker,
                     std::string track,
@@ -169,7 +169,7 @@ private:
     };
 
     std::string NextSegmentId();
-    void ReportModelLoad(bool success);
+    void ReportReadiness(bool success);
     void EmitCaption(const std::string& speaker,
                      const std::string& track,
                      const std::string& segment_id,
@@ -184,7 +184,7 @@ private:
     OfflineAsrCaptionCallback on_caption_;
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
-    bool model_ready_ = false; // Protected by queue_mutex_.
+    bool ready_ = false; // Protected by queue_mutex_.
     std::deque<PcmFrame> queue_;
     std::mutex stop_mutex_;
     std::condition_variable stop_cv_;

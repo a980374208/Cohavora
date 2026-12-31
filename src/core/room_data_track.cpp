@@ -982,6 +982,20 @@ void Room::DrainDataTrackSendQueue(uint64_t generation) {
     }
 }
 
+std::shared_ptr<RemoteDataTrack> Room::remote_data_track_for_stream(
+    const std::shared_ptr<DataTrackStream>& stream) const {
+    if (!stream) return {};
+    std::lock_guard lock(room_mutex_);
+    for (const auto& [sid, entry] : remote_data_tracks_) {
+        (void)sid;
+        if (!entry || !entry->published) continue;
+        for (const auto& candidate : entry->active_streams) {
+            if (candidate.lock() == stream) return entry->track.lock();
+        }
+    }
+    return {};
+}
+
 std::shared_ptr<RemoteDataTrack> Room::BuildRemoteDataTrackObjectLocked(
     const std::shared_ptr<RemoteDataTrackEntry>& entry,
     uint64_t generation) {
@@ -991,7 +1005,7 @@ std::shared_ptr<RemoteDataTrack> Room::BuildRemoteDataTrackObjectLocked(
     return std::make_shared<RemoteDataTrack>(
         entry->info,
         entry->publisher_identity,
-        [weak_self, track_sid, generation](DataTrackSubscribeOptions opts)
+        [weak_self, weak_entry, track_sid, generation](DataTrackSubscribeOptions opts)
             -> asio::awaitable<DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>> {
             auto self = weak_self.lock();
             if (!self) {
@@ -1002,9 +1016,9 @@ std::shared_ptr<RemoteDataTrack> Room::BuildRemoteDataTrackObjectLocked(
                     });
                 }();
             }
-            return self->SubscribeRemoteDataTrackAsync(track_sid, std::move(opts), generation);
+            return self->SubscribeRemoteDataTrackAsync(track_sid, std::move(opts), generation, weak_entry);
         },
-        [weak_self, track_sid, generation](const DataTrackSubscribeOptions& opts)
+        [weak_self, weak_entry, track_sid, generation](const DataTrackSubscribeOptions& opts)
             -> DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError> {
             auto self = weak_self.lock();
             if (!self) {
@@ -1013,7 +1027,7 @@ std::shared_ptr<RemoteDataTrack> Room::BuildRemoteDataTrackObjectLocked(
                     "Room has been destroyed",
                 });
             }
-            return self->SubscribeRemoteDataTrackSync(track_sid, opts, generation);
+            return self->SubscribeRemoteDataTrackSync(track_sid, opts, generation, weak_entry);
         },
         [weak_entry](const DataTrackPipelineOptions& opts) {
             if (auto locked = weak_entry.lock()) {
@@ -1028,7 +1042,8 @@ std::shared_ptr<RemoteDataTrack> Room::BuildRemoteDataTrackObjectLocked(
 DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>
 Room::SubscribeRemoteDataTrackSync(const std::string& track_sid,
                                    const DataTrackSubscribeOptions& options,
-                                   uint64_t generation) {
+                                   uint64_t generation,
+                                   std::weak_ptr<RemoteDataTrackEntry> source) {
     using Res = DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>;
     if (retired()) {
         return Res::Failure({SubscribeDataTrackErrorCode::Disconnected, "Room is retired"});
@@ -1060,10 +1075,10 @@ Room::SubscribeRemoteDataTrackSync(const std::string& track_sid,
     auto self = shared_from_this();
     asio::co_spawn(
         executor_,
-        [self, track_sid, options, generation, box]() -> asio::awaitable<void> {
+        [self, track_sid, options, generation, source, box]() -> asio::awaitable<void> {
             std::optional<Res> out;
             try {
-                out.emplace(co_await self->SubscribeRemoteDataTrackAsync(track_sid, options, generation));
+                out.emplace(co_await self->SubscribeRemoteDataTrackAsync(track_sid, options, generation, source));
             } catch (const std::exception& e) {
                 out.emplace(Res::Failure({SubscribeDataTrackErrorCode::Internal, e.what()}));
             } catch (...) {
@@ -1104,7 +1119,8 @@ Room::SubscribeRemoteDataTrackSync(const std::string& track_sid,
 asio::awaitable<DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>>
 Room::SubscribeRemoteDataTrackAsync(std::string track_sid,
                                     DataTrackSubscribeOptions options,
-                                    uint64_t generation) {
+                                    uint64_t generation,
+                                    std::weak_ptr<RemoteDataTrackEntry> source) {
     using Res = DataTrackResult<std::shared_ptr<DataTrackStream>, SubscribeDataTrackError>;
     auto admission = callback_gate_->Enter();
     if (!admission) {
@@ -1126,7 +1142,8 @@ Room::SubscribeRemoteDataTrackAsync(std::string track_sid,
             });
         }
         const auto it = remote_data_tracks_.find(track_sid);
-        if (it == remote_data_tracks_.end() || !it->second || !it->second->published) {
+        if (it == remote_data_tracks_.end() || !it->second || !it->second->published ||
+            source.lock() != it->second) {
             co_return Res::Failure({
                 SubscribeDataTrackErrorCode::Unpublished,
                 "RemoteDataTrack is not published",
@@ -1157,9 +1174,9 @@ Room::SubscribeRemoteDataTrackAsync(std::string track_sid,
 
         if (entry->sub_state == RemoteDataTrackEntry::SubState::Active) {
             std::weak_ptr<Room> weak_self = weak_from_this();
-            ready_stream = std::make_shared<DataTrackStream>(buf_size, [weak_self, track_sid, generation]() {
+            ready_stream = std::make_shared<DataTrackStream>(buf_size, [weak_self, track_sid, generation, source]() {
                 if (auto self = weak_self.lock()) {
-                    self->OnDataTrackStreamClosed(track_sid, generation);
+                    self->OnDataTrackStreamClosed(track_sid, generation, source);
                 }
             });
             entry->active_streams.push_back(ready_stream);
@@ -1198,7 +1215,7 @@ Room::SubscribeRemoteDataTrackAsync(std::string track_sid,
         {
             std::lock_guard lock(room_mutex_);
             if (const auto it = remote_data_tracks_.find(track_sid);
-                it != remote_data_tracks_.end() && it->second) {
+                it != remote_data_tracks_.end() && it->second && it->second == source.lock()) {
                 auto& pending = it->second->pending_subscribes;
                 pending.erase(std::remove(pending.begin(), pending.end(), wait_state), pending.end());
                 it->second->active_streams.erase(
@@ -1244,7 +1261,8 @@ Room::SubscribeRemoteDataTrackAsync(std::string track_sid,
     }
 }
 
-void Room::OnDataTrackStreamClosed(const std::string& track_sid, uint64_t generation) {
+void Room::OnDataTrackStreamClosed(const std::string& track_sid, uint64_t generation,
+                                   const std::weak_ptr<RemoteDataTrackEntry>& source) {
     bool send_unsub = false;
     {
         std::lock_guard lock(room_mutex_);
@@ -1266,7 +1284,7 @@ void Room::OnDataTrackStreamClosed(const std::string& track_sid, uint64_t genera
         }
 
         const auto dt_it = remote_data_tracks_.find(track_sid);
-        if (dt_it != remote_data_tracks_.end() && dt_it->second) {
+        if (dt_it != remote_data_tracks_.end() && dt_it->second && dt_it->second == source.lock()) {
             auto& entry = dt_it->second;
             entry->active_streams.erase(
                 std::remove_if(entry->active_streams.begin(), entry->active_streams.end(),
@@ -1491,6 +1509,7 @@ void Room::HandleDataTrackSubscriberHandles(const proto::DataTrackSubscriberHand
                 continue;
             }
             auto& entry = dt_it->second;
+            if (!published.publisher_sid().empty() && published.publisher_sid() != entry->publisher_sid) continue;
             if (entry->sub_state == RemoteDataTrackEntry::SubState::None) {
                 continue;
             }
@@ -1509,9 +1528,9 @@ void Room::HandleDataTrackSubscriberHandles(const proto::DataTrackSubscriberHand
                     if (!wait_state) continue;
                     auto stream = std::make_shared<DataTrackStream>(
                         entry->stream_buffer_size,
-                        [weak_self, track_sid, current_gen]() {
+                        [weak_self, track_sid, current_gen, source = std::weak_ptr(entry)]() {
                             if (auto self = weak_self.lock()) {
-                                self->OnDataTrackStreamClosed(track_sid, current_gen);
+                                self->OnDataTrackStreamClosed(track_sid, current_gen, source);
                             }
                         });
                     entry->active_streams.push_back(stream);
@@ -1800,6 +1819,7 @@ void Room::PrepareDataTracksForFullRestartLocked() {
                 reconnect_data_sub_records_.end(),
                 [&](const ReconnectRemoteDataSubRecord& sub_rec) {
                     return sub_rec.publisher_identity == entry->publisher_identity &&
+                        sub_rec.publisher_sid == entry->publisher_sid &&
                         sub_rec.track_name == entry->info.name;
                 });
             if (existing != reconnect_data_sub_records_.end()) {
@@ -1823,6 +1843,7 @@ void Room::PrepareDataTracksForFullRestartLocked() {
             } else {
                 reconnect_data_sub_records_.push_back({
                     entry->publisher_identity,
+                    entry->publisher_sid,
                     entry->info.name,
                     entry->info.sid,
                     entry->target_fps,
@@ -1988,7 +2009,8 @@ asio::awaitable<void> Room::RecoverDataTracksAfterFullRestartAsync(uint64_t gene
                 for (const auto& [new_sid, entry] : remote_data_tracks_) {
                     (void)new_sid;
                     if (!entry || !entry->published) continue;
-                    if (entry->publisher_identity == rec.publisher_identity &&
+                    if (!rec.publisher_sid.empty() && entry->publisher_sid == rec.publisher_sid &&
+                        entry->publisher_identity == rec.publisher_identity &&
                         entry->info.name == rec.track_name) {
                         matched = entry;
                         break;
@@ -2009,9 +2031,9 @@ asio::awaitable<void> Room::RecoverDataTracksAfterFullRestartAsync(uint64_t gene
                 size_t attached = 0;
                 for (const auto& w : rec.streams) {
                     if (auto s = w.lock(); s && !s->IsClosed() && !s->IsEos()) {
-                        s->SetCloseHandler([weak_self, new_sid, generation]() {
+                        s->SetCloseHandler([weak_self, new_sid, generation, source = std::weak_ptr(matched)]() {
                             if (auto self = weak_self.lock()) {
-                                self->OnDataTrackStreamClosed(new_sid, generation);
+                                self->OnDataTrackStreamClosed(new_sid, generation, source);
                             }
                         });
                         matched->active_streams.push_back(s);

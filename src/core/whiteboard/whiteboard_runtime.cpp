@@ -678,7 +678,17 @@ void Runtime::sendRecovery(std::uint64_t fromSequence, const std::vector<std::st
     if (!canDelta) { sendSnapshot(destination); return; }
     std::size_t offset = 0;
     std::vector<CommitEntry> pending;
-    for (const auto &entry : log_) if (entry.sequence > fromSequence) pending.push_back(entry);
+    for (const auto &entry : log_) {
+        if (entry.sequence <= fromSequence) continue;
+        // A content snapshot does not include per-actor history. Replaying
+        // the same undo/redo cannot repair a receiver missing that history.
+        if (!entry.control && (entry.command.kind == CommandKind::Undo ||
+                               entry.command.kind == CommandKind::Redo)) {
+            sendSnapshot(destination);
+            return;
+        }
+        pending.push_back(entry);
+    }
     std::uint64_t base = fromSequence;
     while (offset < pending.size()) {
         Message delta;

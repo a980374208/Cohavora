@@ -862,6 +862,33 @@ void cohavora_user_event_stream_send_presence_watch(
     });
 }
 
+void cohavora_user_event_stream_send_guild_watch(
+    cohavora_user_event_stream* stream,
+    const char* const* guild_ids,
+    size_t guild_count) {
+    GuardVoid([&]() {
+        if (!stream || !stream->state || (!guild_ids && guild_count > 0)) return;
+        std::vector<std::string> ids;
+        ids.reserve(guild_count);
+        for (size_t i = 0; i < guild_count; ++i) {
+            ids.push_back(SafeString(guild_ids[i]));
+        }
+        auto state = stream->state;
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (!state->engine || state->destroyed.load(std::memory_order_acquire)) return;
+        state->engine->SendGuildWatch(ids);
+        state->Drain(lock);
+    });
+}
+
+int32_t cohavora_event_stream_classify_frame_type(const char* type_name) {
+    return GuardValue<int32_t>(
+        static_cast<int32_t>(EventStreamFrameType::Unknown),
+        [&]() -> int32_t {
+            return static_cast<int32_t>(ClassifyEventStreamFrameType(SafeStringView(type_name)));
+        });
+}
+
 void cohavora_user_event_stream_start(cohavora_user_event_stream* stream) {
     GuardVoid([&]() {
         if (!stream || !stream->state) return;

@@ -159,40 +159,27 @@ Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeDestroy(JNIEnv* env, j
     });
 }
 
-JNIEXPORT jstring JNICALL
-Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeStart(
+JNIEXPORT jboolean JNICALL
+Java_com_cohavora_kernel_LocalMeetingRecorderNative_nativeTryStart(
     JNIEnv* env,
     jclass,
     jlong handle,
     jstring filePath,
     jboolean enableBackgroundThread,
     jint frameMs) {
-    return JniBoundary<jstring>(env, nullptr, [&]() -> jstring {
+    return JniBoundary<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
         auto* sess = SessionFromHandle(handle);
-        if (!sess) {
-            return SafeNewStringUtf(env, "Invalid local recorder handle");
-        }
+        if (!sess || !filePath) return JNI_FALSE;
         const std::string utf8Path = JStringToUtf8(env, filePath);
-        if (utf8Path.empty()) {
-            return SafeNewStringUtf(env, "Recording output path is empty");
-        }
+        if (utf8Path.empty()) return JNI_FALSE;
 
         cohavora_recorder_options opts{};
         opts.struct_size = sizeof(opts);
         opts.enable_background_thread = (enableBackgroundThread == JNI_TRUE) ? 1 : 0;
         opts.frame_ms = frameMs > 0 ? static_cast<int32_t>(frameMs) : 0;
 
-        if (cohavora_recorder_start(sess->handle, utf8Path.c_str(), &opts) == COHAVORA_BIZ_STATUS_OK) {
-            return nullptr;
-        }
-        cohavora_recorder_snapshot snap{};
-        snap.struct_size = sizeof(snap);
-        char errBuf[512]{};
-        cohavora_recorder_get_snapshot(sess->handle, &snap, nullptr, 0, errBuf, sizeof(errBuf));
-        const char* err = errBuf[0] != '\0'
-            ? errBuf
-            : "Failed to start local meeting recorder";
-        return SafeNewStringUtf(env, err);
+        return cohavora_recorder_start(sess->handle, utf8Path.c_str(), &opts) == COHAVORA_BIZ_STATUS_OK
+            ? JNI_TRUE : JNI_FALSE;
     });
 }
 

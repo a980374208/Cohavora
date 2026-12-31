@@ -339,11 +339,13 @@ std::vector<std::string> LocalAudioSenderCodecs() {
 ResolvedVideoPublishPlan ResolveVideoPublishPlan(
     const std::shared_ptr<LocalVideoTrack>& track,
     const std::vector<std::string>& enabled_codecs,
-    bool encrypted_auto = false) {
+    bool encrypted_auto = false,
+    std::pair<int, int>* input_dimensions = nullptr) {
     const auto source = track ? track->source() : nullptr;
     const auto profile = track ? track->screen_share_profile() : std::nullopt;
     const auto [width, height] = profile ? std::pair{profile->width, profile->height}
         : source ? source->dimensions() : std::pair{1280,720};
+    if (input_dimensions) *input_dimensions = {width, height};
     auto requested = track->requested_publish_options();
     auto sender_codecs = LocalVideoSenderCodecs();
     const bool screenshare = requested.source == TrackSource::ScreenShareVideo;
@@ -894,11 +896,14 @@ Room::AddTrackToPublisherAsync(
                     init.send_encodings.push_back(std::move(encoding));
                 }
             } else if (task.rtc_track->kind() ==
-                           webrtc::MediaStreamTrackInterface::kAudioKind &&
-                       task.audio_publish_policy.max_bitrate_bps > 0) {
+                       webrtc::MediaStreamTrackInterface::kAudioKind) {
                 webrtc::RtpEncodingParameters encoding;
-                encoding.max_bitrate_bps =
-                    task.audio_publish_policy.max_bitrate_bps;
+                encoding.bitrate_priority = 4.0;
+                encoding.network_priority = webrtc::Priority::kHigh;
+                if (task.audio_publish_policy.max_bitrate_bps > 0) {
+                    encoding.max_bitrate_bps =
+                        task.audio_publish_policy.max_bitrate_bps;
+                }
                 init.send_encodings.push_back(std::move(encoding));
             }
             if (error.empty()) {
@@ -1631,7 +1636,17 @@ asio::awaitable<void> Room::ApplyScreenShareSenderParametersAsync(
                 const auto h265_level = SenderH265Level(parameters, CompareCodecName(options.video_codec.c_str(), "h265") == 0);
                 const auto h264_level = SenderH264Level(parameters);
                 if (h265_level) options.video_codec = "h265";
+                // Compute the frozen low RID from the original full-layer rate,
+                // then apply the same per-encoding ceiling as initial publication.
+                const int rate_limit = options.video_encoder_backend != VideoEncoderBackend::PreEncoded &&
+                        options.pre_encoded_source_codec.empty() ? options.max_bitrate_bps : 0;
+                options.max_bitrate_bps = 0;
                 auto budget = LocalVideoTrack::ComputeSimulcastOptions(task->profile.width, task->profile.height, options).layers.front();
+                int low_bitrate = std::max(150000, budget.max_bitrate_bps / (4 * (task->profile.quality.fps / 3)));
+                if (rate_limit > 0) {
+                    budget.max_bitrate_bps = std::min(budget.max_bitrate_bps, rate_limit);
+                    low_bitrate = std::min(low_bitrate, rate_limit);
+                }
                 if (h265_level) {
                     if (parameters.encodings.size() != 1) RejectH265Profile();
                     const auto* limits = webrtc::external_encoder::FindAmfHevcLevelLimits(*h265_level);
@@ -1647,8 +1662,8 @@ asio::awaitable<void> Room::ApplyScreenShareSenderParametersAsync(
                             detail::H264LevelConstraintStatus::Supported) RejectH264Profile();
                 for (auto& encoding : parameters.encodings) {
                     const bool low = parameters.encodings.size() > 1 && encoding.scale_resolution_down_by.value_or(1.0) > 1.0;
-                    encoding.max_framerate = low ? 3 : budget.max_fps;
-                    encoding.max_bitrate_bps = low ? std::max(150000, budget.max_bitrate_bps / (4 * (task->profile.quality.fps / 3))) : budget.max_bitrate_bps;
+                    encoding.max_framerate = low ? std::min(3, budget.max_fps) : budget.max_fps;
+                    encoding.max_bitrate_bps = low ? low_bitrate : budget.max_bitrate_bps;
                     if (h265_level) encoding.scale_resolution_down_to =
                         webrtc::Resolution{task->profile.width, task->profile.height};
                     else if (h264_level) {
@@ -3159,6 +3174,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
 
     proto::SignalRequest effective_request(request);
     std::optional<ResolvedVideoPublishPlan> video_plan;
+    std::pair<int, int> input_dimensions{};
     std::optional<ResolvedAudioPublishPlan> audio_plan;
     std::function<void()> validate_video_preflight;
     std::shared_ptr<webrtc::VideoEncoderFactory> encoder_factory;
@@ -3179,7 +3195,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
                                  "local participant is unavailable");
         }
         video_plan = ResolveVideoPublishPlan(video, enabled_codecs,
-            planning_e2ee && planning_e2ee->enabled());
+            planning_e2ee && planning_e2ee->enabled(), &input_dimensions);
         if (!video_plan->ok()) {
             throw OperationError(OperationKind::PublishTrack,
                                  OperationErrorCode::TrackPublishRejected,
@@ -3413,6 +3429,7 @@ asio::awaitable<std::shared_ptr<TrackPublication>> Room::PublishLocalTrackAsync(
             local->add_publication(publication);
             published_sender_track_ids_[track.get()] = sender_bundle.track_ids;
             if (video_plan.has_value()) {
+                std::static_pointer_cast<LocalVideoTrack>(track)->CommitCameraDimensions(input_dimensions);
                 const bool has_backup = video_plan->effective.simulcast_codecs.size() > 1;
                 const bool primary_initially_active = !has_backup ||
                     video_plan->effective.backup_codec_policy != BackupCodecPolicy::Regression;
@@ -3618,6 +3635,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
     effective_requests.reserve(items.size());
     std::vector<std::optional<ResolvedVideoPublishPlan>> video_plans(
         items.size());
+    std::vector<std::pair<int, int>> input_dimensions(items.size());
     std::vector<std::optional<ResolvedAudioPublishPlan>> audio_plans(
         items.size());
     std::vector<std::function<void()>> validate_video_preflights(items.size());
@@ -3662,7 +3680,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                                      "local participant is unavailable");
             }
             video_plans[index] = ResolveVideoPublishPlan(video, enabled_codecs,
-                planning_e2ee && planning_e2ee->enabled());
+                planning_e2ee && planning_e2ee->enabled(), &input_dimensions[index]);
             if (!video_plans[index]->ok()) {
                 throw OperationError(OperationKind::PublishTrack,
                                      OperationErrorCode::TrackPublishRejected,
@@ -3957,6 +3975,7 @@ asio::awaitable<std::vector<std::shared_ptr<TrackPublication>>> Room::PublishLoc
                 published_sender_track_ids_[items[i].track.get()] =
                     sender_bundles[i].track_ids;
                 if (video_plans[i].has_value()) {
+                    std::static_pointer_cast<LocalVideoTrack>(items[i].track)->CommitCameraDimensions(input_dimensions[i]);
                     const auto& plan = *video_plans[i];
                     const bool has_backup = plan.effective.simulcast_codecs.size() > 1;
                     const bool primary_initially_active = !has_backup ||

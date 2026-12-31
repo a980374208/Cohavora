@@ -3,6 +3,7 @@
 
 #include "video_demand_policy.h"
 #include "video_layout_geometry.h"
+#include "detail/camera_receive_feedback.h"
 
 #include <algorithm>
 #include <cmath>
@@ -356,9 +357,353 @@ bool VideoDemandPolicy::UpdateSpeakers(
     return !same;
 }
 
+void VideoDemandPolicy::DecodeWatch::Observe(TimePoint now, int64_t decoded_ns, int64_t low_frame_ns,
+                                             std::chrono::seconds stable_for) {
+    using namespace std::chrono_literals;
+    constexpr auto high_stall = detail::CameraReceiveFeedback::high_stall;
+    constexpr auto recovery_gap = 1500ms;
+    constexpr auto sample = 500ms;
+    const auto arrival_time = [now](int64_t ns) {
+        return std::min(now, TimePoint(std::chrono::duration_cast<Clock::duration>(
+            std::chrono::nanoseconds(ns))));
+    };
+    if (starting_low && lowered && (low_frame_ns <= 0 || arrival_time(low_frame_ns) < entered ||
+                                    now - arrival_time(low_frame_ns) >= recovery_gap)) {
+        // An advertised low layer can be unavailable. Try the original
+        // demand once even if a single low frame arrived and then stalled.
+        stable_since.reset();
+        last_frame.reset();
+        if (now - entered >= startup) {
+            lowered = false;
+            retries = 1;
+            entered = now;
+        }
+        next_check = lowered ? std::min(now + sample, entered + startup) : now + sample;
+        return;
+    }
+    if (decoded_ns <= 0) {
+        // One bounded low-layer attempt if even the initial keyframe cannot
+        // get through. After an unsuccessful probe wait for actual decoding.
+        constexpr auto trial = 4s;
+        if (!lowered && !retries && now >= entered + startup) {
+            lowered = true;
+            entered = now;
+        } else if (lowered && now >= entered + trial) {
+            lowered = false;
+            ++retries;
+            entered = now;
+        }
+        next_check = now + sample;
+        return;
+    }
+    // A frame may predate the first catalog projection. It arms the stall
+    // deadline, but only arrivals on the new layer count towards recovery.
+    const auto arrival = arrival_time(lowered ? low_frame_ns : decoded_ns);
+    if ((!lowered || arrival >= entered) && (!last_frame || arrival > *last_frame)) {
+        if (!stable_since || (last_frame && arrival - *last_frame >= recovery_gap))
+            stable_since = arrival;
+        last_frame = arrival;
+    }
+    if (!lowered) {
+        const auto active = binding.lock();
+        const auto budget = active && active->camera_feedback
+            ? active->camera_feedback->HighStallBudget(decoded_ns, entered) : high_stall;
+        auto deadline = std::max(entered, arrival) + budget;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        const bool cadence = budget == high_stall && active && active->camera_feedback &&
+            active->camera_feedback->CadenceReady(decoded_ns, entered);
+        if (cadence) deadline = arrival + detail::CameraReceiveFeedback::fast_high_stall;
+#endif
+        // An SFU may keep forwarding the old low layer throughout the
+        // upgrade. Those decodes prove liveness, not a successful switch.
+        // End the probe on the original deadline so that normal low-layer
+        // stability and failed-probe backoff can schedule another attempt.
+        if (retries && active && active->camera_feedback && low_frame_ns > 0 &&
+            arrival_time(low_frame_ns) > entered && !active->camera_feedback->ReceivedHighSince(entered)) {
+            const auto limit = entered + detail::CameraReceiveFeedback::handover_limit;
+            // The frame clock is published before its layer. A newer low
+            // sample already confirms delivery. If only the clock advanced,
+            // allow one tick for a possible first high frame, never a fresh
+            // stall budget on every callback.
+            deadline = std::min(deadline, limit + (decoded_ns > low_frame_ns ? 1ms : 0ms));
+        }
+        if (now < deadline) {
+            // The SFU can keep a high demand alive on low frames after a
+            // single high frame. Only stable high delivery earns a fresh
+            // trial budget. Keep the legacy clock for bindings without layers.
+            if (now - entered >= 20s && now - arrival < sample &&
+                (!active || !active->camera_feedback ||
+                 active->camera_feedback->HighOnlySince(now - 20s, decoded_ns))) {
+                retries = failed_probes = 0;
+                rechecked_unserved = false;
+            }
+            next_check = deadline;
+            return;
+        }
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        if (active && active->camera_feedback) {
+            const bool early = cadence && now < arrival + high_stall;
+            if (early) {
+                const auto clock = active->decoded_frame_ns.lock();
+                if (!clock || clock->load(std::memory_order_acquire) != decoded_ns ||
+                    !active->active.load(std::memory_order_acquire) ||
+                    !active->camera_feedback->CadenceReady(decoded_ns, entered)) {
+                    next_check = arrival + high_stall;
+                    return;
+                }
+            }
+            active->camera_feedback->TraceDecision(telemetry::CameraRecoveryDiagnostic::Action::LowStall,
+                now, entered, {}, early ? decoded_ns : 0);
+        }
+#endif
+        lowered = true;
+        entered = now;
+        stable_since.reset();
+        last_frame.reset();
+    }
+
+    // A new path gets a brief low-cost first picture. A measured problem
+    // or failed upgrade requires a longer run of actual low-layer frames.
+    if (!last_frame || now - *last_frame >= recovery_gap) stable_since.reset();
+    if (stable_since && last_frame && now - *last_frame < sample &&
+        *last_frame - *stable_since >= stable_for) {
+        starting_low = false;
+        lowered = false;
+        retries = 1;
+        entered = now;
+        stable_since.reset();
+        last_frame.reset();
+        next_check = now + high_stall;
+        return;
+    }
+    next_check = now + sample;
+}
+
+void VideoDemandPolicy::ApplyDecodeFeedback(VideoDemandPlan& plan, TimePoint now) {
+    using namespace std::chrono_literals;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    using CameraStep = telemetry::CameraRecoveryDiagnostic::Action;
+#endif
+    // BuildPlan resolves visibility per surface, including a floating strip
+    // that remains visible when the main stage is hidden.
+    if (!catalog_ || !viewport_.remote_video_enabled || plan.visible_seats.empty()) {
+        decode_watches_.clear();
+        return;
+    }
+    for (auto& [_, watch] : decode_watches_) watch.selected = false;
+    for (auto& seat : plan.visible_seats) {
+        if (seat.source != TrackSource::Camera ||
+            std::min(seat.subscription_width, seat.subscription_height) <= 180 ||
+            !Contains(plan.selected_video, seat.key)) continue;
+        const auto* publication = Find(seat.key);
+        if (!publication || !IsDemandable(*publication) ||
+            !seat.selected_layer_quality || seat.selected_layer_quality == PublishedVideoQuality::Low ||
+            publication->subscription_error != TrackPublication::SubscriptionError::None ||
+            !IsTrackTicketActive(publication->ticket, seat.key)) continue;
+        const auto& participants = catalog_->participants;
+        const auto member = std::find_if(participants.begin(), participants.end(),
+            [&](const auto& value) { return value.key == seat.key.participant; });
+        if (member == participants.end() || !IsParticipantTicketActive(member->ticket, member->key)) continue;
+
+        const PublishedVideoLayer* low = nullptr;
+        uint32_t target_bps = 0;
+        for (const auto& layer : publication->published_video_layers) {
+            if (layer.width == seat.subscription_width && layer.height == seat.subscription_height &&
+                layer.quality == seat.selected_layer_quality) target_bps = layer.bitrate_bps;
+            if (!layer.width || !layer.height || layer.quality != PublishedVideoQuality::Low ||
+                std::min(layer.width, layer.height) > 180 ||
+                layer.width >= seat.subscription_width || layer.height >= seat.subscription_height) continue;
+            if (!low || SmallerLayer(*low, layer)) low = &layer;
+        }
+        if (!low) continue;
+        const auto select_low = [&] {
+            // Only transport demand changes. Keep layout, pinning and audio intact.
+            seat.subscription_width = low->width;
+            seat.subscription_height = low->height;
+            seat.selected_layer_quality = low->quality;
+        };
+        auto [it, inserted] = decode_watches_.try_emplace(publication->ticket);
+        auto& watch = it->second;
+        if (!publication->media_available) {
+            // The first track_setting can precede receiver attachment.
+            // Never wait indefinitely for a receiver on a signaling-only path.
+            if (publication->stream_state != TrackPublication::StreamState::Active) continue;
+            if (!watch.awaiting_binding) {
+                watch = {};
+                watch.awaiting_binding = true;
+                watch.entered = now;
+            }
+            watch.selected = true;
+            const auto deadline = watch.entered + DecodeWatch::startup;
+            watch.next_check = now < deadline ? deadline : TimePoint::max();
+            if (now < deadline) select_low();
+            continue;
+        }
+        const auto binding = publication->media_binding.lock();
+        if (!binding || !binding->active.load(std::memory_order_acquire) ||
+            !binding->key.serial || binding->key.track != seat.key) continue;
+        const auto clock = binding->decoded_frame_ns.lock();
+        if (!clock) continue;
+        const auto& feedback = binding->camera_feedback;
+        const auto path = feedback ? feedback->PathStarted() : TimePoint{};
+        const auto decoded_on_path = [&] {
+            return detail::CameraReceiveFeedback::FrameSince(
+                clock->load(std::memory_order_acquire), path);
+        };
+        auto decoded_ns = decoded_on_path();
+        if (inserted || watch.binding.lock() != binding || watch.path_started != path) {
+            // Receiver attachment completes the pending startup. It must not
+            // grant another full trial or revive an already expired one.
+            const auto start = watch.awaiting_binding && feedback ? watch.entered : now;
+            const bool expired = now - start >= DecodeWatch::startup;
+            watch = {};
+            watch.binding = binding;
+            watch.path_started = path;
+            watch.entered = expired ? now : start;
+            watch.starting_low = feedback && (!inserted || path == TimePoint::max() ||
+                decoded_ns <= 0 || now - path < 2s);
+            watch.lowered = watch.starting_low && !expired;
+            if (expired) watch.retries = 1;
+        } else if (watch.next_check == TimePoint::max()) {
+            watch.entered = now;
+            watch.gap_sample.reset();
+        }
+        watch.selected = true;
+        if (path == TimePoint::max()) {
+            // The same native binding can survive a reconnect. Do not let
+            // the previous path's deadline trigger a probe during resume.
+            watch.next_check = now + 500ms;
+        } else if (publication->stream_state == TrackPublication::StreamState::Active) {
+            if (watch.starting_low && !watch.lowered) {
+                // A failed startup probe must not re-arm on its own stale
+                // low frame while waiting for the original demand to decode.
+                decoded_ns = detail::CameraReceiveFeedback::FrameSince(decoded_ns, watch.entered);
+                if (decoded_ns) watch.starting_low = false;
+            }
+            MediaBindingTicket microphone;
+            const auto phase = watch.entered;
+            const bool was_high = !watch.lowered;
+            bool recovered = false;
+            bool recheck = false;
+            bool needs_final_sample = false;
+            if (decoded_ns > 0 && feedback) {
+                if (!watch.lowered || !watch.starting_low) {
+                    for (const auto& audio : member->publications) {
+                        if (audio.kind != TrackKind::Audio || audio.source != TrackSource::Microphone ||
+                            !audio.media_available || !audio.subscription_allowed || audio.muted ||
+                            audio.stream_state != TrackPublication::StreamState::Active ||
+                            audio.subscription_error != TrackPublication::SubscriptionError::None ||
+                            !IsTrackTicketActive(audio.ticket, audio.key)) continue;
+                        const auto active = audio.media_binding.lock();
+                        if (!active || !active->active.load(std::memory_order_acquire) ||
+                            active->key.track != audio.key) continue;
+                        if (!microphone.expired()) {
+                            microphone.reset();
+                            break;
+                        }
+                        microphone = active;
+                    }
+                }
+                if (feedback->Congested(watch.entered, now,
+                        watch.lowered ? low->bitrate_bps : target_bps, microphone)) {
+                    if (watch.lowered) {
+                        // Defer a probe once, without extending its upper bound.
+                        watch.retries = 1;
+                    } else {
+                        watch.lowered = true;
+                        watch.entered = now;
+                        watch.stable_since.reset();
+                        watch.last_frame.reset();
+                    }
+                } else if (watch.lowered && !watch.starting_low) {
+                    recovered = feedback->HasRecoveryBudget(watch.entered, now, target_bps, microphone);
+                    recheck = !recovered && target_bps && !watch.rechecked_unserved &&
+                        feedback->CanRecheckUnserved(watch.entered, now, target_bps, microphone,
+                                                     &needs_final_sample);
+                } else if (!watch.lowered && watch.retries) {
+                    if (const auto deadline = feedback->RecoveryHandover(watch.entered, now, microphone)) {
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+                        feedback->TraceDecision(*deadline < phase + detail::CameraReceiveFeedback::handover_limit
+                            ? CameraStep::WaitSample : CameraStep::WaitKey, now, phase, *deadline);
+#endif
+                        feedback->RequestSample(watch.entered, now);
+                        watch.next_check = *deadline;
+                        continue;
+                    }
+                    // The decoder publishes the frame clock before its layer.
+                    // If the first high frame just ended handover, observe it too.
+                    decoded_ns = decoded_on_path();
+                }
+            }
+            // Count repeated-probe backoff from the downshift. Keyframe
+            // latency overlaps it, but never replaces the stable-frame run.
+            const auto stable_for = recovered || recheck ? 6s :
+                watch.failed_probes >= 2 && now - watch.entered < 24s ? 24s :
+                watch.retries ? 18s : watch.starting_low ? 2s : 12s;
+            const bool from_stable_low = watch.lowered && !watch.starting_low && watch.stable_since;
+            const bool lowered_before_observe = watch.lowered;
+            watch.Observe(now, decoded_ns, feedback ? detail::CameraReceiveFeedback::FrameSince(
+                feedback->LowFrameTimeNs(), path) : decoded_ns, stable_for);
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+            // Stalls with a decode clock are traced at the deadline decision above.
+            if (feedback && was_high && watch.lowered && (lowered_before_observe || !decoded_ns))
+                feedback->TraceDecision(lowered_before_observe
+                    ? CameraStep::LowCongestion : CameraStep::LowStall, now, phase);
+            if (feedback && !was_high && !watch.lowered)
+                feedback->TraceDecision(from_stable_low
+                    ? CameraStep::ProbeHigh : CameraStep::StartupHigh, now, phase);
+#endif
+            if (feedback && decoded_ns > 0) {
+                if (was_high && watch.lowered && watch.retries && now - phase < 6s) {
+                    watch.failed_probes = std::min(2u, watch.failed_probes + 1);
+                    if (!lowered_before_observe && !watch.rechecked_unserved)
+                        feedback->NoteUnservedTrial(phase, now, decoded_ns);
+                }
+                if (recheck && !watch.lowered) watch.rechecked_unserved = true;
+                // Both directions get a bounded burst, including failed
+                // probes. Refresh before the next attempt if stats are off.
+                const auto start = std::max(watch.entered, path);
+                if (watch.lowered && !watch.starting_low && watch.stable_since) {
+                    const auto stable = *watch.stable_since;
+                    // At 500 ms checks, start at 1.5 s so the third sample
+                    // still covers the 6 s decision without extending its TTL.
+                    if (now - stable >= 1500ms && (now - stable < 6s ||
+                        (needs_final_sample && watch.last_frame && now - *watch.last_frame < 500ms)))
+                        feedback->RequestSample(start, now);
+                    const auto retry = watch.failed_probes >= 2
+                        ? std::max(start + 24s, stable + 18s)
+                        : stable + (watch.retries ? 18s : 12s);
+                    const auto before_probe = retry - 5s;
+                    if (now >= before_probe && now < retry)
+                        feedback->RequestSample(before_probe, now);
+                } else if ((watch.starting_low || (!watch.lowered && watch.retries)) && now - start < 6s) {
+                    feedback->RequestSample(start, now, from_stable_low && !watch.lowered, target_bps);
+                } else if (!watch.lowered) {
+                    if ((!watch.gap_sample || now - *watch.gap_sample >= 20s) &&
+                        feedback->RecentGap(start, now, decoded_ns)) watch.gap_sample = now;
+                    if (watch.gap_sample && *watch.gap_sample >= start && now - *watch.gap_sample < 6s)
+                        feedback->RequestSample(*watch.gap_sample, now);
+                }
+            }
+            if (!watch.lowered && !microphone.expired()) {
+                watch.next_check = std::min(watch.next_check, feedback->NextAudioCheck(now));
+            }
+        } else {
+            // An SFU pause is not a recovery or a decode failure. Preserve
+            // demand and restart observation only on the next active event.
+            watch.last_frame.reset();
+            watch.stable_since.reset();
+            watch.next_check = TimePoint::max();
+        }
+        if (watch.lowered) select_low();
+    }
+    std::erase_if(decode_watches_, [](const auto& item) { return !item.second.selected; });
+}
+
 const VideoDemandPlan& VideoDemandPolicy::Reconcile(TimePoint now) {
     if (!accepting_) return plan_;
     auto next = BuildPlan(now);
+    ApplyDecodeFeedback(next, now);
     next.policy_revision = plan_.policy_revision;
     if (!SamePlan(next, plan_)) {
         next.policy_revision = plan_.policy_revision + 1;
@@ -380,6 +725,9 @@ VideoDemandPolicy::NextReconcileAt(TimePoint now) const {
         if (value <= now) value = now;
         if (!next || value < *next) next = value;
     };
+    for (const auto& [_, watch] : decode_watches_) {
+        if (watch.next_check != TimePoint::max()) consider(watch.next_check);
+    }
 
     if (viewport_.speaking_only &&
         (viewport_.mode == VideoLayoutMode::Speaker || plan_.mode == VideoLayoutMode::Speaker)) {
@@ -424,6 +772,7 @@ VideoDemandPolicy::NextReconcileAt(TimePoint now) const {
 void VideoDemandPolicy::Retire() {
     if (!accepting_) return;
     accepting_ = false;
+    decode_watches_.clear();
     catalog_.reset();
     speakers_.clear();
     thumbnail_speakers_.clear();
@@ -562,6 +911,20 @@ std::optional<TrackKey> VideoDemandPolicy::ResolveIntentTrack(
     const std::optional<TrackKey>& key,
     std::optional<TrackSource> required_source) const {
     if (!key) return std::nullopt;
+    if (catalog_ && key->publication_incarnation == 0 &&
+        (key->publication_sid.empty() || key->publication_sid == "@camera")) {
+        const std::optional<TrackSource> want_source =
+            key->publication_sid == "@camera" ? std::optional<TrackSource>(TrackSource::Camera)
+                                              : required_source;
+        for (const auto* publication : OrderedVideo()) {
+            if (publication->key.participant == key->participant &&
+                (!want_source || publication->source == *want_source) &&
+                IsDemandable(*publication)) {
+                return publication->key;
+            }
+        }
+        return std::nullopt;
+    }
     const auto* publication = Find(*key);
     if (!publication || publication->kind != TrackKind::Video ||
         (required_source && publication->source != *required_source)) {

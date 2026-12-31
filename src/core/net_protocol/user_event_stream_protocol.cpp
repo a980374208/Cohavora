@@ -209,6 +209,31 @@ std::string BuildCallAcceptedAckFrameJson(std::string_view call_id) {
 #endif
 }
 
+std::string BuildGuildWatchFrameJson(const std::vector<std::string>& guild_ids) {
+    const auto clamped = ClampIds(guild_ids, kMaxGuildWatchIds);
+#if defined(COHAVORA_HAS_YYJSON)
+    auto doc = cohavora::json::NewMutDoc();
+    if (!doc) return {};
+    yyjson_mut_val* frame = yyjson_mut_obj(doc.get());
+    yyjson_mut_doc_set_root(doc.get(), frame);
+    yyjson_mut_obj_add_str(doc.get(), frame, "type", "guild.watch");
+    yyjson_mut_val* arr = yyjson_mut_arr(doc.get());
+    for (const auto& id : clamped) {
+        yyjson_mut_arr_add_strn(doc.get(), arr, id.data(), id.size());
+    }
+    yyjson_mut_obj_add_val(doc.get(), frame, "guildIDs", arr);
+    if (auto serialized = cohavora::json::WriteMutDoc(doc.get())) {
+        return std::move(*serialized);
+    }
+    return {};
+#else
+    nlohmann::json frame = nlohmann::json::object();
+    frame["type"] = "guild.watch";
+    frame["guildIDs"] = clamped;
+    return frame.dump();
+#endif
+}
+
 EventStreamFrameType ClassifyEventStreamFrameType(std::string_view type_name) noexcept {
     if (type_name == "hello_ok") return EventStreamFrameType::HelloOk;
     if (type_name == "pong") return EventStreamFrameType::Pong;
@@ -226,6 +251,15 @@ EventStreamFrameType ClassifyEventStreamFrameType(std::string_view type_name) no
     if (type_name == "call.timeout") return EventStreamFrameType::CallTimeout;
     if (type_name == "session.devices_changed") return EventStreamFrameType::SessionDevicesChanged;
     if (type_name == "call.handled_elsewhere") return EventStreamFrameType::CallHandledElsewhere;
+    if (type_name == "guild.joined") return EventStreamFrameType::GuildJoined;
+    if (type_name == "guild.left") return EventStreamFrameType::GuildLeft;
+    if (type_name == "guild.structure_updated") return EventStreamFrameType::GuildStructureUpdated;
+    if (type_name == "guild.member_role_updated") return EventStreamFrameType::GuildMemberRoleUpdated;
+    if (type_name == "guild.voice_state_updated") return EventStreamFrameType::GuildVoiceStateUpdated;
+    if (type_name == "channel.message_created") return EventStreamFrameType::ChannelMessageCreated;
+    if (type_name == "channel.message_updated") return EventStreamFrameType::ChannelMessageUpdated;
+    if (type_name == "channel.message_deleted") return EventStreamFrameType::ChannelMessageDeleted;
+    if (type_name == "dm.message_created") return EventStreamFrameType::DmMessageCreated;
     return EventStreamFrameType::Unknown;
 }
 
@@ -381,6 +415,8 @@ void UserEventStreamEngine::ClearCredentials() {
     cached_fixed_watch_.clear();
     has_viewport_watch_ = false;
     cached_viewport_watch_.clear();
+    has_guild_watch_ = false;
+    cached_guild_watch_.clear();
 }
 
 void UserEventStreamEngine::SetInitialSinceSeq(int64_t seq, bool force_reset) {
@@ -575,6 +611,25 @@ void UserEventStreamEngine::SendCachedPresenceWatch() {
 #endif
 }
 
+void UserEventStreamEngine::SendGuildWatch(const std::vector<std::string>& guild_ids) {
+    has_guild_watch_ = true;
+    cached_guild_watch_ = ClampIds(guild_ids, kMaxGuildWatchIds);
+    if (state_ == EventStreamState::Connected) {
+        SendCachedGuildWatch();
+    }
+}
+
+void UserEventStreamEngine::SendCachedGuildWatch() {
+    if (!has_guild_watch_ || !hooks_.ws_send_text || active_connection_id_ == 0 ||
+        state_ != EventStreamState::Connected) {
+        return;
+    }
+    const std::string payload = BuildGuildWatchFrameJson(cached_guild_watch_);
+    if (!payload.empty()) {
+        hooks_.ws_send_text(active_connection_id_, payload);
+    }
+}
+
 void UserEventStreamEngine::NotifyForegroundResume() {
     if (!started_) return;
     if (state_ == EventStreamState::Connected) {
@@ -629,6 +684,7 @@ void UserEventStreamEngine::DispatchParsedFrame(const ParsedEventFrame& frame) {
         if (hooks_.on_hello) {
             hooks_.on_hello(hello);
         }
+        SendCachedGuildWatch();
         if (hello.sync_reset_required) {
             last_seq_ = 0;
             if (hooks_.on_sync_reset_required) {

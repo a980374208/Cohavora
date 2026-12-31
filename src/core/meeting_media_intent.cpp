@@ -84,7 +84,8 @@ void MeetingMediaIntentController::ResetShareFields() {
     _snapshot.share_system_paused = false;
     _snapshot.share_effective_paused = false;
     _snapshot.share_auto_resume_permitted = false;
-    _snapshot.share_quality_revision = 0;
+    // The revision belongs to the meeting. A stopped share can still deliver
+    // callbacks after the next share has requested its first quality change.
     _snapshot.requested_share_quality = 0;
     _snapshot.effective_share_quality = 0;
     _snapshot.share_quality_status = ShareQualityStatus::Idle;
@@ -436,7 +437,6 @@ MediaIntentTransition MeetingMediaIntentController::OnShareStarted(
     _snapshot.share_system_paused = false;
     _snapshot.share_effective_paused = false;
     _snapshot.share_auto_resume_permitted = false;
-    _snapshot.share_quality_revision = 0;
     _snapshot.requested_share_quality = initial_quality_code;
     _snapshot.effective_share_quality = initial_quality_code;
     _snapshot.share_quality_status = ShareQualityStatus::Applied;
@@ -481,7 +481,8 @@ MediaIntentTransition MeetingMediaIntentController::SetUserSharePaused(
 MediaIntentTransition MeetingMediaIntentController::RequestShareQuality(
     std::uint64_t session_generation,
     std::int32_t quality_code) {
-    if (!IsCurrentGeneration(session_generation) || !_snapshot.share_active) {
+    if (!IsCurrentGeneration(session_generation) || !_snapshot.share_active ||
+        _snapshot.share_quality_revision == UINT64_MAX) {
         return RejectStale();
     }
     ++_snapshot.share_quality_revision;
@@ -497,23 +498,21 @@ MediaIntentTransition MeetingMediaIntentController::OnShareQualityResult(
     ShareQualityStatus status) {
     if (!IsCurrentGeneration(session_generation) ||
         !_snapshot.share_active ||
-        revision == 0 ||
-        revision < _snapshot.share_quality_revision) {
+        _snapshot.share_quality_status != ShareQualityStatus::Pending ||
+        revision == 0 || revision != _snapshot.share_quality_revision) {
         return RejectStale();
     }
 
     std::uint32_t actions = kMediaActionNone;
-    _snapshot.share_quality_revision = revision;
     if (status == ShareQualityStatus::Applied || status == ShareQualityStatus::Fallback) {
         _snapshot.effective_share_quality = applied_quality_code;
-        _snapshot.share_quality_status = status;
     } else if (status == ShareQualityStatus::Rejected) {
         _snapshot.requested_share_quality = _snapshot.effective_share_quality;
-        _snapshot.share_quality_status = ShareQualityStatus::Rejected;
         actions |= kMediaActionRollbackShareQuality;
     } else {
-        _snapshot.share_quality_status = status;
+        return RejectStale();
     }
+    _snapshot.share_quality_status = status;
     return Accept(actions);
 }
 

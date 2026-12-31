@@ -388,6 +388,10 @@ public:
         std::int64_t now_ms);
 
     std::optional<OutboundCancelledItem> CancelById(std::string_view message_or_transfer_id);
+    // An authorized recall targets one immutable send attempt, including its recovery cache.
+    std::optional<OutboundCancelledItem> RecallByTransferId(std::string_view transfer_id);
+    [[nodiscard]] std::optional<std::string> ResolveRecallTransferId(
+        std::string_view message_id, std::string_view recipient_identity) const;
     std::vector<OutboundCancelledItem> ClearAll();
     void PruneCache(std::int64_t now_ms);
 
@@ -416,6 +420,7 @@ private:
 
     [[nodiscard]] static std::string buildMediaChunkJson(const SendTask &task, std::int32_t chunk_index);
     static void releaseTaskBuffers(SendTask &task);
+    void removeReplays(std::string_view transfer_id);
 
     std::uint64_t transfer_counter_ = 0;
     std::deque<SendTask> send_queue_;

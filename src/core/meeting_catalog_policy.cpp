@@ -66,6 +66,7 @@ RefreshBeginResult MeetingCatalogCoordinator::BeginUpcomingRefresh(std::uint64_t
         return {false, true, 0};
     }
     ++upcoming_generation_;
+    upcoming_detail_watermark_ = detail_seq_;
     if (active_writes_.empty()) upcoming_refresh_pending_ = false;
     return {true, false, upcoming_generation_};
 }
@@ -84,6 +85,11 @@ RefreshCompleteResult MeetingCatalogCoordinator::CompleteUpcomingRefresh(
         return {true, false, true, false, true, true};
     }
     if (ok) {
+        // A newly committed list supersedes detail reads already in flight
+        // when it started. A failed or deferred list cannot retire those reads.
+        std::erase_if(detail_generations_, [this](const auto &entry) {
+            return entry.second <= upcoming_detail_watermark_;
+        });
         return {true, true, false, false, true, upcoming_refresh_pending_};
     }
     return {true, false, false, false, true, upcoming_refresh_pending_};
@@ -123,6 +129,7 @@ RefreshBeginResult MeetingCatalogCoordinator::BeginDetailRefresh(
         if (auth_gen != auth_generation_) ++stale_response_count_;
         return {false, auth_gen != auth_generation_, 0};
     }
+    if (!active_writes_.empty()) return {false, false, 0};
     if (detail_generations_.size() >= kMaxDetailEntries) {
         detail_generations_.clear();
     }
@@ -151,6 +158,8 @@ WriteBeginResult MeetingCatalogCoordinator::BeginWriteOperation(std::uint64_t au
         ++stale_response_count_;
         return {false, true, 0};
     }
+    // Writes are catalog-wide here. The caller supplies no affected meeting ID.
+    detail_generations_.clear();
     active_writes_.insert(++write_seq_);
     min_valid_upcoming_gen_ = upcoming_generation_ + 1;
     min_valid_history_gen_ = history_generation_ + 1;

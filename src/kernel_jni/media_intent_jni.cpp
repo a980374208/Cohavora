@@ -15,6 +15,7 @@ namespace {
 using namespace cohavora::jni;
 
 constexpr jsize kResultArrayLength = 11;
+constexpr jsize kV2ResultArrayLength = kResultArrayLength + 7;
 
 struct MediaIntentJniSession {
     std::mutex mutex;
@@ -64,17 +65,19 @@ jlongArray PackResult(
     JNIEnv* env,
     bool accepted,
     std::uint32_t actions,
-    const cohavora_media_intent_snapshot& snap) {
+    const cohavora_media_intent_snapshot& snap,
+    const cohavora_media_intent_snapshot_v2* v2 = nullptr) {
     if (!env || env->ExceptionCheck()) {
         return nullptr;
     }
-    jlongArray out = env->NewLongArray(kResultArrayLength);
+    const jsize length = v2 ? kV2ResultArrayLength : kResultArrayLength;
+    jlongArray out = env->NewLongArray(length);
     if (!out || env->ExceptionCheck()) {
         ClearPendingJavaException(env);
         if (out) env->DeleteLocalRef(out);
         return nullptr;
     }
-    const jlong buf[kResultArrayLength] = {
+    jlong buf[kV2ResultArrayLength] = {
         accepted ? 1LL : 0LL,
         static_cast<jlong>(actions),
         static_cast<jlong>(snap.session_generation),
@@ -87,7 +90,16 @@ jlongArray PackResult(
         static_cast<jlong>(snap.reconnect_policy),
         static_cast<jlong>(snap.stale_event_count),
     };
-    env->SetLongArrayRegion(out, 0, kResultArrayLength, buf);
+    if (v2) {
+        buf[11] = static_cast<jlong>(v2->version);
+        buf[12] = static_cast<jlong>(v2->mic_prep_state);
+        buf[13] = static_cast<jlong>(v2->cam_prep_state);
+        buf[14] = static_cast<jlong>(v2->mic_mute_revision);
+        buf[15] = static_cast<jlong>(v2->applied_mic_mute_revision);
+        buf[16] = static_cast<jlong>(v2->cam_mute_revision);
+        buf[17] = static_cast<jlong>(v2->applied_cam_mute_revision);
+    }
+    env->SetLongArrayRegion(out, 0, length, buf);
     if (env->ExceptionCheck()) {
         ClearPendingJavaException(env);
         env->DeleteLocalRef(out);
@@ -102,6 +114,27 @@ jlongArray PackTransition(JNIEnv* env, const cohavora_media_intent_transition& r
 
 std::uint64_t ToGen(jlong gen) {
     return gen > 0 ? static_cast<std::uint64_t>(gen) : 0ull;
+}
+
+template <typename Operation>
+jlongArray WithSnapshotV2(JNIEnv* env, jlong handle, Operation operation) {
+    return JniBoundary<jlongArray>(env, nullptr, [&]() -> jlongArray {
+        auto* sess = FromHandle(handle);
+        if (!sess) return nullptr;
+        cohavora_media_intent_transition tr{};
+        tr.struct_size = sizeof(tr);
+        cohavora_media_intent_snapshot_v2 snap{};
+        snap.struct_size = sizeof(snap);
+        {
+            std::lock_guard<std::mutex> lock(sess->mutex);
+            if (operation(sess->handle, &tr) != COHAVORA_BIZ_STATUS_OK ||
+                cohavora_media_intent_snapshot_get_v2(sess->handle, &snap) != COHAVORA_BIZ_STATUS_OK ||
+                snap.version != COHAVORA_MEDIA_INTENT_SNAPSHOT_VERSION_V2) {
+                return nullptr;
+            }
+        }
+        return PackResult(env, tr.accepted != 0, tr.actions, snap.base, &snap);
+    });
 }
 
 } // namespace
@@ -160,6 +193,34 @@ Java_com_cohavora_kernel_MediaIntentNative_nativeSnapshot(
             }
         }
         return PackResult(env, true, COHAVORA_MEDIA_ACTION_NONE, snap);
+    });
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_cohavora_kernel_MediaIntentNative_nativeSnapshotV2(
+    JNIEnv* env, jclass, jlong handle) {
+    return WithSnapshotV2(env, handle, [](auto*, auto* tr) {
+        tr->accepted = 1;
+        return COHAVORA_BIZ_STATUS_OK;
+    });
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_cohavora_kernel_MediaIntentNative_nativeMarkPrepState(
+    JNIEnv* env, jclass, jlong handle, jlong session_generation, jboolean is_video, jint state) {
+    return WithSnapshotV2(env, handle, [=](auto* controller, auto* tr) {
+        return cohavora_media_intent_mark_prep_state(
+            controller, ToGen(session_generation), is_video == JNI_TRUE ? 1 : 0, state, tr);
+    });
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_cohavora_kernel_MediaIntentNative_nativeOnMuteApplied(
+    JNIEnv* env, jclass, jlong handle, jlong session_generation, jboolean is_video, jlong revision) {
+    return WithSnapshotV2(env, handle, [=](auto* controller, auto* tr) {
+        return cohavora_media_intent_on_mute_applied(
+            controller, ToGen(session_generation), is_video == JNI_TRUE ? 1 : 0,
+            static_cast<std::uint64_t>(revision), tr);
     });
 }
 

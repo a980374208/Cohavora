@@ -316,8 +316,8 @@ ParsedChatPacket ParseChatPacket(
 
     out.is_private = jsonBool(obj, "private", false);
     out.to_identity = trimAscii(jsonString(obj, "to"));
-    if (out.is_private &&
-        (out.to_identity.empty() || local_identity.empty() || out.to_identity != local_identity)) {
+    if (out.is_private != !out.to_identity.empty() ||
+        (out.is_private && out.to_identity != local_identity)) {
         out.kind = ChatPacketKind::Ignore;
         return out;
     }
@@ -624,6 +624,9 @@ InboundStepResult InboundAttachmentAssembler::OnMediaPacket(
             packet.transfer_id};
         auto existing = transfers_.find(transfer_key);
         if (existing != transfers_.end()) {
+            if (existing->second.sender_key != sender ||
+                existing->second.is_private != packet.is_private ||
+                existing->second.recipient_identity != packet.to_identity) return result;
             result.status = InboundStatus::Failed;
             result.failure_code = InboundFailureCode::MissingOrInvalidHash;
             result.key = transfer_key;
@@ -733,6 +736,8 @@ InboundStepResult InboundAttachmentAssembler::OnMediaPacket(
 
     auto &transfer = existing->second;
     if (transfer.sender_key != sender ||
+        transfer.is_private != packet.is_private ||
+        transfer.recipient_identity != packet.to_identity ||
         transfer.total_chunks != packet.total_chunks ||
         transfer.total_size != packet.total_size ||
         transfer.media_type != packet.media_type ||
@@ -945,7 +950,7 @@ InboundStepResult InboundAttachmentAssembler::OnMediaUnavailable(
         encryption_revision,
         std::string(wire_transfer_id)};
     const auto it = transfers_.find(transfer_key);
-    if (it == transfers_.end()) return result;
+    if (it == transfers_.end() || it->second.sender_key != sender) return result;
 
     result.status = InboundStatus::Failed;
     result.failure_code = InboundFailureCode::Unavailable;
@@ -1504,41 +1509,54 @@ OutboundResumeHandleResult OutboundAttachmentQueue::HandleResumeRequest(
 
 std::optional<OutboundCancelledItem> OutboundAttachmentQueue::CancelById(std::string_view message_or_transfer_id) {
     if (message_or_transfer_id.empty()) return std::nullopt;
-    std::optional<OutboundCancelledItem> cancelled;
-    std::string target_transfer_id;
+    for (const auto &task : send_queue_) {
+        if (task.message_id == message_or_transfer_id || task.transfer_id == message_or_transfer_id) {
+            return RecallByTransferId(task.transfer_id);
+        }
+    }
+    return std::nullopt;
+}
 
+std::optional<std::string> OutboundAttachmentQueue::ResolveRecallTransferId(
+    std::string_view message_id, std::string_view recipient_identity) const {
+    if (message_id.empty()) return std::nullopt;
+    const auto matches = [&](const SendTask &task) {
+        return task.message_id == message_id && task.recipient_identity == recipient_identity;
+    };
+    for (const auto &task : send_queue_) {
+        if (matches(task)) return task.transfer_id;
+    }
+    for (const auto &[id, task] : recovery_cache_) {
+        if (matches(task)) return id;
+    }
+    return std::nullopt;
+}
+
+std::optional<OutboundCancelledItem> OutboundAttachmentQueue::RecallByTransferId(std::string_view transfer_id) {
+    if (transfer_id.empty()) return std::nullopt;
     for (auto it = send_queue_.begin(); it != send_queue_.end(); ++it) {
-        if (it->message_id == message_or_transfer_id || it->transfer_id == message_or_transfer_id) {
-            cancelled = {it->message_id, it->transfer_id, it->media_type, it->total_size};
-            target_transfer_id = it->transfer_id;
-            releaseTaskBuffers(*it);
-            send_queue_.erase(it);
-            last_poll_was_primary_ = false;
-            break;
-        }
+        if (it->transfer_id != transfer_id) continue;
+        OutboundCancelledItem item{it->message_id, it->transfer_id, it->media_type, it->total_size};
+        if (it == send_queue_.begin()) last_poll_was_primary_ = false;
+        send_queue_.erase(it);
+        removeReplays(item.transfer_id);
+        return item;
     }
+    const auto cached = recovery_cache_.find(std::string(transfer_id));
+    if (cached == recovery_cache_.end()) return std::nullopt;
+    const auto &task = cached->second;
+    OutboundCancelledItem item{task.message_id, task.transfer_id, task.media_type, task.total_size};
+    recovery_cache_.erase(cached);
+    removeReplays(item.transfer_id);
+    return item;
+}
 
-    if (!cancelled) {
-        return std::nullopt;
+void OutboundAttachmentQueue::removeReplays(std::string_view transfer_id) {
+    if (!replay_queue_.empty() && replay_queue_.front().transfer_id == transfer_id) {
+        last_poll_was_replay_ = false;
+        last_replay_chunk_index_ = -1;
     }
-
-    if (const auto cit = recovery_cache_.find(target_transfer_id);
-        cit != recovery_cache_.end()) {
-        releaseTaskBuffers(cit->second);
-        recovery_cache_.erase(cit);
-    }
-
-    if (!target_transfer_id.empty()) {
-        for (auto rit = replay_queue_.begin(); rit != replay_queue_.end();) {
-            if (rit->transfer_id == target_transfer_id) {
-                rit = replay_queue_.erase(rit);
-                last_poll_was_replay_ = false;
-            } else {
-                ++rit;
-            }
-        }
-    }
-    return cancelled;
+    std::erase_if(replay_queue_, [&](const ReplayTask &task) { return task.transfer_id == transfer_id; });
 }
 
 std::vector<OutboundCancelledItem> OutboundAttachmentQueue::ClearAll() {
@@ -1583,6 +1601,7 @@ void OutboundAttachmentQueue::PruneCache(std::int64_t now_ms) {
     std::int64_t bytes = 0;
     for (auto it = recovery_cache_.begin(); it != recovery_cache_.end();) {
         if (it->second.expires_at_ms <= now_ms) {
+            removeReplays(it->first);
             releaseTaskBuffers(it->second);
             it = recovery_cache_.erase(it);
         } else {
@@ -1596,6 +1615,7 @@ void OutboundAttachmentQueue::PruneCache(std::int64_t now_ms) {
                 return a.second.expires_at_ms < b.second.expires_at_ms;
             });
         bytes -= static_cast<std::int64_t>(oldest->second.base64_payload.size());
+        removeReplays(oldest->first);
         releaseTaskBuffers(oldest->second);
         recovery_cache_.erase(oldest);
     }

@@ -24,6 +24,8 @@ bool SamePublicationState(const RemotePublicationInfo& left,
         left.subscription_allowed == right.subscription_allowed &&
         left.subscription_error == right.subscription_error &&
         left.media_available == right.media_available &&
+        !left.media_binding.owner_before(right.media_binding) &&
+        !right.media_binding.owner_before(left.media_binding) &&
         left.source_width == right.source_width &&
         left.source_height == right.source_height &&
         left.published_video_layers == right.published_video_layers;
@@ -120,11 +122,10 @@ CatalogApplyResult PublicationCatalog::Apply(const ParticipantEvent& event) {
                 publication.key.participant != event.participant.key) {
                 continue;
             }
-            bool media_available = false;
-            if (const auto* current = Find(publication.key)) {
-                media_available = current->media_available;
-            }
-            projected.publications.push_back(Project(publication, media_available));
+            const auto* current = Find(publication.key);
+            auto info = Project(publication, current && current->media_available);
+            if (current) info.media_binding = current->media_binding;
+            projected.publications.push_back(std::move(info));
         }
         auto* existing = FindParticipant(event.participant.key);
         if (!existing) {
@@ -154,7 +155,13 @@ CatalogApplyResult PublicationCatalog::Apply(const ParticipantEvent& event) {
             if (!IsTrackTicketActive(event.track_ticket, event.track_key)) {
                 return CatalogApplyResult::RejectedStale;
             }
-            const auto projected = Project(event, true);
+            if (event.media_binding_key.serial &&
+                (event.media_binding_key.track != event.track_key ||
+                 !IsMediaBindingTicketActive(event.media_binding_ticket, event.media_binding_key))) {
+                return CatalogApplyResult::RejectedStale;
+            }
+            auto projected = Project(event, true);
+            projected.media_binding = event.media_binding_ticket;
             if (!publication) {
                 participant->publications.push_back(projected);
                 changed = true;
@@ -166,8 +173,12 @@ CatalogApplyResult PublicationCatalog::Apply(const ParticipantEvent& event) {
             }
         } else if (publication) {
             if (event.kind == ParticipantEventKind::TrackUnavailable) {
+                const auto binding = publication->media_binding.lock();
+                if (binding && event.media_binding_key.serial && binding->key != event.media_binding_key)
+                    return CatalogApplyResult::RejectedStale;
                 if (publication->media_available) {
                     publication->media_available = false;
+                    publication->media_binding.reset();
                     changed = true;
                 }
             } else {
@@ -175,7 +186,8 @@ CatalogApplyResult PublicationCatalog::Apply(const ParticipantEvent& event) {
                     return CatalogApplyResult::RejectedStale;
                 }
                 const bool media_available = publication->media_available;
-                const auto projected = Project(event, media_available);
+                auto projected = Project(event, media_available);
+                projected.media_binding = publication->media_binding;
                 if (!SamePublicationState(*publication, projected)) {
                     *publication = projected;
                     changed = true;

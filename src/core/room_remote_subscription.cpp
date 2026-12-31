@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "detail/room_internal.h"
+#include "detail/telemetry_render_submit_observer.h"
+#include "detail/camera_receive_feedback.h"
+#include "stats_collector.h"
 #include "kernel/kernel_runtime.h"
 #include "telemetry/callback_phase_diagnostic.h"
 #include "webrtc_manager.h"
@@ -36,153 +39,6 @@ proto::VideoQuality VideoQualityFromPublishedLayer(PublishedVideoQuality quality
     }
     return proto::VideoQuality::OFF;
 }
-
-telemetry::MediaExpectationReason ToTelemetryRenderReason(
-        render::RenderExpectationReason reason) {
-    switch (reason) {
-    case render::RenderExpectationReason::SurfaceVisible:
-        return telemetry::MediaExpectationReason::SurfaceVisible;
-    case render::RenderExpectationReason::WindowMinimized:
-        return telemetry::MediaExpectationReason::WindowMinimized;
-    case render::RenderExpectationReason::StreamPaused:
-        return telemetry::MediaExpectationReason::StreamPaused;
-    case render::RenderExpectationReason::BindingEnded:
-        return telemetry::MediaExpectationReason::RenderBindingEnded;
-    case render::RenderExpectationReason::SurfaceHidden:
-        return telemetry::MediaExpectationReason::SurfaceHidden;
-    }
-    return telemetry::MediaExpectationReason::SurfaceHidden;
-}
-
-class TelemetryRenderSubmitObserver final : public render::RenderSubmitObserver {
-public:
-    TelemetryRenderSubmitObserver(
-        std::weak_ptr<telemetry::SessionTelemetry> telemetry,
-        std::string series_key,
-        std::uint64_t room_generation,
-        std::uint64_t binding_epoch,
-        std::shared_ptr<telemetry::RenderActivityProbe> probe,
-        std::shared_ptr<const std::atomic<bool>> frame_trace_active = {})
-        : telemetry_(std::move(telemetry))
-        , series_key_(std::move(series_key))
-        , room_generation_(room_generation)
-        , binding_epoch_(binding_epoch)
-        , probe_(std::move(probe))
-        , frame_trace_active_(std::move(frame_trace_active)) {}
-
-    void SetExpected(
-            bool expected,
-            render::RenderExpectationReason reason,
-            Clock::time_point source_time) override {
-        if (!probe_ || !probe_->active.load(std::memory_order_acquire)) return;
-        const bool previous = probe_->expected.exchange(
-            expected, std::memory_order_acq_rel);
-        if (previous == expected) return;
-        // A hidden interval must never be charged as a visible render stall.
-        probe_->last_submit_ns.store(0, std::memory_order_release);
-        if (const auto telemetry = telemetry_.lock()) {
-            telemetry->SetRemoteVideoRenderExpected(
-                series_key_, room_generation_, binding_epoch_, probe_, expected,
-                ToTelemetryRenderReason(reason), source_time);
-        }
-    }
-
-    void OnSubmitted(
-            const render::RenderFrameMetadata& metadata,
-            const char* measurement_point,
-            Clock::time_point source_time) override {
-        if (!probe_ || !probe_->active.load(std::memory_order_acquire) ||
-            metadata.series_key != series_key_ ||
-            metadata.room_generation != room_generation_ ||
-            metadata.binding_epoch != binding_epoch_) {
-            return;
-        }
-        auto previous = probe_->pipeline_last_token.load(std::memory_order_relaxed);
-        while (metadata.frame_token > previous) {
-            if (probe_->pipeline_last_token.compare_exchange_weak(
-                    previous, metadata.frame_token, std::memory_order_relaxed)) {
-                if (metadata.decoded_at != Clock::time_point{}) {
-                    probe_->pipeline_submit.Add(std::chrono::duration_cast<std::chrono::microseconds>(
-                        source_time - metadata.decoded_at));
-                }
-                if (frame_trace_active_ && frame_trace_active_->load(std::memory_order_acquire) &&
-                    metadata.packet_metadata && metadata.packet_metadata->frame_id &&
-                    telemetry::sampled::recorder.Active()) {
-                    const auto submit_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                        source_time.time_since_epoch()).count();
-                    telemetry::sampled::recorder.Write(
-                        telemetry::sampled::Point::Submitted,
-                        *metadata.packet_metadata->frame_id,
-                        static_cast<std::uint32_t>(metadata.frame_token),
-                        static_cast<std::uint32_t>(binding_epoch_),
-                        submit_us);
-                }
-                break;
-            }
-        }
-        if (const auto telemetry = telemetry_.lock()) {
-            telemetry->RecordRemoteVideoRenderSubmit(
-                series_key_, room_generation_, binding_epoch_,
-                metadata.frame_token, metadata.decoded_at,
-                measurement_point ? measurement_point : "render_submit",
-                probe_, source_time);
-        }
-    }
-
-    void OnStageTiming(
-            const render::RenderFrameMetadata& metadata,
-            const char* measurement_point,
-            std::chrono::microseconds duration,
-            Clock::time_point) override {
-        if (!probe_ || !probe_->active.load(std::memory_order_acquire) ||
-            metadata.series_key != series_key_ ||
-            metadata.room_generation != room_generation_ ||
-            metadata.binding_epoch != binding_epoch_ || !measurement_point ||
-            duration.count() < 0) {
-            return;
-        }
-        auto* target = &probe_->draw_submit;
-        const std::string_view point(measurement_point);
-        if (point == "draw_submit") probe_->pipeline_draw.Add(duration);
-        if (point == "qt_cpu_convert") {
-            target = &probe_->cpu_convert;
-        } else if (point.find("upload") != std::string_view::npos) {
-            target = &probe_->upload_submit;
-        } else if (point != "qt_cpu_paint") {
-            // Whole-scene GPU draw/present costs use the session canvas sink.
-            return;
-        }
-        target->samples.fetch_add(1, std::memory_order_relaxed);
-        target->total_us.fetch_add(duration.count(), std::memory_order_relaxed);
-        auto maximum = target->maximum_us.load(std::memory_order_relaxed);
-        while (duration.count() > maximum &&
-               !target->maximum_us.compare_exchange_weak(
-                   maximum, duration.count(), std::memory_order_relaxed)) {
-        }
-    }
-
-    std::shared_ptr<render::CanvasRenderTimingObserver> CanvasTimingObserver(
-            const render::RenderFrameMetadata& metadata) override {
-        if (!probe_ || !probe_->active.load(std::memory_order_acquire) ||
-            metadata.series_key != series_key_ ||
-            metadata.room_generation != room_generation_ ||
-            metadata.binding_epoch != binding_epoch_) {
-            return {};
-        }
-        if (const auto telemetry = telemetry_.lock()) {
-            return telemetry->canvasRenderProbe();
-        }
-        return {};
-    }
-
-private:
-    std::weak_ptr<telemetry::SessionTelemetry> telemetry_;
-    std::string series_key_;
-    std::uint64_t room_generation_ = 0;
-    std::uint64_t binding_epoch_ = 0;
-    std::shared_ptr<telemetry::RenderActivityProbe> probe_;
-    std::shared_ptr<const std::atomic<bool>> frame_trace_active_;
-};
 
 } // namespace
 
@@ -498,6 +354,7 @@ ControlApplyResult Room::ApplyRemoteMediaPlan(const RemoteMediaPlan& plan) {
                 const bool subscribe_in_flight =
                     existing_pending != pending_subscription_updates_.end() &&
                     existing_pending->second.in_flight &&
+                    existing_pending->second.subscription_dirty &&
                     existing_pending->second.subscribed;
                 const bool server_may_be_subscribed =
                     intent.sent_subscribed.value_or(session_auto_subscribe_) ||
@@ -555,6 +412,23 @@ ControlApplyResult Room::ApplyRemoteMediaPlan(const RemoteMediaPlan& plan) {
                     *intent.sent_subscribed != selected;
                 const bool settings_dirty = is_video &&
                     (settings_changed || intent.settings_dirty);
+                MediaBindingTicket resized;
+                if (is_video) {
+                    const auto current = current_remote_binding_serials_.find(publication.get());
+                    const auto media = current == current_remote_binding_serials_.end()
+                        ? nullptr : FindMediaBindingLocked(current->second);
+                    if (media && media->camera_feedback && media->active.load(std::memory_order_acquire)) {
+                        const bool carry = existing_pending != pending_subscription_updates_.end() &&
+                            existing_pending->second.resized_camera.lock() == media;
+                        const bool recovery_downshift = subscription_recovery_barrier_ &&
+                            width < intent.width && height < intent.height &&
+                            std::min(width, height) <= 180;
+                        const bool eligible = selected && enabled && intent.enabled && intent.subscribed &&
+                            (carry || recovery_downshift || (!subscription_dirty && !intent.settings_dirty));
+                        if (media->camera_feedback->TrackResize(eligible, carry,
+                                intent.width, intent.height, width, height)) resized = media;
+                    }
+                }
 
                 intent.subscribed = selected;
                 intent.enabled = enabled;
@@ -581,6 +455,8 @@ ControlApplyResult Room::ApplyRemoteMediaPlan(const RemoteMediaPlan& plan) {
                 }
                 QueueSubscriptionUpdateLocked(key);
                 auto pending = pending_subscription_updates_.find(key);
+                if (pending != pending_subscription_updates_.end())
+                    pending->second.resized_camera = std::move(resized);
                 if (subscription_changed &&
                     pending != pending_subscription_updates_.end()) {
                     pending->second.telemetry_operation = std::move(operation);
@@ -629,6 +505,55 @@ ControlApplyResult Room::ApplyRemoteMediaPlan(const RemoteMediaPlan& plan) {
             reconnect_active_;
         result.pending_send = !pending_subscription_updates_.empty();
         ScheduleSubscriptionDrainLocked();
+        // Only probe a subscriber PC around an actual recovery attempt. The
+        // normal stats sampler satisfies these requests when it is enabled.
+        if (subscriber_pc_ && connection_state_ == ConnectionState::Connected &&
+            !result.pending_reconnect && !subscription_recovery_barrier_) {
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& sink : remote_track_sinks_) {
+                const auto& binding = sink.media_binding;
+                if (!binding || !binding->active.load(std::memory_order_acquire) ||
+                    !binding->camera_feedback) continue;
+                const auto& feedback = binding->camera_feedback;
+                const auto& sampler = feedback->sampler;
+                if (!sampler->pending.expired() || now - sampler->last_attempt < std::chrono::seconds(1) ||
+                    !feedback->ConsumeRequest(now) ||
+                    std::none_of(plan.video.begin(), plan.video.end(),
+                        [&](const auto& demand) { return demand.key == sink.track_key; })) continue;
+                const auto ticket = sampler->Reserve(now);
+                if (!ticket) break;
+                ticket->CaptureAudio(remote_track_sinks_);
+                callback_gate_->Post([weak = weak_from_this(), sampler, ticket, current_generation,
+                                      subscriber = subscriber_pc_, now] {
+                    auto room = weak.lock();
+                    if (!room || room->retired()) return;
+                    livekit::safe_co_spawn(room->executor_,
+                        [room, sampler, ticket, subscriber, current_generation, now]() -> asio::awaitable<void> {
+                        auto admission = room->callback_gate_->Enter("camera-feedback");
+                        if (!admission || room->retired()) co_return;
+                        const auto current = [&] {
+                            return room->IsNativeGenerationCurrentLocked(current_generation) &&
+                                room->subscriber_pc_ == subscriber && !room->subscription_recovery_barrier_ &&
+                                !room->reconnect_active_ && room->connection_state_ == ConnectionState::Connected &&
+                                sampler->pending.lock() == ticket;
+                        };
+                        {
+                            std::lock_guard lock(room->room_mutex_);
+                            if (!current()) co_return;
+                        }
+                        auto sample = co_await CollectRtcStatsDetailed(
+                            subscriber, room->executor_, std::chrono::milliseconds(900),
+                            [ticket] {}, room->executor_lifetime_);
+                        if (sample.status != RtcStatsCollectionStatus::Success || !sample.report) co_return;
+                        std::lock_guard lock(room->room_mutex_);
+                        if (!current()) co_return;
+                        detail::RecordSubscriberCameras(*sample.report, room->remote_track_sinks_,
+                            room->remote_participants_, *sampler, now, *ticket);
+                    });
+                });
+                break;
+            }
+        }
     }
 
     for (const auto& [publication, binding] : detach) {
@@ -713,6 +638,7 @@ public:
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         , std::shared_ptr<const E2eeManager::MediaObservation> trace_observation = {}
         , uint64_t trace_binding_serial = 0
+        , std::shared_ptr<const MediaBindingState> cadence_binding = {}
 #endif
         )
         : callback_(std::move(callback))
@@ -726,6 +652,7 @@ public:
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         , trace_observation_(std::move(trace_observation))
         , trace_binding_serial_(trace_binding_serial)
+        , cadence_binding_(std::move(cadence_binding))
 #endif
     {}
 
@@ -774,6 +701,14 @@ public:
             metadata.frame_token, rtc_frame.width(), rtc_frame.height());
         Clock::time_point copied_at{};
         const bool retained = endpoint_ && endpoint_->Offer(rtc_frame, metadata, activity_probe_);
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        if (cadence_binding_ && cadence_binding_->active.load(std::memory_order_acquire) &&
+            cadence_binding_->camera_feedback && cadence_binding_->camera_feedback->cadence) {
+            cadence_binding_->camera_feedback->cadence->Observe(rtc_frame.width(), rtc_frame.height(),
+                std::chrono::duration_cast<std::chrono::nanoseconds>(source_time.time_since_epoch()).count(),
+                rtc_frame.rtp_timestamp(), rtc_frame.packet_infos());
+        }
+#endif
         auto delivery = callback_(source_time, rtc_frame.width(), rtc_frame.height(), retained);
 #if defined(COHAVORA_ANDROID_NATIVE_H264)
         if (android::GetAndroidImageLease(rtc_frame)) delivery.DeliverNative(rtc_frame, metadata);
@@ -848,6 +783,7 @@ private:
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
     std::shared_ptr<const E2eeManager::MediaObservation> trace_observation_;
     uint64_t trace_binding_serial_ = 0;
+    std::shared_ptr<const MediaBindingState> cadence_binding_;
 #endif
 };
 
@@ -873,6 +809,11 @@ void Room::DetachRemoteTrackSinks(std::vector<RemoteTrackSinkBinding> bindings) 
     for (auto& binding : bindings) {
         if (binding.media_binding) {
             binding.media_binding->active.store(false, std::memory_order_release);
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+            if (const auto& feedback = binding.media_binding->camera_feedback)
+                telemetry::camera_recovery.Record({telemetry::CameraRecoveryDiagnostic::Action::Retired,
+                    feedback->diagnostic_camera, std::chrono::steady_clock::now()});
+#endif
         }
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
         if (binding.received_frame_diagnostic) binding.received_frame_diagnostic->Retire();
@@ -1292,6 +1233,11 @@ asio::awaitable<void> Room::DrainSubscriptionUpdates(
             co_await signal->SendAsync(request);
             {
                 std::lock_guard lock(room_mutex_);
+                // A completed pre-resume send must not acknowledge the replay
+                // of the same revision on a replacement drain.
+                if (send_settings && (logical_session != subscription_session_generation_ ||
+                    sender_operation != subscription_sender_operation_ ||
+                    signal != signal_client_ || subscription_recovery_barrier_)) co_return;
                 for (const auto& item : batch) {
                     const auto pending = pending_subscription_updates_.find(item.key);
                     const bool current_pending =
@@ -1313,6 +1259,9 @@ asio::awaitable<void> Room::DrainSubscriptionUpdates(
                             if (intent != subscription_intents_.end() &&
                                 intent->second.revision == item.update.revision) {
                                 intent->second.settings_dirty = false;
+                                if (!item.update.resized_camera.expired()) {
+                                    ScheduleCameraKeyFrameLocked(item.key, item.update);
+                                }
                             }
                         } else {
                             pending->second.subscription_dirty = false;
@@ -1361,6 +1310,11 @@ asio::awaitable<void> Room::DrainSubscriptionUpdates(
                         }
                         if (FindSubscriptionIntentLocked(item.key)) {
                             QueueSubscriptionUpdateLocked(item.key);
+                            const auto retry = pending_subscription_updates_.find(item.key);
+                            if (retry != pending_subscription_updates_.end() &&
+                                retry->second.revision == item.update.revision) {
+                                retry->second.resized_camera = item.update.resized_camera;
+                            }
                         }
                     }
                 }
@@ -1371,8 +1325,248 @@ asio::awaitable<void> Room::DrainSubscriptionUpdates(
     }
 }
 
+void Room::ScheduleCameraKeyFrameLocked(const SubscriptionIntentKey& key,
+                                        const PendingSubscriptionUpdate& update) {
+    using Clock = std::chrono::steady_clock;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    using CameraStep = telemetry::CameraRecoveryDiagnostic::Action;
+#endif
+    struct Request {
+        std::weak_ptr<Room> room;
+        SubscriptionIntentKey key;
+        MediaBindingTicket binding;
+        uint32_t width;
+        uint32_t height;
+        uint64_t resize_serial;
+        std::chrono::milliseconds delay;
+        Clock::time_point sent;
+        std::int64_t repair_frame_ns;
+        ExecutorCallbackGate::Ticket admission;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        uint64_t diagnostic_camera = 0;
+#endif
+    };
+    // A recovering upgrade only uses its single extra opportunity after a
+    // verified handover wait. A downshift retains its own retry budget.
+    try {
+        const auto media = update.resized_camera.lock();
+        if (!media || !media->camera_feedback || !media->active.load(std::memory_order_acquire)) return;
+        const bool downshift = media->camera_feedback->IsDownshift(update.width, update.height);
+        const auto sent = Clock::now();
+        const auto decoded = media->decoded_frame_ns.lock();
+        const auto last_ns = decoded ? decoded->load(std::memory_order_acquire) : 0;
+        const auto first = downshift
+            ? media->camera_feedback->DownshiftDelay(sent, last_ns)
+            : detail::CameraReceiveFeedback::key_frame_wait;
+        const auto resize_serial = media->camera_feedback->ArmKeyFrame(
+            update.width, update.height, downshift, first);
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        telemetry::camera_recovery.Record({downshift ? CameraStep::SentLow : CameraStep::SentHigh,
+            media->camera_feedback->diagnostic_camera, sent, resize_serial, first.count()});
+#endif
+        const auto prepare = [weak = weak_from_this(), key, binding = update.resized_camera,
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+                              camera = media->camera_feedback->diagnostic_camera,
+#endif
+                              width = update.width, height = update.height, resize_serial, sent](
+                                 std::chrono::milliseconds delay, std::int64_t repair_frame_ns = 0) {
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+            telemetry::camera_recovery.Record({CameraStep::TimerDue, camera, Clock::now(),
+                                              resize_serial, delay.count()});
+#endif
+            if (binding.expired()) return;
+            auto room = weak.lock();
+            if (!room || room->retired()) return;
+            auto admission = room->callback_gate_->Enter("camera-key-frame");
+            if (!admission) return;
+            auto* signaling = WebRTCManager::Instance().signaling_thread();
+            if (!signaling || signaling->IsQuitting()) return;
+            // Keep the task crossing the WebRTC CRT boundary trivial.
+            auto* request = new Request{weak, key, binding, width, height, resize_serial, delay, sent,
+                                        repair_frame_ns, std::move(admission)};
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+            request->diagnostic_camera = camera;
+#endif
+            try {
+                signaling->PostTask([request] {
+                    std::unique_ptr<Request> owned(request);
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+                    const auto trace = [request](CameraStep action) {
+                        telemetry::camera_recovery.Record({action, request->diagnostic_camera, Clock::now(),
+                            request->resize_serial, request->delay.count()});
+                    };
+                    trace(CameraStep::Signaling);
+#endif
+                    auto self = request->room.lock();
+                    auto media = request->binding.lock();
+                    if (!self || !media || !media->camera_feedback) return;
+                    webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> native;
+                    {
+                        std::unique_lock lock(self->room_mutex_, std::try_to_lock);
+                        if (!lock || !self->IsNativeGenerationCurrentLocked(
+                                media->key.track.participant.native_room_generation) ||
+                            self->connection_state_ != ConnectionState::Connected ||
+                            self->subscription_recovery_barrier_ || self->reconnect_active_ ||
+                            !media->active.load(std::memory_order_acquire)) return;
+                        const auto* intent = self->FindSubscriptionIntentLocked(request->key);
+                        if (!intent || intent->width != request->width || intent->height != request->height ||
+                            !intent->enabled || !intent->subscribed || intent->subscription_dirty) return;
+                        const auto participant = self->remote_participants_.find(request->key.participant_sid);
+                        if (participant == self->remote_participants_.end() || !participant->second) return;
+                        auto pub = participant->second->get_remote_publication(request->key.track_sid);
+                        if (!pub || !pub->is_subscribed() || !pub->subscription_allowed() || pub->muted() ||
+                            pub->subscription_error() != TrackPublication::SubscriptionError::None ||
+                            pub->stream_state() != TrackPublication::StreamState::Active) return;
+                        const auto current = self->current_remote_binding_serials_.find(pub.get());
+                        if (current == self->current_remote_binding_serials_.end() ||
+                            current->second != media->key.serial) return;
+                        const auto track = pub->track();
+                        if (!track || track->kind() != TrackKind::Video ||
+                            track->source() != TrackSource::Camera) return;
+                        native = track->rtc_track();
+                    }
+                    // GetSource runs on signaling. The remote source proxy
+                    // dispatches GenerateKeyFrame to the WebRTC worker.
+                    if (!native) return;
+                    auto* source = static_cast<webrtc::VideoTrackInterface*>(native.get())->GetSource();
+                    const auto decoded = media->decoded_frame_ns.lock();
+                    if (source && decoded && source->SupportsEncodedOutput() &&
+                        media->active.load(std::memory_order_acquire) &&
+                        media->camera_feedback->ClaimKeyFrame(request->resize_serial, request->sent, Clock::now(),
+                            decoded->load(std::memory_order_acquire), request->delay, request->repair_frame_ns)) {
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+                        trace(CameraStep::Generate);
+#endif
+                        source->GenerateKeyFrame();
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+                        trace(CameraStep::Returned);
+#endif
+                    }
+                });
+            } catch (...) {
+                delete request;
+            }
+        };
+        const auto schedule = [&](std::chrono::milliseconds delay) {
+            auto timer = std::make_shared<asio::steady_timer>(executor_, sent + delay);
+            timer->async_wait([timer, prepare, delay, downshift, binding = update.resized_camera,
+                               resize_serial, sent](const std::error_code& error) {
+                if (error) return;
+                if ((!downshift && delay == detail::CameraReceiveFeedback::key_frame_wait) ||
+                    delay == detail::CameraReceiveFeedback::key_frame_retry) {
+                    const auto current = binding.lock();
+                    if (!current || !current->active.load(std::memory_order_acquire) ||
+                        !current->camera_feedback) return;
+                    const auto ready = downshift
+                        ? current->camera_feedback->DownshiftRetryAt(resize_serial, sent)
+                        : std::optional{current->camera_feedback->RecoveryFirstAt(resize_serial, sent, Clock::now())};
+                    if (!ready) return;
+                    if (*ready > Clock::now()) {
+                        // Rearm once, keeping the original slot for ClaimKeyFrame.
+                        try {
+                            timer->expires_at(*ready);
+                            timer->async_wait([timer, prepare, delay](const std::error_code& ec) {
+                                if (!ec) prepare(delay);
+                            });
+                        } catch (...) {
+                            // The independent retry timer remains armed.
+                        }
+                        return;
+                    }
+                }
+                prepare(delay);
+            });
+        };
+        schedule(first);
+        if (!downshift && media->camera_feedback->ArmRecoveryRetry(resize_serial, sent)) {
+            const auto retry = detail::CameraReceiveFeedback::recovery_key_frame_retry;
+            auto timer = std::make_shared<asio::steady_timer>(executor_, sent + retry);
+            const auto check = [timer, prepare, binding = update.resized_camera,
+                                resize_serial, sent, retry](auto self, bool initial) {
+                const auto current = binding.lock();
+                if (!current || !current->active.load(std::memory_order_acquire) ||
+                    !current->camera_feedback) return;
+                const auto now = Clock::now();
+                const auto repair = current->camera_feedback->HighRepairAt(resize_serial, now);
+                if (!repair || repair->due <= now) {
+                    if (!repair && !initial) return;
+                    const auto frame = repair ? repair->frame_ns : 0;
+                    auto delay = repair ? std::chrono::duration_cast<std::chrono::milliseconds>(now - sent) : retry;
+                    auto at = repair ? std::optional<Clock::time_point>{}
+                                     : current->camera_feedback->DeferRecoveryRetry(resize_serial, now);
+                    if (!repair && !at) {
+                        // A confirmed loss-counter reversal can only move this
+                        // unused timer. An old signaling task keeps its old
+                        // delay and cannot claim the reserved opportunity.
+                        const auto decoded = current->decoded_frame_ns.lock();
+                        if (decoded) {
+                            if (const auto reserved = current->camera_feedback->ReserveLossRecoveryRetry(
+                                    resize_serial, now, decoded->load(std::memory_order_acquire))) {
+                                delay = *reserved;
+                                at = sent + delay;
+                            }
+                        }
+                    }
+                    const auto ready = current->camera_feedback->AfterFirstCooldown(
+                        resize_serial, now, at.value_or(now), frame);
+                    if (ready <= now) {
+                        prepare(delay, frame);
+                        return;
+                    }
+                    // Keep the original delay and frame for the signaling
+                    // claim. A later wake never extends the original slot.
+                    try {
+                        timer->expires_at(ready);
+                        timer->async_wait([timer, prepare, delay, frame](const std::error_code& ec) {
+                            if (!ec) prepare(delay, frame);
+                        });
+                    } catch (...) {
+                        // No report or timer means no new authorization.
+                    }
+                    return;
+                }
+                // The timer follows actual high frames, never a polling loop.
+                // Its handler holds only weak references to Room and binding.
+                try {
+                    timer->expires_at(repair->due);
+                    timer->async_wait([self](const std::error_code& ec) {
+                        if (!ec) self(self, false);
+                    });
+                } catch (...) {
+                    // A missed repair opportunity leaves the stall deadline intact.
+                }
+            };
+            timer->async_wait([check](const std::error_code& ec) {
+                if (!ec) check(check, true);
+            });
+        } else if (downshift) {
+            // These two timers contend for the same retry slot. Keep the
+            // original timer if the earlier attempt misses its cooldown.
+            if (last_ns > 0 && !detail::CameraReceiveFeedback::FrameSince(
+                    last_ns, sent - std::chrono::milliseconds(150))) {
+                schedule(detail::CameraReceiveFeedback::stalled_key_frame_retry);
+                schedule(detail::CameraReceiveFeedback::stalled_key_frame_rescue);
+            }
+            schedule(detail::CameraReceiveFeedback::key_frame_retry);
+            schedule(detail::CameraReceiveFeedback::key_frame_rescue);
+        }
+    } catch (...) {
+        // Optional recovery must not turn a completed settings send into a retry.
+    }
+}
+
 void Room::PauseSubscriptionSendingLocked() {
     subscription_recovery_barrier_ = true;
+    detail::CameraStatsSampler* invalidated = nullptr;
+    for (const auto& sink : remote_track_sinks_) {
+        if (!sink.media_binding || !sink.media_binding->camera_feedback) continue;
+        const auto& feedback = sink.media_binding->camera_feedback;
+        if (feedback->sampler.get() != invalidated) {
+            invalidated = feedback->sampler.get();
+            invalidated->Invalidate();
+        }
+        feedback->ResetForRecovery();
+    }
     subscription_sender_active_ = false;
     subscription_sender_operation_ = next_subscription_sender_operation_++;
     for (auto& [key, intent] : subscription_intents_) {
@@ -1453,6 +1647,11 @@ void Room::FinishSubscriptionRecoveryLocked(
         }
     }
     subscription_recovery_barrier_ = false;
+    const auto resumed = std::chrono::steady_clock::now();
+    for (const auto& sink : remote_track_sinks_) {
+        if (sink.media_binding && sink.media_binding->camera_feedback)
+            sink.media_binding->camera_feedback->ResumeAfterRecovery(resumed);
+    }
 }
 
 void Room::ResetSubscriptionSessionLocked(bool auto_subscribe) {
@@ -1581,6 +1780,11 @@ RemotePublicationControlDispatch Room::QueueRemotePublicationControl(
                 return RemotePublicationControlDispatch::Rejected;
             }
             intent.last_request_sequence = request.sequence;
+            const auto active = current_remote_binding_serials_.find(canonical.get());
+            if (active != current_remote_binding_serials_.end()) {
+                const auto media = FindMediaBindingLocked(active->second);
+                if (media && media->camera_feedback) media->camera_feedback->CancelKeyFrame();
+            }
             intent.subscribed = *request.subscribed;
             const bool is_video = canonical->track() &&
                 canonical->track()->kind() == TrackKind::Video;
@@ -1669,6 +1873,14 @@ RemotePublicationControlDispatch Room::QueueRemotePublicationControl(
         return RemotePublicationControlDispatch::Rejected;
     }
     intent.last_request_sequence = request.sequence;
+    if (!request.enabled.value_or(intent.enabled) || request.width.value_or(intent.width) != intent.width ||
+        request.height.value_or(intent.height) != intent.height) {
+        const auto active = current_remote_binding_serials_.find(canonical.get());
+        if (active != current_remote_binding_serials_.end()) {
+            const auto media = FindMediaBindingLocked(active->second);
+            if (media && media->camera_feedback) media->camera_feedback->CancelKeyFrame();
+        }
+    }
     intent.enabled = request.enabled.value_or(intent.enabled);
     intent.quality = request.quality.value_or(intent.quality);
     intent.width = request.width.value_or(intent.width);
@@ -2248,6 +2460,20 @@ void Room::AttachRemoteTrackToParticipant(
         processed_remote_track_ids_.insert(rtc_track_id);
         signal = signal_client_;
         if (kind == TrackKind::Video && binding.telemetry_probe) {
+            if (r_track->source() == TrackSource::Camera) {
+                std::shared_ptr<detail::CameraStatsSampler> sampler;
+                for (const auto& other : remote_track_sinks_) {
+                    if (other.media_binding && other.media_binding->camera_feedback &&
+                        other.track_key.participant.native_room_generation == generation) {
+                        sampler = other.media_binding->camera_feedback->sampler;
+                        break;
+                    }
+                }
+                media_binding->camera_feedback = std::make_shared<detail::CameraReceiveFeedback>(
+                    subscription_recovery_barrier_ ? std::chrono::steady_clock::time_point::max()
+                                                   : std::chrono::steady_clock::now(),
+                    std::move(sampler));
+            }
             const bool expected_receive = subscription_intent->subscribed &&
                 !r_track->muted() &&
                 pub->stream_state() == TrackPublication::StreamState::Active &&
@@ -2472,6 +2698,8 @@ void Room::AttachRemoteTrackToParticipant(
         auto video_track = static_cast<webrtc::VideoTrackInterface*>(track.get());
         auto has_logged = std::make_shared<std::atomic<bool>>(false);
         auto telemetry_probe = std::make_shared<telemetry::VideoActivityProbe>();
+        media_binding->decoded_frame_ns = std::shared_ptr<const std::atomic<std::int64_t>>(
+            telemetry_probe, &telemetry_probe->last_frame_ns);
         auto render_telemetry_probe =
             std::make_shared<telemetry::RenderActivityProbe>();
         auto telemetry_gate = std::make_shared<VideoFrameTelemetryGate>();
@@ -2482,7 +2710,7 @@ void Room::AttachRemoteTrackToParticipant(
         const auto telemetry_room_generation =
             track_key.participant.native_room_generation;
         auto render_telemetry_observer =
-            std::make_shared<TelemetryRenderSubmitObserver>(
+            std::make_shared<detail::TelemetryRenderSubmitObserver>(
                 weak_telemetry,
                 render_telemetry_key,
                 telemetry_room_generation,
@@ -2515,6 +2743,8 @@ void Room::AttachRemoteTrackToParticipant(
                 source_time.time_since_epoch()).count();
             const auto previous_frame_ns = telemetry_probe->last_frame_ns.exchange(
                 frame_ns, std::memory_order_acq_rel);
+            if (media_binding->camera_feedback && width > 0 && height > 0)
+                media_binding->camera_feedback->Decoded(width, height, frame_ns, previous_frame_ns);
             telemetry_probe->width.store(
                 static_cast<std::uint32_t>(width), std::memory_order_release);
             telemetry_probe->height.store(
@@ -2627,6 +2857,7 @@ void Room::AttachRemoteTrackToParticipant(
                frame_trace_active_, binding_serial
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
             , receive_trace_observation, binding_serial
+            , media_binding
 #endif
             );
         std::shared_ptr<render::RemoteVideoFramePipeline> pipeline;

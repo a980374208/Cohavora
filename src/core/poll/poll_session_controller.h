@@ -164,6 +164,7 @@ private:
     void emitLocalStateOnStrand();
     void syncOrDiscoverOnStrand(std::int64_t now);
     void sendDiscoverOnStrand(std::int64_t now);
+    void sendHandoverOnStrand(const cohavora::poll::PollAuthorityTransition &transition);
 
     const std::shared_ptr<void> executorLifetime_;
     asio::any_io_executor strand_;
@@ -180,6 +181,7 @@ private:
     bool tickScheduled_ = false;
     std::uint64_t tickGeneration_ = 0;
     std::uint64_t localReqSeq_ = 0;
+    std::uint64_t authorityBinding_ = 0;
 
     std::weak_ptr<livekit::Room> boundRoom_;
     bool rpcRegistered_ = false;

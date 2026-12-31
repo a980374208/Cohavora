@@ -52,6 +52,16 @@ add_library(cohavora_business_core STATIC
     ${PROJECT_SOURCE_DIR}/src/core/net_protocol/openmeeting_protocol.cpp
     ${PROJECT_SOURCE_DIR}/src/core/net_protocol/user_event_stream_protocol.h
     ${PROJECT_SOURCE_DIR}/src/core/net_protocol/user_event_stream_protocol.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/workspace_mode_policy.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/workspace_mode_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/guild_templates.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/guild_templates.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/voice_mute_deafen_policy.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/voice_mute_deafen_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/participant_audio_gain.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/participant_audio_gain.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/guild/dnd_schedule_policy.h
+    ${PROJECT_SOURCE_DIR}/src/core/guild/dnd_schedule_policy.cpp
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/openai_stream_parser.h
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/openai_stream_parser.cpp
     ${PROJECT_SOURCE_DIR}/src/core/agent_core/meeting_tool_specs.h

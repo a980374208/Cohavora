@@ -87,15 +87,20 @@ class PollRuntime final {
 public:
     explicit PollRuntime(PollRuntimeConfig config = {});
 
-    void configure(PollRuntimeConfig config);
+    PollAuthorityTransition configure(PollRuntimeConfig config, std::int64_t now_ms);
     PollAuthorityTransition setAuthority(
         std::string new_host_identity,
         bool local_is_cohost,
         std::int64_t now_ms);
 
     [[nodiscard]] bool localIsPrimaryHost() const noexcept { return config_.local_is_host; }
+    // The public replica has no private ballots. Keep the primary RPC endpoint
+    // available for handover, but do not mutate or republish this replica.
+    [[nodiscard]] bool handoverPending() const noexcept {
+        return config_.local_is_host && !previous_host_identity_.empty();
+    }
     [[nodiscard]] bool localIsAuthority() const noexcept {
-        return config_.local_is_host || config_.local_is_cohost;
+        return !handoverPending() && (config_.local_is_host || config_.local_is_cohost);
     }
     [[nodiscard]] const std::string& hostIdentity() const noexcept { return config_.host_identity; }
     [[nodiscard]] std::uint64_t authorityEpoch() const noexcept { return authority_epoch_; }
@@ -233,6 +238,7 @@ private:
     PollRuntimeConfig config_;
     bool retired_ = false;
     std::string previous_host_identity_;
+    std::string suspended_host_identity_;
     std::string pending_handover_json_;
     std::int64_t pending_handover_until_ms_ = 0;
     std::uint64_t authority_epoch_ = 0;

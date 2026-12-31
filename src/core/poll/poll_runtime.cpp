@@ -179,17 +179,13 @@ void VoteIdempotencyRing::clearAndShrink() noexcept {
 PollRuntime::PollRuntime(PollRuntimeConfig config)
     : config_(std::move(config)) {}
 
-void PollRuntime::configure(PollRuntimeConfig config) {
-    const bool context_changed = config_.room_sid != config.room_sid ||
-        config_.host_identity != config.host_identity || config_.local_identity != config.local_identity;
-    if (context_changed || !config.local_is_host) {
-        previous_host_identity_.clear();
+PollAuthorityTransition PollRuntime::configure(PollRuntimeConfig config, std::int64_t now_ms) {
+    if (retired_ || config_.room_sid != config.room_sid || config_.local_identity != config.local_identity) {
+        *this = PollRuntime(std::move(config));
+        return {localIsAuthority(), authority_epoch_, std::nullopt};
     }
-    if (context_changed || config.local_is_host) {
-        pending_handover_json_.clear();
-    }
-    config_ = std::move(config);
-    retired_ = false;
+    if (config.local_is_host && config.host_identity.empty()) config.host_identity = config.local_identity;
+    return setAuthority(std::move(config.host_identity), config.local_is_cohost, now_ms);
 }
 
 PollAuthorityTransition PollRuntime::setAuthority(
@@ -201,10 +197,20 @@ PollAuthorityTransition PollRuntime::setAuthority(
         return transition;
     }
 
-    const bool was_primary_host = config_.local_is_host;
-    const std::string old_host = config_.host_identity;
+    // An empty owner is a gap in authority announcements, not a fresh room.
+    if (new_host_identity.empty()) {
+        if (!config_.host_identity.empty()) suspended_host_identity_ = std::move(config_.host_identity);
+        config_.host_identity.clear();
+        config_.local_is_host = false;
+        config_.local_is_cohost = local_is_cohost;
+        return {localIsAuthority(), authority_epoch_, std::nullopt};
+    }
+    const std::string old_host = config_.host_identity.empty() ? suspended_host_identity_ : config_.host_identity;
+    suspended_host_identity_.clear();
+    const bool was_primary_host = config_.local_is_host ||
+        (!old_host.empty() && old_host == config_.local_identity);
 
-    if (was_primary_host && !new_host_identity.empty() && new_host_identity != config_.local_identity) {
+    if (was_primary_host && previous_host_identity_.empty() && new_host_identity != config_.local_identity) {
         (void)expireDeadlines(now_ms);
         if (const auto snap_json = exportHandoverSnapshotJson(); snap_json.has_value()) {
             PollManageRpcRequest req;
@@ -228,11 +234,11 @@ PollAuthorityTransition PollRuntime::setAuthority(
         ++room_rev_;
         state_dirty_ = true;
         immediate_broadcast_ = true;
-        if (!pending_handover_json_.empty() && now_ms <= pending_handover_until_ms_) {
-            (void)applyHandoverSnapshot(old_host, pending_handover_json_, now_ms);
-        }
     }
-    if (old_host != config_.host_identity) {
+    if (handoverPending() && !pending_handover_json_.empty() && now_ms <= pending_handover_until_ms_) {
+        (void)applyHandoverSnapshot(previous_host_identity_, pending_handover_json_, now_ms);
+    }
+    if (old_host != config_.host_identity || config_.local_is_host) {
         pending_handover_json_.clear();
     }
 
@@ -355,6 +361,10 @@ PollActionResult PollRuntime::createPoll(
         res.error_code = "retired";
         return res;
     }
+    if (handoverPending()) {
+        res.error_code = "handover_pending";
+        return res;
+    }
     if (!caller_is_authority || caller_identity.empty()) {
         res.error_code = "unauthorized";
         return res;
@@ -416,6 +426,10 @@ PollActionResult PollRuntime::castVote(
     res.poll_id = std::string(poll_id);
     if (retired_) {
         res.error_code = "retired";
+        return res;
+    }
+    if (handoverPending()) {
+        res.error_code = "handover_pending";
         return res;
     }
     if (caller_identity.empty() || poll_id.empty()) {
@@ -547,6 +561,10 @@ PollActionResult PollRuntime::managePoll(
         res.error_code = "retired";
         return res;
     }
+    if (handoverPending()) {
+        res.error_code = "handover_pending";
+        return res;
+    }
     if (!caller_is_authority || caller_identity.empty()) {
         res.error_code = "unauthorized";
         return res;
@@ -656,7 +674,11 @@ std::string PollRuntime::handleManageRpc(
             return EncodeManageRpcResponse(resp);
         }
         if (!config_.local_is_host) {
-            if (caller_identity.empty() || caller_identity != config_.host_identity) {
+            const bool awaitingWhileSuspended = config_.host_identity.empty() &&
+                suspended_host_identity_ == config_.local_identity && !previous_host_identity_.empty();
+            const auto &expected = awaitingWhileSuspended ? previous_host_identity_
+                : (config_.host_identity.empty() ? suspended_host_identity_ : config_.host_identity);
+            if (caller_identity.empty() || caller_identity != expected) {
                 resp.error_code = "unauthorized";
                 return EncodeManageRpcResponse(resp);
             }
@@ -725,6 +747,7 @@ std::optional<std::string> PollRuntime::handleSyncRpc(
     bool caller_is_cohost,
     std::string_view raw_json,
     std::int64_t now_ms) {
+    if (handoverPending()) return std::nullopt;
     if (retired_ || !config_.local_is_host || caller_identity.empty()) {
         return std::nullopt;
     }
@@ -829,6 +852,7 @@ std::optional<std::string> PollRuntime::onInboundDiscover(
     std::string_view sender_identity,
     std::string_view raw_json,
     std::int64_t now_ms) {
+    if (handoverPending()) return std::nullopt;
     if (retired_ || !config_.local_is_host || sender_identity.empty()) {
         return std::nullopt;
     }
@@ -915,14 +939,14 @@ void PollRuntime::replacePublicPolls(const std::vector<PollView>& views) {
 }
 
 void PollRuntime::applyLocalCastResponse(const PollCastRpcResponse& resp) {
-    if (retired_ || !resp.ok || !findPoll(resp.poll_id)) {
+    if (retired_ || config_.local_is_host || !resp.ok || !findPoll(resp.poll_id)) {
         return;
     }
     setLocalOptions(resp.poll_id, resp.my_options, resp.revision);
 }
 
 void PollRuntime::applySyncResponse(const PollSyncRpcResponse& resp) {
-    if (retired_ || !resp.ok) {
+    if (retired_ || config_.local_is_host || !resp.ok) {
         return;
     }
     if (resp.authority_epoch < authority_epoch_) {
@@ -946,6 +970,7 @@ void PollRuntime::applySyncResponse(const PollSyncRpcResponse& resp) {
 }
 
 std::optional<std::string> PollRuntime::exportHandoverSnapshotJson() const {
+    if (handoverPending()) return std::nullopt;
     PollHandoverSnapshot snap;
     snap.version = kProtocolVersion;
     snap.authority_epoch = authority_epoch_;
@@ -1052,7 +1077,7 @@ bool PollRuntime::applyHandoverSnapshot(
 
 PollTickResult PollRuntime::tick(std::int64_t now_ms) {
     PollTickResult result;
-    if (retired_) {
+    if (retired_ || handoverPending()) {
         return result;
     }
 
@@ -1158,7 +1183,7 @@ PollView PollRuntime::makeViewForViewer(
     view.total_voters = entry.total_voters;
 
     if (!viewer_identity.empty()) {
-        if (config_.local_is_host) {
+        if (config_.local_is_host && !handoverPending()) {
             view.my_options = lookupVoterOptions(entry, viewer_identity);
         } else if (viewer_identity == config_.local_identity) {
             view.my_options = lookupLocalOptions(entry.poll_id);
@@ -1211,6 +1236,7 @@ PollView PollRuntime::makeViewForViewer(
 }
 
 std::optional<std::string> PollRuntime::buildStateBroadcastJson() const {
+    if (handoverPending()) return std::nullopt;
     PollStatePacket pkt;
     pkt.version = kProtocolVersion;
     pkt.authority_epoch = authority_epoch_;
@@ -1227,7 +1253,8 @@ std::string PollRuntime::buildLocalStateJson() const {
     obj["v"] = kProtocolVersion;
     obj["epoch"] = authority_epoch_;
     obj["room_rev"] = room_rev_;
-    obj["local_is_host"] = config_.local_is_host;
+    obj["local_is_host"] = config_.local_is_host && !handoverPending();
+    obj["handover_pending"] = handoverPending();
     obj["local_is_authority"] = localIsAuthority();
 
     Json arr = Json::array();

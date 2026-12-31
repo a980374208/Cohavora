@@ -910,14 +910,16 @@ cohavora_business_status cohavora_outbound_queue_handle_resume_request_raw(
     }
 }
 
-cohavora_business_status cohavora_outbound_queue_cancel_by_id(
+static cohavora_business_status RetireOutbound(
     cohavora_outbound_attachment_queue* queue,
-    const char* message_or_transfer_id,
+    const char* id,
+    bool recall,
     cohavora_outbound_cancelled_visitor_fn visitor,
     void* user_data) {
     try {
-        if (!queue || !message_or_transfer_id) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
-        const auto item = queue->impl.CancelById(SafeStringView(message_or_transfer_id));
+        if (!queue || !id) return COHAVORA_BIZ_STATUS_INVALID_ARGUMENT;
+        const auto item = recall ? queue->impl.RecallByTransferId(SafeStringView(id))
+                                 : queue->impl.CancelById(SafeStringView(id));
         if (!item) return COHAVORA_BIZ_STATUS_NOT_FOUND;
         VisitOutboundCancelled(*item, visitor, user_data);
         return COHAVORA_BIZ_STATUS_OK;
@@ -930,6 +932,22 @@ cohavora_business_status cohavora_outbound_queue_cancel_by_id(
     } catch (...) {
         return COHAVORA_BIZ_STATUS_INTERNAL_ERROR;
     }
+}
+
+cohavora_business_status cohavora_outbound_queue_cancel_by_id(
+    cohavora_outbound_attachment_queue* queue,
+    const char* message_or_transfer_id,
+    cohavora_outbound_cancelled_visitor_fn visitor,
+    void* user_data) {
+    return RetireOutbound(queue, message_or_transfer_id, false, visitor, user_data);
+}
+
+cohavora_business_status cohavora_outbound_queue_recall_by_transfer_id(
+    cohavora_outbound_attachment_queue* queue,
+    const char* transfer_id,
+    cohavora_outbound_cancelled_visitor_fn visitor,
+    void* user_data) {
+    return RetireOutbound(queue, transfer_id, true, visitor, user_data);
 }
 
 cohavora_business_status cohavora_outbound_queue_clear_all(

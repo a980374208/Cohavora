@@ -109,14 +109,45 @@ public:
         return Ticket(this);
     }
 
-    std::uint64_t BeginWhiteboardEpoch() {
+    struct WhiteboardBinding {
+        std::uint64_t controller;
+        std::uint64_t observer;
+    };
+
+    struct WhiteboardPolicy {
+        bool locked = false;
+        bool writers_open = true;
+    };
+
+    WhiteboardBinding BeginWhiteboardEpoch(bool replace_controller) {
         std::lock_guard lock(mutex_);
-        return ++wb_epoch_;
+        ++wb_epoch_;
+        if (replace_controller) {
+            wb_controller_epoch_ = wb_epoch_;
+            wb_policy_ = {};
+        }
+        return {wb_controller_epoch_, wb_epoch_};
     }
 
     void CloseWhiteboardEpoch() {
         std::lock_guard lock(mutex_);
-        ++wb_epoch_;
+        wb_controller_epoch_ = ++wb_epoch_;
+        wb_policy_ = {};
+    }
+
+    // The controller strand orders policy changes. Swapping callbacks on
+    // the same document does not replay its policy, so a queued projection
+    // still updates the snapshot even if its observer has been replaced.
+    bool PublishWhiteboardPolicy(WhiteboardBinding binding, WhiteboardPolicy policy) {
+        std::lock_guard lock(mutex_);
+        if (closed_ || binding.controller != wb_controller_epoch_) return false;
+        wb_policy_ = policy;
+        return binding.observer == wb_epoch_;
+    }
+
+    WhiteboardPolicy GetWhiteboardPolicy() {
+        std::lock_guard lock(mutex_);
+        return wb_policy_;
     }
 
     std::uint64_t BeginMediaPlanEpoch() {
@@ -164,14 +195,26 @@ private:
     std::condition_variable cv_;
     bool closed_ = false;
     std::uint64_t wb_epoch_ = 0;
+    std::uint64_t wb_controller_epoch_ = 0;
+    WhiteboardPolicy wb_policy_;
     std::uint64_t media_plan_epoch_ = 0;
     std::size_t in_flight_ = 0;
 };
 
+struct RemoteMediaSource {
+    livekit::ParticipantKey participant;
+    livekit::ParticipantTicket ticket;
+    std::weak_ptr<livekit::RemoteParticipant> owner;
+    std::string track_sid;
+
+    bool current() const {
+        return livekit::IsParticipantTicketActive(ticket, participant);
+    }
+};
+
 struct MediaTrackSubscription {
     std::weak_ptr<livekit::Track> track;
-    std::string participant_identity;
-    std::string track_sid;
+    std::shared_ptr<const RemoteMediaSource> source;
     std::string audio_source_key;
     livekit::Track::I420VideoFrameSubscription video_sub;
     livekit::Track::RawAudioFrameSubscription raw_audio_sub;
@@ -184,15 +227,36 @@ struct RegisteredRpcBinding {
 
 struct RoomState;
 
+struct RemoteDataTrackBinding {
+    std::shared_ptr<livekit::RemoteDataTrack> track;
+    std::weak_ptr<livekit::RemoteParticipant> publisher;
+    livekit::ParticipantTicket ticket;
+    std::string publisher_sid;
+
+    bool active() const {
+        const auto member = ticket.lock();
+        return track && track->IsPublished() && member &&
+            member->active.load(std::memory_order_acquire) &&
+            member->key.sid == publisher_sid && member->key.identity == track->publisher_identity();
+    }
+};
+
+struct RemoteDataTrackSubscription {
+    RemoteDataTrackBinding source;
+    uint64_t id;
+};
+
 struct RemoteDataTrackStreamState final {
     std::weak_ptr<RoomState> room_state;
     std::shared_ptr<AbiCallbackGate> stream_gate = std::make_shared<AbiCallbackGate>();
-    std::shared_ptr<livekit::RemoteDataTrack> track;
     std::shared_ptr<livekit::DataTrackStream> stream;
-    std::string participant_identity;
-    std::string track_sid;
+    // Replaced under RoomState::data_mutex only after Room confirms recovery
+    // of this same stream and publisher SID. Queued callbacks retain their ID.
+    std::shared_ptr<const RemoteDataTrackSubscription> subscription;
     cohavora_remote_data_track_frame_fn on_frame = nullptr;
     cohavora_remote_data_track_closed_fn on_closed = nullptr;
+    cohavora_remote_data_track_frame_v2_fn on_frame_v2 = nullptr;
+    cohavora_remote_data_track_closed_v2_fn on_closed_v2 = nullptr;
     void* user_data = nullptr;
     std::atomic<bool> closed{false};
     std::atomic<bool> closed_notified{false};
@@ -337,8 +401,6 @@ struct RoomState final : public std::enable_shared_from_this<RoomState> {
     std::optional<asio::any_io_executor> wb_strand;
     std::string wb_document_id;
     std::string wb_local_identity;
-    std::atomic<uint8_t> wb_locked{0};
-    std::atomic<uint8_t> wb_writers_open{1};
 
     std::mutex media_plan_mutex;
     std::shared_ptr<RemoteMediaPlanController> media_plan_controller;
@@ -347,8 +409,10 @@ struct RoomState final : public std::enable_shared_from_this<RoomState> {
 
     std::mutex media_mutex;
     cohavora_room_media_callbacks media_callbacks{};
+    cohavora_room_media_callbacks_v2 media_callbacks_v2{};
     std::atomic<bool> remote_audio_pcm_enabled{true};
     cohavora_remote_voice_activity_fn on_remote_voice_activity = nullptr;
+    cohavora_remote_voice_activity_v2_fn on_remote_voice_activity_v2 = nullptr;
     void* remote_voice_activity_user_data = nullptr;
     std::weak_ptr<cohavora::media::LocalMeetingRecorder> attached_recorder;
     std::unordered_map<const livekit::Track*, MediaTrackSubscription> media_subs;
@@ -356,9 +420,10 @@ struct RoomState final : public std::enable_shared_from_this<RoomState> {
     std::mutex data_mutex;
     cohavora_room_data_callbacks data_callbacks{};
     cohavora_data_received_v2_fn data_received_v2 = nullptr;
+    cohavora_room_data_callbacks_v3 data_callbacks_v3{};
     std::vector<std::shared_ptr<livekit::TextStreamReader>> active_text_readers;
     std::unique_ptr<livekit::detail::BoundedIdleWorkerPool> text_reader_pool;
-    std::unordered_map<std::string, std::shared_ptr<livekit::RemoteDataTrack>> remote_data_tracks;
+    std::unordered_map<std::string, RemoteDataTrackBinding> remote_data_tracks;
     std::vector<std::weak_ptr<RemoteDataTrackStreamState>> active_remote_data_streams;
 
     std::mutex e2ee_mutex;

@@ -112,6 +112,22 @@ BusinessErrorKey ErrorKeyForBusinessCode(int32_t code) noexcept {
         return BusinessErrorKey::CallAlreadyEnded;
     case 310004:
         return BusinessErrorKey::CallPermissionDenied;
+    case 320001:
+        return BusinessErrorKey::GuildNotFound;
+    case 320002:
+        return BusinessErrorKey::GuildInviteInvalid;
+    case 320003:
+        return BusinessErrorKey::GuildPermissionDenied;
+    case 320004:
+        return BusinessErrorKey::ChannelNotFound;
+    case 320005:
+        return BusinessErrorKey::VoiceChannelFull;
+    case 320006:
+        return BusinessErrorKey::DmBlockedByPrivacy;
+    case 320007:
+        return BusinessErrorKey::GuildOwnerCannotLeave;
+    case 320008:
+        return BusinessErrorKey::ChannelPassword;
     case 1004:
         return BusinessErrorKey::RecordNotFound;
     case 500:
@@ -127,7 +143,7 @@ BusinessErrorKey ErrorKeyForBusinessCode(int32_t code) noexcept {
     }
 }
 
-constexpr std::array<HttpRouteSpec, 39> kRoutes = {{
+constexpr std::array<HttpRouteSpec, 73> kRoutes = {{
     // Auth / User
     {"/user/login", false, false, false, false},
     {"/user/guest_login", false, false, false, false},
@@ -173,6 +189,44 @@ constexpr std::array<HttpRouteSpec, 39> kRoutes = {{
     {"/call/accept", true, false, false, false},
     {"/call/reject", true, false, false, false},
     {"/call/cancel", true, false, false, false},
+    // Guild / Channel / Voice (Oopz Channel Mode)
+    {"/guild/list_joined", true, true, false, false},
+    {"/guild/list_members", true, true, false, false},
+    {"/guild/create", true, false, false, false},
+    {"/guild/update", true, false, false, false},
+    {"/guild/delete", true, false, false, false},
+    {"/guild/join_by_invite", true, false, false, false},
+    {"/guild/leave", true, false, false, false},
+    {"/guild/kick_member", true, false, false, false},
+    {"/guild/create_invite", true, false, false, false},
+    {"/guild/update_member_roles", true, false, false, false},
+    {"/guild/upsert_role", true, false, false, false},
+    {"/guild/delete_role", true, false, false, false},
+    {"/guild/list_bans", true, true, false, false},
+    {"/guild/ban_member", true, false, false, false},
+    {"/guild/unban_member", true, false, false, false},
+    {"/guild/kick_voice_member", true, false, false, false},
+    {"/guild/create_channel", true, false, false, false},
+    {"/guild/update_channel", true, false, false, false},
+    {"/guild/delete_channel", true, false, false, false},
+    {"/guild/set_pref", true, false, false, false},
+    {"/guild/join_voice", true, false, false, false},
+    {"/guild/update_voice_state", true, false, false, false},
+    {"/guild/leave_voice", true, false, false, false},
+    // Channel Text Messages
+    {"/channel_msg/history", true, true, false, false},
+    {"/channel_msg/search", true, true, false, false},
+    {"/channel_msg/send", true, false, false, false},
+    {"/channel_msg/react", true, false, false, false},
+    {"/channel_msg/pin", true, false, false, false},
+    {"/channel_msg/delete", true, false, false, false},
+    // Direct Messages (DM)
+    {"/dm/list_threads", true, true, false, false},
+    {"/dm/history", true, true, false, false},
+    {"/dm/open_thread", true, false, false, false},
+    {"/dm/send", true, false, false, false},
+    // Media Upload
+    {"/media/upload", true, false, false, false},
 }};
 
 // Special case /call/active kept in FindHttpRouteSpec alongside kRoutes (35 total!)
@@ -201,7 +255,8 @@ std::optional<HttpRouteSpec> FindHttpRouteSpec(std::string_view path) noexcept {
     for (const auto& route : kRoutes) {
         if (route.path == path) {
             HttpRouteSpec copy = route;
-            copy.retryable_without_response = cohavora::auth::CanRetryWithoutResponse(path);
+            copy.retryable_without_response =
+                route.retryable_without_response || cohavora::auth::CanRetryWithoutResponse(path);
             return copy;
         }
     }
@@ -241,6 +296,9 @@ BusinessErrorKey ClassifyOpenMeetingError(
     }
     if (ContainsInsensitive(trimmed, "MeetingPasswordError")) {
         return BusinessErrorKey::MeetingPassword;
+    }
+    if (ContainsInsensitive(trimmed, "ChannelPasswordError")) {
+        return BusinessErrorKey::ChannelPassword;
     }
     if (ContainsInsensitive(trimmed, "MeetingAuthCheckError")) {
         return BusinessErrorKey::MeetingPermissionDenied;
@@ -307,6 +365,28 @@ BusinessErrorKey ClassifyOpenMeetingError(
     }
     if (ContainsInsensitive(trimmed, "CallPermissionDeniedError")) {
         return BusinessErrorKey::CallPermissionDenied;
+    }
+
+    if (ContainsInsensitive(trimmed, "GuildNotFoundError")) {
+        return BusinessErrorKey::GuildNotFound;
+    }
+    if (ContainsInsensitive(trimmed, "GuildInviteInvalidError")) {
+        return BusinessErrorKey::GuildInviteInvalid;
+    }
+    if (ContainsInsensitive(trimmed, "GuildPermissionDeniedError")) {
+        return BusinessErrorKey::GuildPermissionDenied;
+    }
+    if (ContainsInsensitive(trimmed, "ChannelNotFoundError")) {
+        return BusinessErrorKey::ChannelNotFound;
+    }
+    if (ContainsInsensitive(trimmed, "VoiceChannelFullError")) {
+        return BusinessErrorKey::VoiceChannelFull;
+    }
+    if (ContainsInsensitive(trimmed, "DmBlockedByPrivacyError")) {
+        return BusinessErrorKey::DmBlockedByPrivacy;
+    }
+    if (ContainsInsensitive(trimmed, "GuildOwnerCannotLeaveError")) {
+        return BusinessErrorKey::GuildOwnerCannotLeave;
     }
 
     if (ContainsAnyInsensitive(trimmed, {"RecordNotFoundError", "not found room"})) {

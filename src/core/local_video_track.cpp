@@ -502,8 +502,16 @@ VideoPublishOptions LocalVideoTrack::ComputeSimulcastOptions(int width, int heig
             presets.push_back({width / 2, height / 2, low_bitrate, 3});
         } else {
             const auto& camera = is_16_9 ? kCamera169 : kCamera43;
-            if (max_size >= 960) presets.push_back(camera[1]); // 180p
-            presets.push_back(camera[3]); // 360p, also the lower of two layers
+            // Scaling uses the short edge. A 360p preset on a 640x360 source
+            // would send both RIDs at full resolution, leaving no spatial downgrade.
+            if (min_size > camera[3].height) {
+                if (max_size >= 960) presets.push_back(camera[1]); // 180p
+                presets.push_back(camera[3]); // 360p
+            } else if (min_size > camera[1].height) {
+                presets.push_back(camera[1]);
+            } else if (min_size > camera[0].height) {
+                presets.push_back(camera[0]);
+            }
         }
     }
     presets.push_back(original);
@@ -511,7 +519,15 @@ VideoPublishOptions LocalVideoTrack::ComputeSimulcastOptions(int width, int heig
     opts.layers.clear();
     constexpr char kRids[] = {'q', 'h', 'f'};
     for (size_t i = 0; i < presets.size(); ++i) {
-        const auto& preset = presets[i];
+        auto preset = presets[i];
+        // Apply application ceilings after deriving every preset. A cap on
+        // the full layer must not change how a lower RID is calculated.
+        if (!is_pre_encoded && (screenshare || opts.source == TrackSource::Camera)) {
+            if (opts.max_framerate_fps > 0)
+                preset.max_fps = std::min(preset.max_fps, opts.max_framerate_fps);
+            if (opts.max_bitrate_bps > 0)
+                preset.max_bitrate_bps = std::min(preset.max_bitrate_bps, opts.max_bitrate_bps);
+        }
         const double scale = std::max(1.0,
             static_cast<double>(min_size) / std::min(preset.width, preset.height));
         // Match WebRTC's ScaleResolutionDownBy rounding: truncation can hide
@@ -1548,11 +1564,18 @@ std::shared_ptr<LocalVideoTrack> LocalVideoTrack::createLocalVideoTrack(const st
     std::string sid = "TR_VID_" + name;
     auto track = std::make_shared<LocalVideoTrack>(sid, name, source, source_type, options);
     if (source) {
-        source->addSink([weak = std::weak_ptr<LocalVideoTrack>(track)](const VideoFrame& frame, const VideoCaptureOptions& cap_options) {
+        VideoSource::FrameSink relay = [weak = std::weak_ptr<LocalVideoTrack>(track)](const VideoFrame& frame, const VideoCaptureOptions& cap_options) {
             if (auto track = weak.lock(); track && !track->muted()) {
                 track->notifyVideoFrame(frame, cap_options);
             }
-        });
+        };
+        // A camera source can outlive multiple canceled publications. Do not
+        // accumulate an expired callback for every retry on that same source.
+        if (source_type == TrackSource::Camera) {
+            track->camera_subscription_ = source->subscribe(std::move(relay));
+        } else {
+            source->addSink(std::move(relay));
+        }
 
         if (WebRTCManager::Instance().factory()) {
             auto rtc_runtime = KernelRuntime::Acquire();

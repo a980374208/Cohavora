@@ -3,10 +3,13 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include "track.h"
 #include "video_source.h"
 #include "screen_share_quality.h"
@@ -30,6 +33,12 @@ public:
     ~LocalVideoTrack() override;
 
     std::shared_ptr<VideoSource> source() const { return source_; }
+    // Input used to plan the committed camera sender, before any negotiated
+    // output ceiling. A reconnect can reuse the same track at a new size.
+    std::pair<int, int> committed_camera_dimensions() const noexcept {
+        const auto value = committed_camera_dimensions_.load(std::memory_order_acquire);
+        return {int(value >> 32), int(value & 0xffffffff)};
+    }
     VideoFrameDiagnostics frame_diagnostics() const noexcept;
     // Bind the exact native bridge at normal or delayed RTC-track creation.
     void set_rtc_source_for_diagnostics(webrtc::scoped_refptr<RtcVideoSource> source);
@@ -111,6 +120,14 @@ public:
     static VideoPublishOptions DefaultVp8SimulcastOptions(int width, int height);
 
 private:
+    friend class Room;
+    friend class ParticipantSnapshotRoomInspectionAccess;
+    void CommitCameraDimensions(std::pair<int, int> input) noexcept {
+        if (Track::source() == TrackSource::Camera && input.first > 0 && input.second > 0) {
+            committed_camera_dimensions_.store(
+                (uint64_t(uint32_t(input.first)) << 32) | uint32_t(input.second), std::memory_order_release);
+        }
+    }
     void UpdatePreEncodedRegistrationLocked(const std::string& desired_codec) noexcept;
 
     std::shared_ptr<VideoSource> source_;
@@ -123,6 +140,8 @@ private:
     mutable std::mutex options_mutex_;
     uint64_t publish_options_revision_ = 1;
     std::optional<ScreenShareFrameProfile> screen_profile_;
+    std::atomic<std::uint64_t> committed_camera_dimensions_{0};
+    std::shared_ptr<VideoSource::Subscription> camera_subscription_;
 };
 
 } // namespace livekit

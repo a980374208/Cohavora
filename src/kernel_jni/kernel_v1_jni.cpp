@@ -215,102 +215,108 @@ bool invoke(void *ctx, jmethodID EventMethodCache::*member, F call) {
     return success;
 }
 #define STR "Ljava/lang/String;"
-void subscribed(const char *who, const char *sid, int32_t kind, int32_t source, void *ctx) {
-    invoke(ctx, &EventMethodCache::on_subscribed, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        if ((who && !participant) || (sid && !track) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, track, kind, source);
+template <class F>
+void invokeRemoteTrack(void *ctx, jmethodID EventMethodCache::*member,
+                       const char *identity, const char *participant_sid, const char *track_sid, F call) {
+    invoke(ctx, member, [&](JNIEnv *e, jobject listener, jmethodID m) {
+        auto participant = SafeNewStringUtf(e, identity);
+        if (!participant || e->ExceptionCheck()) return;
+        auto instance = SafeNewStringUtf(e, participant_sid ? participant_sid : "");
+        if (!instance || e->ExceptionCheck()) return;
+        auto track = SafeNewStringUtf(e, track_sid);
+        if (!track || e->ExceptionCheck()) return;
+        call(e, listener, m, participant, instance, track);
     });
 }
-void unsubscribed(const char *who, const char *sid, int32_t kind, void *ctx) {
-    invoke(ctx, &EventMethodCache::on_unsubscribed, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        if ((who && !participant) || (sid && !track) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, track, kind);
-    });
+void subscribed(const char *who, const char *peer_sid, const char *sid, int32_t kind, int32_t source, void *ctx) {
+    invokeRemoteTrack(ctx, &EventMethodCache::on_subscribed, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            e->CallVoidMethod(listener, m, participant, instance, track, kind, source);
+        });
 }
-void video(const char *who, const char *sid, cohavora_video_frame *frame, void *ctx) {
+void unsubscribed(const char *who, const char *peer_sid, const char *sid, int32_t kind, void *ctx) {
+    invokeRemoteTrack(ctx, &EventMethodCache::on_unsubscribed, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            e->CallVoidMethod(listener, m, participant, instance, track, kind);
+        });
+}
+void video(const char *who, const char *peer_sid, const char *sid, cohavora_video_frame *frame, void *ctx) {
     bool delivered = false;
-    invoke(ctx, &EventMethodCache::on_video, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        if ((who && !participant) || (sid && !track) || e->ExceptionCheck())
-            return;
-        delivered = true;
-        e->CallVoidMethod(listener, m, participant, track, reinterpret_cast<jlong>(frame));
-    });
+    invokeRemoteTrack(ctx, &EventMethodCache::on_video, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            delivered = true;
+            e->CallVoidMethod(listener, m, participant, instance, track, reinterpret_cast<jlong>(frame));
+        });
     if (!delivered)
         cohavora_video_frame_release(frame);
 }
-void audio(const char *who, const char *sid, const cohavora_audio_frame_view *f, void *ctx) {
+void audio(const char *who, const char *peer_sid, const char *sid, const cohavora_audio_frame_view *f, void *ctx) {
     if (!f || !f->samples || f->num_channels < 1 ||
         f->samples_per_channel > size_t(INT32_MAX / f->num_channels))
         return;
-    invoke(ctx, &EventMethodCache::on_audio, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto size = static_cast<jsize>(f->samples_per_channel * f->num_channels);
-        auto pcm = e->NewShortArray(size);
-        if (!pcm || e->ExceptionCheck())
-            return;
-        e->SetShortArrayRegion(pcm, 0, size, f->samples);
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        if ((who && !participant) || (sid && !track) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, track, pcm, f->sample_rate, f->num_channels);
-    });
+    invokeRemoteTrack(ctx, &EventMethodCache::on_audio, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            auto size = static_cast<jsize>(f->samples_per_channel * f->num_channels);
+            auto pcm = e->NewShortArray(size);
+            if (!pcm || e->ExceptionCheck()) return;
+            e->SetShortArrayRegion(pcm, 0, size, f->samples);
+            if (e->ExceptionCheck()) return;
+            e->CallVoidMethod(listener, m, participant, instance, track, pcm, f->sample_rate, f->num_channels);
+        });
 }
-void voiceActivity(const char *who, const char *sid, uint8_t speaking, void *ctx) {
-    invoke(ctx, &EventMethodCache::on_remote_voice_activity, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        if ((who && !participant) || (sid && !track) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, track,
-                          static_cast<jboolean>(speaking != 0 ? JNI_TRUE : JNI_FALSE));
-    });
+void voiceActivity(const char *who, const char *peer_sid, const char *sid, uint8_t speaking, void *ctx) {
+    invokeRemoteTrack(ctx, &EventMethodCache::on_remote_voice_activity, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            e->CallVoidMethod(listener, m, participant, instance, track,
+                              static_cast<jboolean>(speaking != 0 ? JNI_TRUE : JNI_FALSE));
+        });
 }
-void packet(uint32_t origin, const char *who, size_t who_len, const char *topic, size_t topic_len,
-            const uint8_t *data, size_t len, void *ctx) {
+void packet(uint32_t origin, const char *who, size_t who_len, const char *peer_sid, size_t peer_sid_len,
+            const char *topic, size_t topic_len, const uint8_t *data, size_t len, void *ctx) {
     invoke(ctx, &EventMethodCache::on_packet, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        const std::string who_str(who ? who : "", who ? who_len : 0);
-        const std::string topic_str(topic ? topic : "", topic ? topic_len : 0);
-        auto participant = SafeNewStringUtf(e, who_str);
-        auto channel = SafeNewStringUtf(e, topic_str);
+        auto participant = SafeNewStringUtf(e, std::string_view(who ? who : "", who ? who_len : 0));
+        if (!participant || e->ExceptionCheck()) return;
+        auto instance = SafeNewStringUtf(e, std::string_view(peer_sid ? peer_sid : "", peer_sid ? peer_sid_len : 0));
+        if (!instance || e->ExceptionCheck()) return;
+        auto channel = SafeNewStringUtf(e, std::string_view(topic ? topic : "", topic ? topic_len : 0));
+        if (!channel || e->ExceptionCheck()) return;
         auto payload = bytes(e, data, len);
-        if (!participant || !channel || (len && data && !payload) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, static_cast<jint>(origin), participant, channel, payload);
+        if ((len && data && !payload) || e->ExceptionCheck()) return;
+        e->CallVoidMethod(listener, m, static_cast<jint>(origin), participant, instance, channel, payload);
     });
 }
-void textStream(const char *who, const char *topic, const char *id, const char *data, size_t len, void *ctx) {
+void textStream(const char *who, const char *peer_sid, const char *topic, const char *id,
+                const char *data, size_t len, void *ctx) {
     invoke(ctx, &EventMethodCache::on_text, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
+        auto participant = SafeNewStringUtf(e, who ? who : "");
+        if (!participant || e->ExceptionCheck()) return;
+        auto instance = SafeNewStringUtf(e, peer_sid ? peer_sid : "");
+        if (!instance || e->ExceptionCheck()) return;
         auto channel = SafeNewStringUtf(e, topic);
+        if (!channel || e->ExceptionCheck()) return;
         auto streamId = SafeNewStringUtf(e, id);
+        if (!streamId || e->ExceptionCheck()) return;
         auto payload = bytes(e, data, len);
-        if ((who && !participant) || (topic && !channel) || (id && !streamId) || (len && data && !payload) ||
-            e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, channel, streamId, payload);
+        if ((len && data && !payload) || e->ExceptionCheck()) return;
+        e->CallVoidMethod(listener, m, participant, instance, channel, streamId, payload);
     });
 }
-void transcription(const char *speaker, const char *id, const char *text, const char *source,
-                   const char *language, int64_t timestamp, uint8_t final, uint8_t translated,
-                   void *ctx) {
+void transcription(const char *speaker, const char *speaker_sid, const char *id, const char *text,
+                   const char *source, const char *language, int64_t timestamp, uint8_t final,
+                   uint8_t translated, void *ctx) {
     invoke(ctx, &EventMethodCache::on_transcription, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        const auto who = SafeNewStringUtf(e, speaker);
+        const auto who = SafeNewStringUtf(e, speaker ? speaker : "");
+        if (!who || e->ExceptionCheck()) return;
+        const auto instance = SafeNewStringUtf(e, speaker_sid ? speaker_sid : "");
+        if (!instance || e->ExceptionCheck()) return;
         const auto segment = SafeNewStringUtf(e, id);
         const auto body = SafeNewStringUtf(e, text);
         const auto original = SafeNewStringUtf(e, source);
         const auto lang = SafeNewStringUtf(e, language);
-        if ((speaker && !who) || (id && !segment) || (text && !body) ||
+        if ((id && !segment) || (text && !body) ||
             (source && !original) || (language && !lang) || e->ExceptionCheck())
             return;
-        e->CallVoidMethod(listener, m, who, segment, body, original, lang,
+        e->CallVoidMethod(listener, m, who, instance, segment, body, original, lang,
             static_cast<jlong>(timestamp), static_cast<jboolean>(final), static_cast<jboolean>(translated));
     });
 }
@@ -323,26 +329,24 @@ void sipDtmf(const char *who, uint32_t code, const char *digit, void *ctx) {
         e->CallVoidMethod(listener, m, participant, static_cast<jint>(code), d);
     });
 }
-void dataTrack(const char *who, const char *sid, const char *name, uint8_t encrypted, void *ctx) {
-    invoke(ctx, &EventMethodCache::on_data_track, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        auto trackName = SafeNewStringUtf(e, name);
-        if ((who && !participant) || (sid && !track) || (name && !trackName) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, track, trackName, encrypted != 0);
-    });
+void dataTrack(const char *who, const char *peer_sid, const char *sid, const char *name,
+               uint8_t encrypted, void *ctx) {
+    invokeRemoteTrack(ctx, &EventMethodCache::on_data_track, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            auto track_name = SafeNewStringUtf(e, name ? name : "");
+            if (!track_name || e->ExceptionCheck()) return;
+            e->CallVoidMethod(listener, m, participant, instance, track, track_name,
+                              static_cast<jboolean>(encrypted != 0 ? JNI_TRUE : JNI_FALSE));
+        });
 }
-void removed(const char *who, const char *sid, void *ctx) {
-    invoke(ctx, &EventMethodCache::on_data_track_removed, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        if ((who && !participant) || (sid && !track) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, track);
-    });
+void removed(const char *who, const char *peer_sid, const char *sid, void *ctx) {
+    invokeRemoteTrack(ctx, &EventMethodCache::on_data_track_removed, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            e->CallVoidMethod(listener, m, participant, instance, track);
+        });
 }
-void remoteDataTrackFrame(const char *who, const char *sid, const uint8_t *data, size_t len,
+void remoteDataTrackFrame(const char *who, const char *peer_sid, const char *sid, uint64_t subscription_id,
+                          const uint8_t *data, size_t len,
                           uint8_t has_timestamp, uint64_t user_timestamp, void *ctx) {
     auto *owner = static_cast<JniRoomWrapper *>(ctx);
     if (!owner || owner->magic.load(std::memory_order_acquire) != kJniMagicRoom)
@@ -357,25 +361,24 @@ void remoteDataTrackFrame(const char *who, const char *sid, const uint8_t *data,
         std::atomic<uint32_t> *counter;
         ~InFlightGuard() { counter->fetch_sub(1u, std::memory_order_acq_rel); }
     } guard{&owner->data_track_in_flight_frames};
-    invoke(ctx, &EventMethodCache::on_data_track_frame, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto participant = SafeNewStringUtf(e, who);
-        auto track = SafeNewStringUtf(e, sid);
-        auto payload = bytes(e, data, len);
-        if ((who && !participant) || (sid && !track) || !payload || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, participant, track, payload,
-                          static_cast<jboolean>(has_timestamp ? JNI_TRUE : JNI_FALSE),
-                          static_cast<jlong>(user_timestamp));
-    });
+    invokeRemoteTrack(ctx, &EventMethodCache::on_data_track_frame, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            auto payload = bytes(e, data, len);
+            if (!payload || e->ExceptionCheck()) return;
+            e->CallVoidMethod(listener, m, participant, instance, track, static_cast<jlong>(subscription_id),
+                              payload, static_cast<jboolean>(has_timestamp ? JNI_TRUE : JNI_FALSE),
+                              static_cast<jlong>(user_timestamp));
+        });
 }
-void remoteDataTrackClosed(const char *sid, cohavora_status status, const char *detail, void *ctx) {
-    invoke(ctx, &EventMethodCache::on_data_track_closed, [&](JNIEnv *e, jobject listener, jmethodID m) {
-        auto track = SafeNewStringUtf(e, sid);
-        auto msg = SafeNewStringUtf(e, detail);
-        if ((sid && !track) || (detail && !msg) || e->ExceptionCheck())
-            return;
-        e->CallVoidMethod(listener, m, track, static_cast<jint>(status), msg);
-    });
+void remoteDataTrackClosed(const char *who, const char *peer_sid, const char *sid, uint64_t subscription_id,
+                           cohavora_status status, const char *detail, void *ctx) {
+    invokeRemoteTrack(ctx, &EventMethodCache::on_data_track_closed, who, peer_sid, sid,
+        [&](JNIEnv *e, jobject listener, jmethodID m, jstring participant, jstring instance, jstring track) {
+            auto msg = SafeNewStringUtf(e, detail);
+            if ((detail && !msg) || e->ExceptionCheck()) return;
+            e->CallVoidMethod(listener, m, participant, instance, track, static_cast<jlong>(subscription_id),
+                              static_cast<jint>(status), msg);
+        });
 }
 void encryption(const char *who, const char *sid, int32_t state, void *ctx) {
     invoke(ctx, &EventMethodCache::on_encryption, [&](JNIEnv *e, jobject listener, jmethodID m) {
@@ -501,9 +504,6 @@ void trackPublished(cohavora_status s, cohavora_local_data_track *track, const c
 }
 void remoteTrackSubscribed(cohavora_status s, cohavora_remote_data_track_stream *stream,
                                const char *detail, void *context) {
-    if (s == COHAVORA_STATUS_OK && stream) {
-        cohavora_remote_data_track_set_pipeline_options(stream, kMaxInFlightDataTrackFrames);
-    }
     auto *ctx = static_cast<CompletionContext *>(context);
     ScopedJniEnv attached;
     auto e = attached.get();
@@ -600,7 +600,7 @@ bool ensureRemoteMediaJniCache(JNIEnv *e) {
     jclass res_cls = nullptr;
     jmethodID res_ctor = nullptr;
     bool ok = resolveClass("com/cohavora/kernel/KernelV1$RemotePublication", pub_cls,
-                           "(" STR STR STR "IIZZZII)V", pub_ctor) &&
+                           "(" STR STR STR STR "IIZZZII)V", pub_ctor) &&
               resolveClass("com/cohavora/kernel/KernelV1$PlannedVideoTrack", track_cls,
                            "(" STR STR "IIIIIII)V", track_ctor) &&
               resolveClass("com/cohavora/kernel/KernelV1$RemoteMediaPlanResult", res_cls,
@@ -625,7 +625,7 @@ bool ensureRemoteMediaJniCache(JNIEnv *e) {
 void remoteCatalogChanged(
     uint64_t room_gen,
     uint64_t catalog_rev,
-    const cohavora_remote_publication_view *pubs,
+    const cohavora_remote_publication_view_v2 *pubs,
     size_t count,
     void *ctx) {
     auto *wrapper = static_cast<JniRoomWrapper *>(ctx);
@@ -653,15 +653,17 @@ void remoteCatalogChanged(
         if (arr && !e->ExceptionCheck()) {
             bool ok = true;
             for (size_t i = 0; i < count; ++i) {
-                const auto &p = pubs[i];
+                const auto &p = pubs[i].common;
+                jstring instance = SafeNewStringUtf(e, pubs[i].participant_sid);
                 jstring pid = SafeNewStringUtf(e, p.participant_identity);
                 jstring pname = SafeNewStringUtf(e, p.participant_name);
                 jstring psid = SafeNewStringUtf(e, p.publication_sid);
-                jobject item = (pid && pname && psid && !e->ExceptionCheck())
+                jobject item = (pid && instance && pname && psid && !e->ExceptionCheck())
                     ? e->NewObject(
                           pub_cls,
                           ctor,
                           pid,
+                          instance,
                           pname,
                           psid,
                           static_cast<jint>(p.kind),
@@ -679,6 +681,7 @@ void remoteCatalogChanged(
                 }
                 if (item) e->DeleteLocalRef(item);
                 if (psid) e->DeleteLocalRef(psid);
+                if (instance) e->DeleteLocalRef(instance);
                 if (pname) e->DeleteLocalRef(pname);
                 if (pid) e->DeleteLocalRef(pid);
                 if (!ok || e->ExceptionCheck()) {
@@ -963,31 +966,25 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
             return out && !e->ExceptionCheck();
         };
         const bool resolved =
-            resolve("onSubscribed", "(" STR STR "II)V", cache.on_subscribed) &&
-            resolve("onUnsubscribed", "(" STR STR "I)V", cache.on_unsubscribed) &&
-            resolve("onVideo", "(" STR STR "J)V", cache.on_video) &&
-            resolve("onAudio", "(" STR STR "[SII)V", cache.on_audio) &&
-            resolve("onPacket", "(I" STR STR "[B)V", cache.on_packet) &&
-            resolve("onText", "(" STR STR STR "[B)V", cache.on_text) &&
-            resolve("onTranscription", "(" STR STR STR STR STR "JZZ)V", cache.on_transcription) &&
+            resolve("onSubscribed", "(" STR STR STR "II)V", cache.on_subscribed) &&
+            resolve("onUnsubscribed", "(" STR STR STR "I)V", cache.on_unsubscribed) &&
+            resolve("onVideo", "(" STR STR STR "J)V", cache.on_video) &&
+            resolve("onAudio", "(" STR STR STR "[SII)V", cache.on_audio) &&
+            resolve("onRemoteVoiceActivity", "(" STR STR STR "Z)V", cache.on_remote_voice_activity) &&
+            resolve("onPacket", "(I" STR STR STR "[B)V", cache.on_packet) &&
+            resolve("onText", "(" STR STR STR STR "[B)V", cache.on_text) &&
+            resolve("onTranscription", "(" STR STR STR STR STR STR "JZZ)V", cache.on_transcription) &&
             resolve("onSipDtmf", "(" STR "I" STR ")V", cache.on_sip_dtmf) &&
-            resolve("onDataTrack", "(" STR STR STR "Z)V", cache.on_data_track) &&
-            resolve("onDataTrackRemoved", "(" STR STR ")V", cache.on_data_track_removed) &&
-            resolve("onDataTrackFrame", "(" STR STR "[BZJ)V", cache.on_data_track_frame) &&
-            resolve("onDataTrackClosed", "(" STR "I" STR ")V", cache.on_data_track_closed) &&
+            resolve("onDataTrack", "(" STR STR STR STR "Z)V", cache.on_data_track) &&
+            resolve("onDataTrackRemoved", "(" STR STR STR ")V", cache.on_data_track_removed) &&
+            resolve("onDataTrackFrame", "(" STR STR STR "J[BZJ)V", cache.on_data_track_frame) &&
+            resolve("onDataTrackClosed", "(" STR STR STR "JI" STR ")V", cache.on_data_track_closed) &&
             resolve("onEncryption", "(" STR STR "I)V", cache.on_encryption) &&
             resolve("onRpc", "(" STR STR STR "[BJ)Lcom/cohavora/kernel/KernelV1$RpcReply;", cache.on_rpc) &&
             resolve("onRemoteCatalogChanged", "(JJ[Lcom/cohavora/kernel/KernelV1$RemotePublication;)V",
                     cache.on_remote_catalog_changed) &&
             resolve("onRemoteMediaPlanApplied", "(Lcom/cohavora/kernel/KernelV1$RemoteMediaPlanResult;)V",
                     cache.on_remote_media_plan_applied);
-        if (resolved && cls && !e->ExceptionCheck()) {
-            cache.on_remote_voice_activity = e->GetMethodID(cls, "onRemoteVoiceActivity", "(" STR STR "Z)V");
-            if (e->ExceptionCheck()) {
-                ClearPendingJavaException(e);
-                cache.on_remote_voice_activity = nullptr;
-            }
-        }
         if (cls) e->DeleteLocalRef(cls);
         if (!resolved || e->ExceptionCheck()) {
             ClearPendingJavaException(e);
@@ -1001,26 +998,31 @@ ENTRY(jint, installEvents)(JNIEnv *e, jclass, jlong h, jobject listener) {
         }
         owner->event_methods = cache;
         owner->events = events_ref;
-        cohavora_room_media_callbacks media{sizeof(media), owner, subscribed, unsubscribed, video, audio};
-        cohavora_room_data_callbacks_v2 data{sizeof(data),
-            {sizeof(cohavora_room_data_callbacks), owner, nullptr, dataTrack, removed, textStream, transcription, sipDtmf},
-            packet};
+        cohavora_room_media_callbacks_v2 media{sizeof(media), owner, subscribed, unsubscribed, video, audio};
+        cohavora_room_data_callbacks_v3 data{sizeof(data),
+            {sizeof(cohavora_room_data_callbacks), owner, nullptr, nullptr, nullptr, nullptr, nullptr, sipDtmf},
+            packet, textStream, transcription, dataTrack, removed};
         cohavora_room_e2ee_callbacks crypto{sizeof(crypto), owner, encryption};
-        auto status = cohavora_room_set_media_callbacks(r, &media);
+        auto status = cohavora_room_set_media_callbacks_v2(r, &media);
         if (status == COHAVORA_STATUS_OK) {
-            status = cohavora_room_set_data_callbacks_v2(r, &data);
+            status = cohavora_room_set_data_callbacks_v3(r, &data);
             if (status != COHAVORA_STATUS_OK)
-                cohavora_room_set_media_callbacks(r, nullptr);
+                cohavora_room_set_media_callbacks_v2(r, nullptr);
         }
         if (status == COHAVORA_STATUS_OK) {
             status = cohavora_room_set_e2ee_callbacks(r, &crypto);
             if (status != COHAVORA_STATUS_OK) {
-                cohavora_room_set_data_callbacks_v2(r, nullptr);
-                cohavora_room_set_media_callbacks(r, nullptr);
+                cohavora_room_set_data_callbacks_v3(r, nullptr);
+                cohavora_room_set_media_callbacks_v2(r, nullptr);
             }
         }
-        if (status == COHAVORA_STATUS_OK && cache.on_remote_voice_activity) {
-            cohavora_room_set_remote_voice_activity_callback(r, voiceActivity, owner);
+        if (status == COHAVORA_STATUS_OK) {
+            status = cohavora_room_set_remote_voice_activity_callback_v2(r, voiceActivity, owner);
+            if (status != COHAVORA_STATUS_OK) {
+                cohavora_room_set_e2ee_callbacks(r, nullptr);
+                cohavora_room_set_data_callbacks_v3(r, nullptr);
+                cohavora_room_set_media_callbacks_v2(r, nullptr);
+            }
         }
         if (status != COHAVORA_STATUS_OK) {
             owner->event_methods = {};
@@ -2038,6 +2040,39 @@ ENTRY(jint, setRemoteAudioPcmEnabled)(JNIEnv *e, jclass, jlong h, jboolean enabl
         return cohavora_room_set_remote_audio_pcm_enabled(r.raw_room(), enabled == JNI_TRUE ? 1u : 0u);
     });
 }
+ENTRY(jboolean, hasRemoteParticipant)(JNIEnv *e, jclass, jlong h, jstring identity, jstring participant_sid) {
+    return JniBoundary<jboolean>(e, JNI_FALSE, [&]() -> jboolean {
+        if (!identity || !participant_sid) return JNI_FALSE;
+        const auto id = JStringToUtf8(e, identity);
+        if (id.empty() || id.find('\0') != std::string::npos || e->ExceptionCheck()) return JNI_FALSE;
+        const auto sid = JStringToUtf8(e, participant_sid);
+        if (sid.empty() || sid.find('\0') != std::string::npos || e->ExceptionCheck()) return JNI_FALSE;
+        auto r = room(h);
+        return cohavora_room_has_remote_participant_v1(r.raw_room(), id.c_str(), sid.c_str()) ? JNI_TRUE : JNI_FALSE;
+    });
+}
+ENTRY(jint, setParticipantVolume)(JNIEnv *e, jclass, jlong h, jstring identity, jdouble volume) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        if (!identity)
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        const auto id_str = JStringToUtf8(e, identity);
+        if (id_str.empty())
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        auto r = room(h);
+        return cohavora_room_set_participant_volume(r.raw_room(), id_str.c_str(), static_cast<double>(volume));
+    });
+}
+ENTRY(jint, setParticipantMuted)(JNIEnv *e, jclass, jlong h, jstring identity, jboolean muted) {
+    return JniBoundary<jint>(e, COHAVORA_STATUS_INTERNAL_ERROR, [&]() -> jint {
+        if (!identity)
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        const auto id_str = JStringToUtf8(e, identity);
+        if (id_str.empty())
+            return COHAVORA_STATUS_INVALID_ARGUMENT;
+        auto r = room(h);
+        return cohavora_room_set_participant_muted(r.raw_room(), id_str.c_str(), muted == JNI_TRUE ? 1u : 0u);
+    });
+}
 ENTRY(jint, publishTranslatedAgentCaption)(JNIEnv *e, jclass, jlong h, jstring speaker, jstring track,
                                            jstring segment, jstring text, jstring language, jboolean final,
                                            jboolean translated, jstring sourceText, jstring sourceLanguage) {
@@ -2136,14 +2171,28 @@ ENTRY(jint, subscribeDataTrack)(JNIEnv *e, jclass, jlong h, jstring sid, jint bu
         opt.struct_size = sizeof(opt);
         opt.buffer_size = static_cast<uint32_t>(buffer_size > 0 ? (std::min)(buffer_size, static_cast<jint>(kMaxInFlightDataTrackFrames)) : static_cast<jint>(kMaxInFlightDataTrackFrames));
         opt.has_target_fps = (has_target_fps == JNI_TRUE) ? 1u : 0u;
-        opt.max_partial_frames = static_cast<uint32_t>(max_partial_frames > 0 ? max_partial_frames : static_cast<jint>(kMaxInFlightDataTrackFrames));
+        opt.max_partial_frames = max_partial_frames > 0
+            ? (std::min)(static_cast<uint32_t>(max_partial_frames), kMaxInFlightDataTrackFrames)
+            : kMaxInFlightDataTrackFrames;
         opt.target_fps = target_fps;
         return asyncWithRoom(e, room_access, cb, [&](auto *room_ptr, auto *ctx) {
-            return cohavora_room_subscribe_data_track_async(
+            return cohavora_room_subscribe_data_track_async_v2(
                 room_ptr, track_sid.c_str(), &opt,
                 &remoteDataTrackFrame, &remoteDataTrackClosed, owner,
                 &remoteTrackSubscribed, ctx);
         });
+    });
+}
+ENTRY(jlong, remoteDataTrackSubscriptionId)(JNIEnv *e, jclass, jlong stream_h) {
+    return JniBoundary<jlong>(e, 0, [&]() -> jlong {
+        return static_cast<jlong>(cohavora_remote_data_track_subscription_id_v1(
+            pointer<cohavora_remote_data_track_stream>(stream_h)));
+    });
+}
+ENTRY(jboolean, isRemoteDataTrackCurrent)(JNIEnv *e, jclass, jlong stream_h) {
+    return JniBoundary<jboolean>(e, JNI_FALSE, [&]() -> jboolean {
+        return cohavora_remote_data_track_is_current_v1(pointer<cohavora_remote_data_track_stream>(stream_h))
+            ? JNI_TRUE : JNI_FALSE;
     });
 }
 ENTRY(jint, setRemoteDataTrackPipelineOptions)(JNIEnv *e, jclass, jlong stream_h, jint max_partial_frames) {
@@ -2447,12 +2496,12 @@ ENTRY(jint, configureRemoteMediaPlan)(JNIEnv *e, jclass, jlong h, jint video_bud
         cfg.sidebar_limit = sidebar_limit > 0 ? static_cast<uint32_t>(sidebar_limit) : 0u;
         cfg.coalesce_window_ms = coalesce_window_ms > 0 ? static_cast<uint32_t>(coalesce_window_ms) : 0u;
 
-        cohavora_remote_media_callbacks cbs{};
+        cohavora_remote_media_callbacks_v2 cbs{};
         cbs.struct_size = sizeof(cbs);
         cbs.user_data = owner;
         cbs.on_plan_applied = &remoteMediaPlanApplied;
         cbs.on_catalog_changed = &remoteCatalogChanged;
-        return cohavora_room_configure_remote_media_plan(r, &cfg, &cbs);
+        return cohavora_room_configure_remote_media_plan_v2(r, &cfg, &cbs);
     });
 }
 ENTRY(jint, updateRemoteMediaPlanBudget)(JNIEnv *e, jclass, jlong h, jint video_budget,

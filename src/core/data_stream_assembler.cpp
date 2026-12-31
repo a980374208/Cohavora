@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "data_stream_assembler.h"
+#include "data_stream.h"
 
 #include <limits>
 #include <utility>
@@ -12,7 +13,15 @@ IncomingDataStreamAssembler::IncomingDataStreamAssembler()
     : IncomingDataStreamAssembler(Limits{}) {}
 
 IncomingDataStreamAssembler::IncomingDataStreamAssembler(Limits limits)
-    : limits_(limits) {}
+    : IncomingDataStreamAssembler(limits, nullptr) {}
+
+IncomingDataStreamAssembler::IncomingDataStreamAssembler(
+    Limits limits, std::shared_ptr<DataStreamReaderBudget> budget)
+    : limits_(limits), budget_(std::move(budget)) {}
+
+IncomingDataStreamAssembler::~IncomingDataStreamAssembler() {
+    if (budget_ && buffered_bytes_) budget_->ReleaseAssembly(buffered_bytes_);
+}
 
 bool IncomingDataStreamAssembler::Begin(
     std::string stream_id,
@@ -76,9 +85,18 @@ std::optional<AssembledDataStream> IncomingDataStreamAssembler::AddChunk(
         return std::nullopt;
     }
 
-    stream.chunks.emplace(
-        chunk_index,
-        std::vector<uint8_t>(content.begin(), content.end()));
+    if (budget_ && !budget_->TryReserveAssembly(content.size())) {
+        EraseLocked(it);
+        return std::nullopt;
+    }
+    try {
+        stream.chunks.emplace(
+            chunk_index,
+            std::vector<uint8_t>(content.begin(), content.end()));
+    } catch (...) {
+        if (budget_) budget_->ReleaseAssembly(content.size());
+        throw;
+    }
     stream.received_bytes += content.size();
     buffered_bytes_ += content.size();
     stream.last_activity_at = now;
@@ -148,8 +166,8 @@ size_t IncomingDataStreamAssembler::PurgeExpiredLocked(TimePoint now) {
     size_t removed = 0;
     for (auto it = streams_.begin(); it != streams_.end();) {
         if (now - it->second.last_activity_at >= limits_.stream_ttl) {
-            buffered_bytes_ -= it->second.received_bytes;
-            it = streams_.erase(it);
+            auto expired = it++;
+            EraseLocked(expired);
             ++removed;
         } else {
             ++it;
@@ -189,8 +207,10 @@ IncomingDataStreamAssembler::AssembleAndEraseLocked(StreamMap::iterator it) {
 }
 
 void IncomingDataStreamAssembler::EraseLocked(StreamMap::iterator it) {
-    buffered_bytes_ -= it->second.received_bytes;
+    const auto bytes = it->second.received_bytes;
     streams_.erase(it);
+    buffered_bytes_ -= bytes;
+    if (budget_) budget_->ReleaseAssembly(bytes);
 }
 
 } // namespace livekit

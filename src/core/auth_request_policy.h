@@ -143,7 +143,10 @@ constexpr bool CanRetryWithoutResponse(std::string_view path) noexcept {
         p == "/directory/get_org_tree" || p == "/directory/get_dept_members" ||
         p == "/contact/sync_snapshot" || p == "/contact/list_requests" ||
         p == "/call/active" || p == "/user/register_push_token" ||
-        p == "/user/unregister_push_token";
+        p == "/user/unregister_push_token" ||
+        p == "/guild/list_joined" || p == "/guild/list_members" || p == "/guild/list_bans" ||
+        p == "/channel_msg/history" || p == "/channel_msg/search" ||
+        p == "/dm/list_threads" || p == "/dm/history";
 }
 
 constexpr bool CanReplayAfterTokenRefresh(std::string_view path) noexcept {

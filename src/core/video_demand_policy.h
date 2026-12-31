@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -99,6 +100,28 @@ private:
         std::optional<TimePoint> stopped;
     };
 
+    struct DecodeWatch {
+        static constexpr auto startup = std::chrono::seconds(6);
+        MediaBindingTicket binding;
+        TimePoint entered{};
+        TimePoint path_started{};
+        TimePoint next_check{};
+        std::optional<TimePoint> last_frame;
+        std::optional<TimePoint> stable_since;
+        std::optional<TimePoint> gap_sample;
+        unsigned retries = 0;
+        unsigned failed_probes = 0;
+        bool rechecked_unserved = false;
+        bool awaiting_binding = false;
+        bool starting_low = false;
+        bool lowered = false;
+        bool selected = false;
+
+        void Observe(TimePoint now, int64_t decoded_ns, int64_t low_frame_ns,
+                     std::chrono::seconds stable_for);
+    };
+    void ApplyDecodeFeedback(VideoDemandPlan& plan, TimePoint now);
+
     const RemotePublicationInfo* Find(const TrackKey& key) const;
     std::vector<const RemotePublicationInfo*> OrderedVideo() const;
     std::vector<SeatCandidate> OrderedSeats() const;
@@ -161,6 +184,7 @@ private:
     std::optional<TimePoint> focus_since_;
     PageState grid_page_;
     PageState sidebar_page_;
+    std::map<TrackTicket, DecodeWatch, std::owner_less<TrackTicket>> decode_watches_;
     VideoDemandPlan plan_;
 };
 

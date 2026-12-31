@@ -103,6 +103,11 @@ public:
     void ReleaseReader();
     bool TryReserveBuffered(size_t bytes);
     void ReleaseBuffered(size_t bytes);
+    // Legacy assembly and unread modern chunks coexist in one native session.
+    // Keep reader-only telemetry separate while sharing the admission limit.
+    bool TryReserveAssembly(size_t bytes);
+    void ReleaseAssembly(size_t bytes);
+    size_t retained_bytes() const;
 
     size_t active_readers() const;
     size_t buffered_bytes() const;
@@ -111,8 +116,10 @@ public:
 private:
     Limits limits_;
     mutable std::mutex mutex_;
+    bool TryReserveLocked(size_t &pool, size_t bytes);
     size_t active_readers_ = 0;
     size_t buffered_bytes_ = 0;
+    size_t assembly_bytes_ = 0;
 };
 
 /// Reader for incoming text streams.

@@ -26,6 +26,10 @@
 #include <mutex>
 #include <vector>
 
+namespace cohavora::ohos_napi {
+void RegisterGuildPolicyNapiMethods(std::vector<napi_property_descriptor>& out);
+} // namespace cohavora::ohos_napi
+
 namespace {
 
 std::once_flag g_platform_hooks_once;
@@ -95,7 +99,7 @@ napi_value NapiInitOhosBridge(napi_env env, napi_value exports) noexcept {
         MaybeRegisterXComponentFromExports(env, exports);
 
         std::vector<napi_property_descriptor> props;
-        props.reserve(260);
+        props.reserve(280);
         cohavora::ohos_napi::RegisterKernelCNapiMethods(props);
         cohavora::ohos_napi::RegisterBusinessCNapiMethods(props);
         cohavora::ohos_napi::RegisterAutomationWsNapiMethods(props);
@@ -105,6 +109,7 @@ napi_value NapiInitOhosBridge(napi_env env, napi_value exports) noexcept {
         cohavora::ohos_napi::RegisterProtocolBridgeNapiMethods(props);
         cohavora::ohos_napi::RegisterDanmakuPollNapiMethods(props);
         cohavora::ohos_napi::RegisterMediaPluginNapiMethods(props);
+        cohavora::ohos_napi::RegisterGuildPolicyNapiMethods(props);
 
         if (!props.empty() && exports) {
             napi_define_properties(env, exports, props.size(), props.data());

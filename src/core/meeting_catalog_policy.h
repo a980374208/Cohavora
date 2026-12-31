@@ -108,6 +108,7 @@ private:
     std::uint64_t history_generation_ = 0;
     std::uint64_t min_valid_history_gen_ = 0;
     std::uint64_t detail_seq_ = 0;
+    std::uint64_t upcoming_detail_watermark_ = 0;
     std::uint64_t write_seq_ = 0;
     std::unordered_set<std::uint64_t> active_writes_;
     bool upcoming_refresh_pending_ = false;

@@ -18,6 +18,7 @@ namespace livekit {
 class TextStreamReader;
 class ByteStreamReader;
 class RemoteDataTrack;
+namespace detail { class CameraReceiveFeedback; }
 
 struct TranscriptionSegment {
     std::string id;
@@ -103,6 +104,10 @@ struct MediaBindingState {
     explicit MediaBindingState(MediaBindingKey value) : key(std::move(value)) {}
     const MediaBindingKey key;
     std::atomic<bool> active{false};
+    // Set before activation. Observers borrow the sink's decoded-arrival
+    // clock without keeping a retired receiver or its telemetry alive.
+    std::weak_ptr<const std::atomic<std::int64_t>> decoded_frame_ns;
+    std::shared_ptr<detail::CameraReceiveFeedback> camera_feedback;
 };
 
 using MediaBindingTicket = std::weak_ptr<const MediaBindingState>;

@@ -6,6 +6,7 @@
 #include "business_c/cohavora_business_c.h"
 #include "kernel_c/cohavora_kernel_c.h"
 #include "kernel_c/invite_key_room.h"
+#include "kernel_c/video_publish_internal.h"
 #include "platform/memory_trim.h"
 #include "rtc/ohos/ohos_avcodec_video_decoder.h"
 #include "rtc/ohos/ohos_avcodec_video_encoder.h"
@@ -383,19 +384,39 @@ constexpr size_t kMinRemoteDataTrackMaxQueuedFrames = 1u;
 constexpr size_t kMaxRemoteDataTrackMaxQueuedFrames = 1024u;
 constexpr size_t kRemoteDataTrackDrainBatchSize = 32u;
 
-struct RemoteDataTrackFramePayload {
+struct RemoteDataTrackSource {
     std::string participant_identity;
+    std::string participant_sid;
     std::string track_sid;
+    uint64_t subscription_id = 0;
+};
+
+struct RemoteDataTrackFramePayload : RemoteDataTrackSource {
     std::vector<uint8_t> bytes;
     bool has_timestamp = false;
     uint64_t user_timestamp = 0;
 };
 
+struct RemoteDataTrackStreamBox;
+
+struct RemoteDataTrackClosedPayload : RemoteDataTrackSource {
+    std::weak_ptr<RemoteDataTrackStreamBox> stream_box;
+    int32_t status = 0;
+    std::string raw_detail;
+};
+
+using OwnedDataStream = std::unique_ptr<cohavora_remote_data_track_stream,
+                                        decltype(&cohavora_remote_data_track_destroy)>;
+
 struct RemoteDataTrackStreamBox : std::enable_shared_from_this<RemoteDataTrackStreamBox> {
-    std::atomic<cohavora_remote_data_track_stream*> stream{nullptr};
+    // Never hold the callback queue mutex while native Close drains callbacks.
+    std::mutex stream_mu;
+    OwnedDataStream stream{nullptr, &cohavora_remote_data_track_destroy};
     size_t max_queued_frames = kDefaultRemoteDataTrackMaxQueuedFrames;
     std::mutex mu;
     std::deque<RemoteDataTrackFramePayload> frame_queue;
+    std::unique_ptr<RemoteDataTrackClosedPayload> pending_close;
+    bool handed_off = false;
     bool drain_scheduled = false;
     napi_threadsafe_function on_frame_tsfn = nullptr;
     napi_threadsafe_function on_closed_tsfn = nullptr;
@@ -410,26 +431,48 @@ struct RemoteDataTrackStreamBox : std::enable_shared_from_this<RemoteDataTrackSt
         : max_queued_frames(max_frames > 0 ? max_frames : kDefaultRemoteDataTrackMaxQueuedFrames),
           room_dropped_frames(std::move(room_drops)) {}
 
+    bool Adopt(OwnedDataStream& incoming) {
+        std::lock_guard lock(stream_mu);
+        if (!alive.load(std::memory_order_acquire) || destroyed.load(std::memory_order_acquire)) return false;
+        stream = std::move(incoming);
+        return true;
+    }
+
+    // Recovery can rebind this handle while a JS batch is queued. Read the
+    // ID last, and let EOS pass for its own subscription even after it ended.
+    uint64_t SubscriptionId(bool require_current) {
+        std::lock_guard lock(stream_mu);
+        if (!stream || !alive.load(std::memory_order_acquire)) return 0;
+        if (require_current && !cohavora_remote_data_track_is_current_v1(stream.get())) return 0;
+        return cohavora_remote_data_track_subscription_id_v1(stream.get());
+    }
+
     void Close() {
-        alive.store(false, std::memory_order_release);
-        if (auto* s = stream.load(std::memory_order_acquire)) {
-            cohavora_remote_data_track_close(s);
+        if (!alive.exchange(false, std::memory_order_acq_rel)) return;
+        {
+            std::lock_guard lock(stream_mu);
+            if (stream) cohavora_remote_data_track_close(stream.get());
         }
         std::lock_guard<std::mutex> lock(mu);
         decltype(frame_queue){}.swap(frame_queue);
+        pending_close.reset();
     }
 
     void Destroy() {
         if (destroyed.exchange(true, std::memory_order_acq_rel)) return;
         alive.store(false, std::memory_order_release);
-        if (auto* s = stream.exchange(nullptr, std::memory_order_acq_rel)) {
-            cohavora_remote_data_track_destroy(s);
+        OwnedDataStream detached{nullptr, &cohavora_remote_data_track_destroy};
+        {
+            std::lock_guard lock(stream_mu);
+            detached = std::move(stream);
         }
+        detached.reset();
         napi_threadsafe_function frame_tsfn = nullptr;
         napi_threadsafe_function closed_tsfn = nullptr;
         {
             std::lock_guard<std::mutex> lock(mu);
             decltype(frame_queue){}.swap(frame_queue);
+            pending_close.reset();
             frame_tsfn = on_frame_tsfn;
             on_frame_tsfn = nullptr;
             closed_tsfn = on_closed_tsfn;
@@ -476,14 +519,51 @@ std::string FormatRemoteDataTrackClosedDetail(const char* safe_detail, uint64_t 
     return detail;
 }
 
-struct RemoteDataTrackClosedPayload {
-    std::weak_ptr<RemoteDataTrackStreamBox> stream_box;
-    std::string track_sid;
-    int32_t status = 0;
-    std::string raw_detail;
-    std::string detail;
-    uint64_t dropped_frames = 0;
-};
+void ScheduleDataFrames(const RemoteDataTrackStreamHandleHolder& box) {
+    napi_threadsafe_function tsfn = nullptr;
+    {
+        std::lock_guard lock(box->mu);
+        if (!box->handed_off || box->drain_scheduled || box->frame_queue.empty() ||
+            !box->alive.load(std::memory_order_acquire) || !box->on_frame_tsfn) return;
+        if (napi_acquire_threadsafe_function(box->on_frame_tsfn) != napi_ok) {
+            box->frame_queue.clear();
+            return;
+        }
+        tsfn = box->on_frame_tsfn;
+        box->drain_scheduled = true;
+    }
+    std::unique_ptr<RemoteDataTrackStreamHandleHolder> holder(
+        new (std::nothrow) RemoteDataTrackStreamHandleHolder(box));
+    const bool dispatched = holder && DispatchTsfn(tsfn, std::move(holder));
+    napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+    if (!dispatched) {
+        std::lock_guard lock(box->mu);
+        box->frame_queue.clear();
+        box->drain_scheduled = false;
+    }
+}
+
+void DispatchDataClosed(const RemoteDataTrackStreamHandleHolder& box,
+                        std::unique_ptr<RemoteDataTrackClosedPayload> payload) {
+    napi_threadsafe_function tsfn = nullptr;
+    {
+        std::lock_guard lock(box->mu);
+        if (!box->alive.load(std::memory_order_acquire) || !box->on_closed_tsfn) return;
+        if (!box->handed_off) {
+            box->pending_close = std::move(payload);
+            return;
+        }
+        tsfn = box->on_closed_tsfn;
+        if (napi_acquire_threadsafe_function(tsfn) != napi_ok) return;
+    }
+    DispatchTsfn(tsfn, std::move(payload));
+    napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+}
+
+napi_value MakeSubscriptionId(napi_env env, uint64_t id) {
+    napi_value value = nullptr;
+    return napi_create_bigint_uint64(env, id, &value) == napi_ok ? value : nullptr;
+}
 
 struct RemoteDataTrackSubscribePayload {
     int32_t status = 0;
@@ -526,7 +606,8 @@ void CallRemoteDataTrackSubscribeJs(napi_env env, napi_value js_cb, void* ctx, v
     auto* meta = static_cast<RemoteDataTrackSubscribeContext*>(ctx);
     if (env && js_cb && p && !IsEnvDestroying(env)) {
         napi_value handle_val = MakeNull(env);
-        if (p->status == COHAVORA_STATUS_OK && p->stream_box) {
+        RemoteDataTrackStreamHandleHolder delivered;
+        if (p->status == COHAVORA_STATUS_OK && p->stream_box && p->stream_box->SubscriptionId(false)) {
             auto* holder = new (std::nothrow) RemoteDataTrackStreamHandleHolder(p->stream_box);
             if (holder) {
                 napi_value wrapped = WrapHandle(
@@ -534,11 +615,15 @@ void CallRemoteDataTrackSubscribeJs(napi_env env, napi_value js_cb, void* ctx, v
                     &CleanupRemoteDataTrackStreamBox);
                 if (wrapped != nullptr) {
                     handle_val = wrapped;
-                    p->stream_box.reset();
+                    delivered = std::move(p->stream_box);
                 } else {
                     delete holder;
                 }
             }
+        }
+        if (p->status == COHAVORA_STATUS_OK && !delivered) {
+            p->status = COHAVORA_STATUS_CANCELLED;
+            p->detail = "data track subscription unavailable";
         }
         napi_value argv[3] = {
             MakeInt32(env, p->status),
@@ -546,6 +631,16 @@ void CallRemoteDataTrackSubscribeJs(napi_env env, napi_value js_cb, void* ctx, v
             MakeString(env, p->detail.c_str()),
         };
         CallSafe(env, js_cb, 3, argv);
+        if (delivered) {
+            std::unique_ptr<RemoteDataTrackClosedPayload> pending;
+            {
+                std::lock_guard lock(delivered->mu);
+                delivered->handed_off = true;
+                pending = std::move(delivered->pending_close);
+            }
+            ScheduleDataFrames(delivered);
+            if (pending) DispatchDataClosed(delivered, std::move(pending));
+        }
     }
     if (p && p->stream_box) {
         p->stream_box->Destroy();
@@ -562,18 +657,15 @@ void OnRemoteDataTrackSubscribeStatic(cohavora_status status,
                                       const char* safe_detail,
                                       void* user_data) {
     auto* ctx = static_cast<RemoteDataTrackSubscribeContext*>(user_data);
-    if (!ClaimPendingCompletion(ctx)) {
-        if (stream) cohavora_remote_data_track_destroy(stream);
-        return;
-    }
+    OwnedDataStream incoming(stream, &cohavora_remote_data_track_destroy);
+    if (!ClaimPendingCompletion(ctx)) return;
     auto payload = std::make_unique<RemoteDataTrackSubscribePayload>();
     payload->status = status;
     payload->detail = safe_detail ? safe_detail : "";
-    if (status == COHAVORA_STATUS_OK && stream && ctx->stream_box) {
-        ctx->stream_box->stream.store(stream, std::memory_order_release);
+    if (status == COHAVORA_STATUS_OK && incoming && ctx->stream_box && ctx->stream_box->Adopt(incoming)) {
         payload->stream_box = std::move(ctx->stream_box);
     } else {
-        if (stream) cohavora_remote_data_track_destroy(stream);
+        incoming.reset();
         if (ctx->stream_box) {
             ctx->stream_box->Destroy();
             ctx->stream_box.reset();
@@ -624,48 +716,30 @@ void CallRemoteDataTrackFrameJs(napi_env env, napi_value js_cb, void*, void* dat
         if (!box->alive.load(std::memory_order_acquire) || IsEnvDestroying(env)) {
             break;
         }
+        if (frame.subscription_id != box->SubscriptionId(true)) continue;
         napi_handle_scope scope = nullptr;
         const bool has_scope = (napi_open_handle_scope(env, &scope) == napi_ok && scope != nullptr);
-        napi_value argv[5] = {
+        napi_value argv[7] = {
             MakeString(env, frame.participant_identity.c_str()),
             MakeString(env, frame.track_sid.c_str()),
             MakeUint8Array(env, frame.bytes.data(), frame.bytes.size()),
             MakeBool(env, frame.has_timestamp),
             MakeUint64Number(env, frame.user_timestamp),
+            MakeStringView(env, frame.participant_sid),
+            MakeSubscriptionId(env, frame.subscription_id),
         };
-        CallSafe(env, js_cb, 5, argv);
+        if (argv[6]) CallSafe(env, js_cb, 7, argv);
         if (has_scope) {
             napi_close_handle_scope(env, scope);
         }
     }
 
-    napi_threadsafe_function next_tsfn = nullptr;
     {
-        std::lock_guard<std::mutex> lock(box->mu);
-        if (!box->alive.load(std::memory_order_acquire) || IsEnvDestroying(env) || !box->on_frame_tsfn) {
-            decltype(box->frame_queue){}.swap(box->frame_queue);
-            box->drain_scheduled = false;
-        } else if (box->frame_queue.empty()) {
-            box->drain_scheduled = false;
-        } else if (napi_acquire_threadsafe_function(box->on_frame_tsfn) == napi_ok) {
-            next_tsfn = box->on_frame_tsfn;
-        } else {
-            decltype(box->frame_queue){}.swap(box->frame_queue);
-            box->drain_scheduled = false;
-        }
+        std::lock_guard lock(box->mu);
+        box->drain_scheduled = false;
+        if (IsEnvDestroying(env)) box->frame_queue.clear();
     }
-
-    if (next_tsfn) {
-        std::unique_ptr<RemoteDataTrackStreamHandleHolder> next_holder(
-            new (std::nothrow) RemoteDataTrackStreamHandleHolder(box));
-        const bool dispatched = next_holder && DispatchTsfn(next_tsfn, std::move(next_holder));
-        napi_release_threadsafe_function(next_tsfn, napi_tsfn_release);
-        if (!dispatched) {
-            std::lock_guard<std::mutex> lock(box->mu);
-            decltype(box->frame_queue){}.swap(box->frame_queue);
-            box->drain_scheduled = false;
-        }
-    }
+    ScheduleDataFrames(box);
 }
 
 void CallRemoteDataTrackClosedJs(napi_env env, napi_value js_cb, void*, void* data) {
@@ -673,21 +747,24 @@ void CallRemoteDataTrackClosedJs(napi_env env, napi_value js_cb, void*, void* da
         static_cast<RemoteDataTrackClosedPayload*>(data));
     if (!env || !js_cb || !p || IsEnvDestroying(env)) return;
     auto box = p->stream_box.lock();
-    if (!box || !box->alive.load(std::memory_order_acquire)) return;
+    if (!box || p->subscription_id != box->SubscriptionId(false)) return;
     const uint64_t latest_dropped = box->dropped_frames.load(std::memory_order_acquire);
-    const std::string detail = (latest_dropped > p->dropped_frames)
-        ? FormatRemoteDataTrackClosedDetail(p->raw_detail.c_str(), latest_dropped)
-        : p->detail;
-    napi_value argv[3] = {
+    const std::string detail = FormatRemoteDataTrackClosedDetail(p->raw_detail.c_str(), latest_dropped);
+    napi_value argv[6] = {
         MakeString(env, p->track_sid.c_str()),
         MakeInt32(env, p->status),
         MakeString(env, detail.c_str()),
+        MakeStringView(env, p->participant_identity),
+        MakeStringView(env, p->participant_sid),
+        MakeSubscriptionId(env, p->subscription_id),
     };
-    CallSafe(env, js_cb, 3, argv);
+    if (argv[5]) CallSafe(env, js_cb, 6, argv);
 }
 
 void OnRemoteDataTrackFrameStatic(const char* pid,
+                                  const char* participant_sid,
                                   const char* sid,
+                                  uint64_t subscription_id,
                                   const uint8_t* bytes,
                                   size_t len,
                                   uint8_t has_timestamp,
@@ -700,6 +777,9 @@ void OnRemoteDataTrackFrameStatic(const char* pid,
         if (!self) return;
 
         RemoteDataTrackFramePayload frame;
+        if (!pid || !*pid || !participant_sid || !*participant_sid || !sid || !*sid || !subscription_id) return;
+        frame.participant_sid = participant_sid;
+        frame.subscription_id = subscription_id;
         frame.participant_identity = pid ? pid : "";
         frame.track_sid = sid ? sid : "";
         if (bytes && len > 0) {
@@ -708,7 +788,6 @@ void OnRemoteDataTrackFrameStatic(const char* pid,
         frame.has_timestamp = (has_timestamp != 0);
         frame.user_timestamp = user_timestamp;
 
-        napi_threadsafe_function tsfn = nullptr;
         {
             std::lock_guard<std::mutex> lock(box->mu);
             if (!box->alive.load(std::memory_order_acquire) || !box->on_frame_tsfn) {
@@ -722,61 +801,30 @@ void OnRemoteDataTrackFrameStatic(const char* pid,
                 }
             }
             box->frame_queue.push_back(std::move(frame));
-            if (!box->drain_scheduled) {
-                if (napi_acquire_threadsafe_function(box->on_frame_tsfn) == napi_ok) {
-                    tsfn = box->on_frame_tsfn;
-                    box->drain_scheduled = true;
-                } else {
-                    decltype(box->frame_queue){}.swap(box->frame_queue);
-                    return;
-                }
-            }
+            if (box->drain_scheduled || !box->handed_off) return;
         }
-
-        if (tsfn) {
-            std::unique_ptr<RemoteDataTrackStreamHandleHolder> holder(
-                new (std::nothrow) RemoteDataTrackStreamHandleHolder(std::move(self)));
-            const bool dispatched = holder && DispatchTsfn(tsfn, std::move(holder));
-            napi_release_threadsafe_function(tsfn, napi_tsfn_release);
-            if (!dispatched) {
-                std::lock_guard<std::mutex> lock(box->mu);
-                decltype(box->frame_queue){}.swap(box->frame_queue);
-                box->drain_scheduled = false;
-            }
-        }
+        ScheduleDataFrames(self);
     } catch (...) {
     }
 }
 
-void OnRemoteDataTrackClosedStatic(const char* sid,
-                                   cohavora_status status,
-                                   const char* safe_detail,
-                                   void* user_data) {
+void OnRemoteDataTrackClosedStatic(const char* pid, const char* participant_sid,
+                                   const char* sid, uint64_t subscription_id,
+                                   cohavora_status status, const char* safe_detail, void* user_data) {
     try {
         auto* box = static_cast<RemoteDataTrackStreamBox*>(user_data);
-        if (!box || !box->alive.load(std::memory_order_acquire)) return;
-        std::shared_ptr<RemoteDataTrackStreamBox> self = box->weak_from_this().lock();
+        if (!box || !subscription_id || !box->alive.load(std::memory_order_acquire)) return;
+        auto self = box->weak_from_this().lock();
         if (!self) return;
-        napi_threadsafe_function tsfn = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(box->mu);
-            if (!box->alive.load(std::memory_order_acquire)) return;
-            tsfn = box->on_closed_tsfn;
-            if (tsfn && napi_acquire_threadsafe_function(tsfn) != napi_ok) {
-                tsfn = nullptr;
-            }
-        }
-        if (!tsfn) return;
-        const uint64_t dropped = box->dropped_frames.load(std::memory_order_acquire);
         auto payload = std::make_unique<RemoteDataTrackClosedPayload>();
         payload->stream_box = self;
+        payload->participant_identity = pid ? pid : "";
+        payload->participant_sid = participant_sid ? participant_sid : "";
         payload->track_sid = sid ? sid : "";
+        payload->subscription_id = subscription_id;
         payload->status = static_cast<int32_t>(status);
         payload->raw_detail = safe_detail ? safe_detail : "";
-        payload->dropped_frames = dropped;
-        payload->detail = FormatRemoteDataTrackClosedDetail(safe_detail, dropped);
-        DispatchTsfn(tsfn, std::move(payload));
-        napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+        DispatchDataClosed(self, std::move(payload));
     } catch (...) {
     }
 }
@@ -878,6 +926,7 @@ struct RoomBox {
     napi_threadsafe_function on_remote_track_unsub = nullptr;
     napi_threadsafe_function on_remote_video = nullptr;
     napi_threadsafe_function on_remote_audio = nullptr;
+    napi_threadsafe_function on_remote_voice_activity = nullptr;
     std::atomic<bool> deliver_video_to_js{false};
 
     // Data / text / transcription / DTMF callbacks
@@ -932,6 +981,7 @@ struct RoomBox {
         ReleaseTsfn(on_remote_track_unsub);
         ReleaseTsfn(on_remote_video);
         ReleaseTsfn(on_remote_audio);
+        ReleaseTsfn(on_remote_voice_activity);
     }
 
     void ReleaseDataCallbacks() {
@@ -1113,6 +1163,8 @@ void FireTsfn(RoomBox* box, napi_threadsafe_function RoomBox::*member, std::uniq
     napi_release_threadsafe_function(tsfn, napi_tsfn_release);
 }
 
+using OwnedRemoteFrame = std::unique_ptr<cohavora_video_frame, decltype(&cohavora_video_frame_release)>;
+
 // Generic event payloads
 struct SimpleEventPayload {
     int32_t i1 = 0;
@@ -1125,9 +1177,10 @@ struct SimpleEventPayload {
     std::string s3;
     std::string s4;
     std::string s5;
+    std::string participant_sid;
     std::vector<uint8_t> bytes;
     std::vector<int16_t> pcm;
-    cohavora_video_frame* frame = nullptr;
+    OwnedRemoteFrame frame{nullptr, &cohavora_video_frame_release};
 };
 
 void CallSimpleVoidJs(napi_env env, napi_value js_cb, void*, void* data) {
@@ -1162,46 +1215,43 @@ void CallStringJs(napi_env env, napi_value js_cb, void*, void* data) {
 void CallTrackSubscribedJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
     if (env && js_cb && p) {
-        napi_value argv[4] = {
+        napi_value argv[5] = {
             MakeString(env, p->s1.c_str()),
             MakeString(env, p->s2.c_str()),
             MakeInt32(env, p->i1),
             MakeInt32(env, p->i2),
+            MakeStringView(env, p->participant_sid),
         };
-        CallSafe(env, js_cb, 4, argv);
+        CallSafe(env, js_cb, 5, argv);
     }
 }
 
 void CallTrackUnsubscribedJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
     if (env && js_cb && p) {
-        napi_value argv[3] = {
+        napi_value argv[4] = {
             MakeString(env, p->s1.c_str()),
             MakeString(env, p->s2.c_str()),
             MakeInt32(env, p->i1),
+            MakeStringView(env, p->participant_sid),
         };
-        CallSafe(env, js_cb, 3, argv);
+        CallSafe(env, js_cb, 4, argv);
     }
 }
 
 void CallRemoteVideoFrameJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
-    if (!p) return;
-    if (env && js_cb && p->frame) {
-        napi_value frame_handle = WrapHandle(
-            env, HandleMagic::kVideoFrame, p->frame,
-            [](void* f) { cohavora_video_frame_release(static_cast<cohavora_video_frame*>(f)); });
-        p->frame = nullptr;
-        napi_value argv[3] = {
-            MakeString(env, p->s1.c_str()),
-            MakeString(env, p->s2.c_str()),
-            frame_handle,
-        };
-        CallSafe(env, js_cb, 3, argv);
-    } else if (p->frame) {
-        cohavora_video_frame_release(p->frame);
-        p->frame = nullptr;
-    }
+    if (!env || !js_cb || !p || !p->frame || IsEnvDestroying(env)) return;
+    napi_value frame_handle = WrapHandle(
+        env, HandleMagic::kVideoFrame, p->frame.get(),
+        [](void* f) { cohavora_video_frame_release(static_cast<cohavora_video_frame*>(f)); });
+    if (!frame_handle) return;
+    p->frame.release();
+    napi_value argv[4] = {
+        MakeStringView(env, p->s1), MakeStringView(env, p->s2), frame_handle,
+        MakeStringView(env, p->participant_sid),
+    };
+    CallSafe(env, js_cb, 4, argv);
 }
 
 void CallRemoteAudioFrameJs(napi_env env, napi_value js_cb, void*, void* data) {
@@ -1210,69 +1260,85 @@ void CallRemoteAudioFrameJs(napi_env env, napi_value js_cb, void*, void* data) {
     const size_t bytes_len = p->pcm.size() * sizeof(int16_t);
     void* ab_ptr = nullptr;
     napi_value ab = nullptr;
-    napi_create_arraybuffer(env, bytes_len, &ab_ptr, &ab);
+    if (napi_create_arraybuffer(env, bytes_len, &ab_ptr, &ab) != napi_ok || (bytes_len && !ab_ptr)) return;
     if (bytes_len > 0 && ab_ptr) {
         std::memcpy(ab_ptr, p->pcm.data(), bytes_len);
     }
     napi_value i16_arr = nullptr;
-    napi_create_typedarray(env, napi_int16_array, p->pcm.size(), ab, 0, &i16_arr);
-    napi_value argv[5] = {
+    if (napi_create_typedarray(env, napi_int16_array, p->pcm.size(), ab, 0, &i16_arr) != napi_ok) return;
+    napi_value argv[6] = {
         MakeString(env, p->s1.c_str()),
         MakeString(env, p->s2.c_str()),
         i16_arr,
         MakeInt32(env, p->i1),
         MakeInt32(env, p->i2),
+        MakeStringView(env, p->participant_sid),
     };
-    CallSafe(env, js_cb, 5, argv);
+    CallSafe(env, js_cb, 6, argv);
+}
+
+void CallRemoteVoiceActivityJs(napi_env env, napi_value js_cb, void*, void* data) {
+    std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
+    if (!env || !js_cb || !p || IsEnvDestroying(env)) return;
+    napi_value argv[4] = {
+        MakeStringView(env, p->s1), MakeStringView(env, p->s2), MakeBool(env, p->b1),
+        MakeStringView(env, p->participant_sid),
+    };
+    CallSafe(env, js_cb, 4, argv);
 }
 
 void CallDataReceivedJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
     if (!env || !js_cb || !p || IsEnvDestroying(env)) return;
-    napi_value argv[4] = {
+    napi_value argv[5] = {
         MakeStringView(env, p->s1),
         MakeStringView(env, p->s2),
         MakeUint8Array(env, p->bytes.data(), p->bytes.size()),
         MakeInt32(env, p->i1),
+        MakeStringView(env, p->participant_sid),
     };
-    CallSafe(env, js_cb, 4, argv);
+    CallSafe(env, js_cb, 5, argv);
 }
 
 void CallDataTrackPubJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
-    if (!env || !js_cb || !p) return;
-    napi_value argv[4] = {
+    if (!env || !js_cb || !p || IsEnvDestroying(env)) return;
+    napi_value argv[5] = {
         MakeString(env, p->s1.c_str()),
         MakeString(env, p->s2.c_str()),
         MakeString(env, p->s3.c_str()),
         MakeBool(env, p->b1),
+        MakeStringView(env, p->participant_sid),
     };
-    CallSafe(env, js_cb, 4, argv);
+    CallSafe(env, js_cb, 5, argv);
 }
 
 void CallDataTrackUnpubJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
-    if (!env || !js_cb || !p) return;
-    napi_value argv[2] = {MakeString(env, p->s1.c_str()), MakeString(env, p->s2.c_str())};
-    CallSafe(env, js_cb, 2, argv);
+    if (!env || !js_cb || !p || IsEnvDestroying(env)) return;
+    napi_value argv[3] = {
+        MakeString(env, p->s1.c_str()), MakeString(env, p->s2.c_str()), MakeStringView(env, p->participant_sid),
+    };
+    CallSafe(env, js_cb, 3, argv);
 }
 
 void CallTextStreamJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
     if (!env || !js_cb || !p) return;
-    napi_value argv[4] = {
+    napi_value argv[5] = {
         MakeString(env, p->s1.c_str()),
         MakeString(env, p->s2.c_str()),
         MakeString(env, p->s3.c_str()),
         MakeStringView(env, p->s4),
+        MakeStringView(env, p->participant_sid),
     };
-    CallSafe(env, js_cb, 4, argv);
+    CallSafe(env, js_cb, 5, argv);
 }
 
 void CallTranscriptionJs(napi_env env, napi_value js_cb, void*, void* data) {
     std::unique_ptr<SimpleEventPayload> p(static_cast<SimpleEventPayload*>(data));
-    if (!env || !js_cb || !p) return;
-    napi_value argv[8] = {
+    if (!env || !js_cb || !p || IsEnvDestroying(env)) return;
+    napi_value argv[9] = {
         MakeString(env, p->s1.c_str()),
         MakeString(env, p->s2.c_str()),
         MakeString(env, p->s3.c_str()),
@@ -1281,8 +1347,9 @@ void CallTranscriptionJs(napi_env env, napi_value js_cb, void*, void* data) {
         MakeInt64Number(env, p->ts_ms),
         MakeBool(env, p->b1),
         MakeBool(env, p->b2),
+        MakeStringView(env, p->participant_sid),
     };
-    CallSafe(env, js_cb, 8, argv);
+    CallSafe(env, js_cb, 9, argv);
 }
 
 void CallSipDtmfJs(napi_env env, napi_value js_cb, void*, void* data) {
@@ -1338,6 +1405,7 @@ struct OwnedPlanResult {
 
 struct OwnedPublicationView {
     std::string participant_identity;
+    std::string participant_sid;
     std::string participant_name;
     std::string publication_sid;
     int32_t kind = 0;
@@ -1444,6 +1512,7 @@ void CallCatalogChangedJs(napi_env env, napi_value js_cb, void*, void* data) {
         napi_value item = nullptr;
         napi_create_object(env, &item);
         SetProp(env, item, "participantIdentity", MakeString(env, pub.participant_identity.c_str()));
+        SetProp(env, item, "participantSid", MakeStringView(env, pub.participant_sid));
         SetProp(env, item, "participantName", MakeString(env, pub.participant_name.c_str()));
         SetProp(env, item, "publicationSid", MakeString(env, pub.publication_sid.c_str()));
         SetProp(env, item, "kind", MakeInt32(env, pub.kind));
@@ -1672,28 +1741,31 @@ void OnRoomError(cohavora_status status, const char* detail, void* ud) {
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_error, std::move(p));
 }
 
-void OnRemoteTrackSub(const char* pid, const char* sid, int32_t kind, int32_t source, void* ud) {
+void OnRemoteTrackSub(const char* pid, const char* participant_sid, const char* sid,
+                      int32_t kind, int32_t source, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
+    p->participant_sid = participant_sid ? participant_sid : "";
     p->s1 = pid ? pid : "";
     p->s2 = sid ? sid : "";
     p->i1 = kind;
     p->i2 = source;
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_remote_track_sub, std::move(p));
 }
-void OnRemoteTrackUnsub(const char* pid, const char* sid, int32_t kind, void* ud) {
+void OnRemoteTrackUnsub(const char* pid, const char* participant_sid, const char* sid,
+                        int32_t kind, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
+    p->participant_sid = participant_sid ? participant_sid : "";
     p->s1 = pid ? pid : "";
     p->s2 = sid ? sid : "";
     p->i1 = kind;
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_remote_track_unsub, std::move(p));
 }
-void OnRemoteVideoFrame(const char* pid, const char* sid, cohavora_video_frame* frame, void* ud) {
+void OnRemoteVideoFrame(const char* pid, const char* participant_sid, const char* sid,
+                        cohavora_video_frame* frame, void* ud) {
     auto* box = static_cast<RoomBox*>(ud);
-    if (!frame) return;
-    if (!box || box->destroyed.load(std::memory_order_acquire)) {
-        cohavora_video_frame_release(frame);
-        return;
-    }
+    OwnedRemoteFrame owned(frame, &cohavora_video_frame_release);
+    if (!frame || !box || box->destroyed.load(std::memory_order_acquire) ||
+        !participant_sid || !*participant_sid) return;
     const std::string p_id = pid ? pid : "";
     const std::string t_sid = sid ? sid : "";
 
@@ -1702,30 +1774,16 @@ void OnRemoteVideoFrame(const char* pid, const char* sid, cohavora_video_frame* 
         box->room, p_id, t_sid, frame);
 
     if (box->deliver_video_to_js.load(std::memory_order_acquire)) {
-        napi_threadsafe_function tsfn = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(box->cb_mutex);
-            tsfn = box->on_remote_video;
-            if (tsfn && napi_acquire_threadsafe_function(tsfn) != napi_ok) {
-                tsfn = nullptr;
-            }
-        }
-        if (tsfn) {
-            auto p = std::make_unique<SimpleEventPayload>();
-            p->s1 = p_id;
-            p->s2 = t_sid;
-            p->frame = frame; // Transfers C caller's owned frame ref to JS handler
-            if (DispatchTsfn(tsfn, std::move(p))) {
-                napi_release_threadsafe_function(tsfn, napi_tsfn_release);
-                return;
-            }
-            napi_release_threadsafe_function(tsfn, napi_tsfn_release);
-        }
+        auto p = std::make_unique<SimpleEventPayload>();
+        p->s1 = p_id;
+        p->s2 = t_sid;
+        p->participant_sid = participant_sid;
+        p->frame = std::move(owned);
+        FireTsfn(box, &RoomBox::on_remote_video, std::move(p));
     }
-    cohavora_video_frame_release(frame);
 }
 
-void OnRemoteAudioFrame(const char* pid, const char* sid,
+void OnRemoteAudioFrame(const char* pid, const char* participant_sid, const char* sid,
                         const cohavora_audio_frame_view* frame, void* ud) {
     auto* box = static_cast<RoomBox*>(ud);
     if (!box || box->destroyed.load(std::memory_order_acquire) || !frame || !frame->samples) return;
@@ -1734,6 +1792,7 @@ void OnRemoteAudioFrame(const char* pid, const char* sid,
         if (!box->on_remote_audio) return;
     }
     auto p = std::make_unique<SimpleEventPayload>();
+    p->participant_sid = participant_sid ? participant_sid : "";
     p->s1 = pid ? pid : "";
     p->s2 = sid ? sid : "";
     p->i1 = frame->sample_rate;
@@ -1743,43 +1802,59 @@ void OnRemoteAudioFrame(const char* pid, const char* sid,
     FireTsfn(box, &RoomBox::on_remote_audio, std::move(p));
 }
 
+void OnRemoteVoiceActivity(const char* pid, const char* participant_sid, const char* sid,
+                           uint8_t speaking, void* ud) {
+    auto p = std::make_unique<SimpleEventPayload>();
+    p->s1 = pid ? pid : "";
+    p->s2 = sid ? sid : "";
+    p->participant_sid = participant_sid ? participant_sid : "";
+    p->b1 = speaking != 0;
+    FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_remote_voice_activity, std::move(p));
+}
+
 void OnDataReceived(uint32_t origin, const char* pid, size_t pid_len,
+                    const char* participant_sid, size_t participant_sid_len,
                     const char* topic, size_t topic_len, const uint8_t* payload, size_t len, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
     p->i1 = static_cast<int32_t>(origin);
     p->s1.assign(pid ? pid : "", pid ? pid_len : 0);
+    p->participant_sid.assign(participant_sid ? participant_sid : "", participant_sid ? participant_sid_len : 0);
     p->s2.assign(topic ? topic : "", topic ? topic_len : 0);
     if (payload && len > 0) p->bytes.assign(payload, payload + len);
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_data_received, std::move(p));
 }
-void OnRemoteDataTrackPub(const char* pid, const char* sid, const char* name,
-                          uint8_t uses_e2ee, void* ud) {
+void OnRemoteDataTrackPub(const char* pid, const char* participant_sid, const char* sid,
+                          const char* name, uint8_t uses_e2ee, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
+    p->participant_sid = participant_sid ? participant_sid : "";
     p->s1 = pid ? pid : "";
     p->s2 = sid ? sid : "";
     p->s3 = name ? name : "";
     p->b1 = uses_e2ee != 0;
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_data_track_pub, std::move(p));
 }
-void OnRemoteDataTrackUnpub(const char* pid, const char* sid, void* ud) {
+void OnRemoteDataTrackUnpub(const char* pid, const char* participant_sid, const char* sid, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
+    p->participant_sid = participant_sid ? participant_sid : "";
     p->s1 = pid ? pid : "";
     p->s2 = sid ? sid : "";
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_data_track_unpub, std::move(p));
 }
-void OnTextStream(const char* pid, const char* topic, const char* stream_id,
+void OnTextStream(const char* pid, const char* participant_sid, const char* topic, const char* stream_id,
                   const char* text, size_t text_len, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
+    p->participant_sid = participant_sid ? participant_sid : "";
     p->s1 = pid ? pid : "";
     p->s2 = topic ? topic : "";
     p->s3 = stream_id ? stream_id : "";
     if (text && text_len > 0) p->s4.assign(text, text_len);
     FireTsfn(static_cast<RoomBox*>(ud), &RoomBox::on_text_stream, std::move(p));
 }
-void OnTranscription(const char* speaker, const char* seg_id, const char* text,
+void OnTranscription(const char* speaker, const char* speaker_sid, const char* seg_id, const char* text,
                      const char* source_text, const char* lang, int64_t ts_ms,
                      uint8_t is_final, uint8_t is_translated, void* ud) {
     auto p = std::make_unique<SimpleEventPayload>();
+    p->participant_sid = speaker_sid ? speaker_sid : "";
     p->s1 = speaker ? speaker : "";
     p->s2 = seg_id ? seg_id : "";
     p->s3 = text ? text : "";
@@ -1805,7 +1880,7 @@ void OnPlanAppliedStatic(const cohavora_remote_media_plan_result* result, void* 
 }
 
 void OnCatalogChangedStatic(uint64_t gen, uint64_t rev,
-                            const cohavora_remote_publication_view* pubs,
+                            const cohavora_remote_publication_view_v2* pubs,
                             size_t count, void* ud) {
     auto p = std::make_unique<CatalogPayload>();
     p->native_room_generation = gen;
@@ -1814,16 +1889,18 @@ void OnCatalogChangedStatic(uint64_t gen, uint64_t rev,
         p->publications.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             OwnedPublicationView v{};
-            v.participant_identity = pubs[i].participant_identity ? pubs[i].participant_identity : "";
-            v.participant_name = pubs[i].participant_name ? pubs[i].participant_name : "";
-            v.publication_sid = pubs[i].publication_sid ? pubs[i].publication_sid : "";
-            v.kind = pubs[i].kind;
-            v.source = pubs[i].source;
-            v.muted = pubs[i].muted != 0;
-            v.subscription_allowed = pubs[i].subscription_allowed != 0;
-            v.media_available = pubs[i].media_available != 0;
-            v.source_width = pubs[i].source_width;
-            v.source_height = pubs[i].source_height;
+            const auto& pub = pubs[i].common;
+            v.participant_sid = pubs[i].participant_sid ? pubs[i].participant_sid : "";
+            v.participant_identity = pub.participant_identity ? pub.participant_identity : "";
+            v.participant_name = pub.participant_name ? pub.participant_name : "";
+            v.publication_sid = pub.publication_sid ? pub.publication_sid : "";
+            v.kind = pub.kind;
+            v.source = pub.source;
+            v.muted = pub.muted != 0;
+            v.subscription_allowed = pub.subscription_allowed != 0;
+            v.media_available = pub.media_available != 0;
+            v.source_width = pub.source_width;
+            v.source_height = pub.source_height;
             p->publications.push_back(std::move(v));
         }
     }
@@ -2114,11 +2191,11 @@ napi_value NapiRoomCreate(napi_env env, napi_callback_info info) {
         box->room = room;
         // Register default C++ remote video frame router so XComponent bindings work even
         // before/without JS calling roomSetMediaCallbacks.
-        cohavora_room_media_callbacks default_media{};
+        cohavora_room_media_callbacks_v2 default_media{};
         default_media.struct_size = sizeof(default_media);
         default_media.user_data = box.get();
         default_media.on_remote_video_frame = &OnRemoteVideoFrame;
-        cohavora_room_set_media_callbacks(box->room, &default_media);
+        cohavora_room_set_media_callbacks_v2(box->room, &default_media);
         SetProp(env, out, "room", WrapHandle(
             env, HandleMagic::kRoom, box.release(),
             [](void* p) { static_cast<RoomBox*>(p)->Retire(); }));
@@ -2288,6 +2365,19 @@ napi_value NapiRoomConnectionState(napi_env env, napi_callback_info info) {
     cohavora_room* room = argc >= 1 ? GetRoom(env, argv[0]) : nullptr;
     if (!room) return MakeInt32(env, COHAVORA_CONNECTION_DISCONNECTED);
     return MakeInt32(env, cohavora_room_connection_state(room));
+}
+
+napi_value NapiRoomHasRemoteParticipant(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto* room = argc >= 3 ? GetRoom(env, argv[0]) : nullptr;
+    std::string identity;
+    std::string sid;
+    if (!room || !GetUtf8(env, argv[1], &identity) || !GetUtf8(env, argv[2], &sid) ||
+        identity.find('\0') != std::string::npos || sid.find('\0') != std::string::npos)
+        return MakeBool(env, false);
+    return MakeBool(env, cohavora_room_has_remote_participant_v1(room, identity.c_str(), sid.c_str()) != 0);
 }
 
 napi_value NapiRoomGetParticipants(napi_env env, napi_callback_info info) {
@@ -3420,15 +3510,17 @@ napi_value NapiRoomSetMediaCallbacks(napi_env env, napi_callback_info info) {
 
     if (argc < 2 || IsNullOrUndefined(env, argv[1])) {
         // Keep C++ callback active so XComponent track bindings still render without JS listeners!
-        cohavora_room_media_callbacks cb{};
+        cohavora_room_media_callbacks_v2 cb{};
         cb.struct_size = sizeof(cb);
         cb.user_data = box;
         cb.on_remote_video_frame = &OnRemoteVideoFrame;
-        return MakeInt32(env, cohavora_room_set_media_callbacks(box->room, &cb));
+        cohavora_room_set_remote_voice_activity_callback_v2(box->room, nullptr, nullptr);
+        return MakeInt32(env, cohavora_room_set_media_callbacks_v2(box->room, &cb));
     }
 
     napi_value cbs = argv[1];
-    cohavora_room_media_callbacks cb{};
+    cohavora_room_media_callbacks_v2 cb{};
+    cohavora_remote_voice_activity_v2_fn activity = nullptr;
     cb.struct_size = sizeof(cb);
     cb.user_data = box;
     cb.on_remote_video_frame = &OnRemoteVideoFrame;
@@ -3456,10 +3548,18 @@ napi_value NapiRoomSetMediaCallbacks(napi_env env, napi_callback_info info) {
                                      &box->on_remote_audio, 8)) {
             cb.on_remote_audio_frame = &OnRemoteAudioFrame;
         }
+        if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onRemoteVoiceActivity"),
+                                     "lk_remote_voice", &CallRemoteVoiceActivityJs, nullptr,
+                                     &box->on_remote_voice_activity, 128)) {
+            activity = &OnRemoteVoiceActivity;
+        }
     }
     const bool deliver_audio = GetPropBool(env, cbs, "deliverAudioFramesToJs", true);
     cohavora_room_set_remote_audio_pcm_enabled(box->room, deliver_audio ? 1u : 0u);
-    return MakeInt32(env, cohavora_room_set_media_callbacks(box->room, &cb));
+    const auto status = cohavora_room_set_media_callbacks_v2(box->room, &cb);
+    if (status != COHAVORA_STATUS_OK) return MakeInt32(env, status);
+    return MakeInt32(env, cohavora_room_set_remote_voice_activity_callback_v2(
+        box->room, activity, activity ? box : nullptr));
 }
 
 napi_value NapiRoomSetRemoteAudioPcmEnabled(napi_env env, napi_callback_info info) {
@@ -3475,6 +3575,34 @@ napi_value NapiRoomSetRemoteAudioPcmEnabled(napi_env env, napi_callback_info inf
     return MakeInt32(env, cohavora_room_set_remote_audio_pcm_enabled(room, enabled ? 1u : 0u));
 }
 
+napi_value NapiRoomSetParticipantVolume(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 3) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    cohavora_room* room = GetRoom(env, argv[0]);
+    std::string identity;
+    double volume = 1.0;
+    if (!room || !GetUtf8(env, argv[1], &identity) || identity.empty() || !GetDouble(env, argv[2], &volume)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    return MakeInt32(env, cohavora_room_set_participant_volume(room, identity.c_str(), volume));
+}
+
+napi_value NapiRoomSetParticipantMuted(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 3) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    cohavora_room* room = GetRoom(env, argv[0]);
+    std::string identity;
+    bool muted = false;
+    if (!room || !GetUtf8(env, argv[1], &identity) || identity.empty() || !GetBool(env, argv[2], &muted)) {
+        return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+    }
+    return MakeInt32(env, cohavora_room_set_participant_muted(room, identity.c_str(), muted ? 1u : 0u));
+}
+
 napi_value NapiRoomPublishVideoTrackAsync(napi_env env, napi_callback_info info) {
     size_t argc = 4;
     napi_value argv[4]{};
@@ -3488,8 +3616,14 @@ napi_value NapiRoomPublishVideoTrackAsync(napi_env env, napi_callback_info info)
     std::string track_name;
     std::string video_codec;
     cohavora_video_publish_options opts{};
+    kernel_c_detail::RawVideoPublishLimits limits;
     opts.struct_size = sizeof(opts);
     if (!IsNullOrUndefined(env, argv[2])) {
+        if (!ReadOptionalStrictUint32(env, argv[2], "fps", 0, &limits.fps) ||
+            !ReadOptionalStrictUint32(env, argv[2], "maxBitrateBps", 0, &limits.max_bitrate_bps) ||
+            !limits.valid()) {
+            return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
+        }
         opts.source = GetPropInt32(env, argv[2], "source", COHAVORA_TRACK_SOURCE_CAMERA);
         track_name = GetPropString(env, argv[2], "trackName");
         video_codec = GetPropString(env, argv[2], "videoCodec");
@@ -3514,8 +3648,8 @@ napi_value NapiRoomPublishVideoTrackAsync(napi_env env, napi_callback_info info)
     {
         std::lock_guard<std::mutex> lock(v_box->mutex);
         if (v_box->source) {
-            st = cohavora_room_publish_video_track_async(
-                room, v_box->source, &opts, &OnTrackPublishStatic, ctx);
+            st = kernel_c_detail::PublishVideoTrackAsync(
+                room, v_box->source, &opts, limits, &OnTrackPublishStatic, ctx);
         }
     }
     COHAVORA_OHOS_LOGI(
@@ -3754,7 +3888,7 @@ napi_value NapiRoomConfigureRemoteMediaPlan(napi_env env, napi_callback_info inf
         box->ReleaseRemotePlanCallbacks();
     }
 
-    cohavora_remote_media_callbacks cb{};
+    cohavora_remote_media_callbacks_v2 cb{};
     cb.struct_size = sizeof(cb);
     cb.user_data = box;
     if (argc >= 3 && !IsNullOrUndefined(env, argv[2])) {
@@ -3770,7 +3904,7 @@ napi_value NapiRoomConfigureRemoteMediaPlan(napi_env env, napi_callback_info inf
             cb.on_catalog_changed = &OnCatalogChangedStatic;
         }
     }
-    return MakeInt32(env, cohavora_room_configure_remote_media_plan(box->room, &cfg, &cb));
+    return MakeInt32(env, cohavora_room_configure_remote_media_plan_v2(box->room, &cfg, &cb));
 }
 
 napi_value NapiRoomUpdateRemoteMediaPlanBudget(napi_env env, napi_callback_info info) {
@@ -3894,11 +4028,11 @@ napi_value NapiRoomSetDataCallbacks(napi_env env, napi_callback_info info) {
         box->ReleaseDataCallbacks();
     }
     if (argc < 2 || IsNullOrUndefined(env, argv[1])) {
-        return MakeInt32(env, cohavora_room_set_data_callbacks_v2(box->room, nullptr));
+        return MakeInt32(env, cohavora_room_set_data_callbacks_v3(box->room, nullptr));
     }
 
     napi_value cbs = argv[1];
-    cohavora_room_data_callbacks_v2 data{};
+    cohavora_room_data_callbacks_v3 data{};
     data.struct_size = sizeof(data);
     auto& cb = data.common;
     cb.struct_size = sizeof(cb);
@@ -3913,22 +4047,22 @@ napi_value NapiRoomSetDataCallbacks(napi_env env, napi_callback_info info) {
         if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onRemoteDataTrackPublished"),
                                      "lk_dt_pub", &CallDataTrackPubJs, nullptr,
                                      &box->on_data_track_pub)) {
-            cb.on_remote_data_track_published = &OnRemoteDataTrackPub;
+            data.on_remote_data_track_published = &OnRemoteDataTrackPub;
         }
         if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onRemoteDataTrackUnpublished"),
                                      "lk_dt_unpub", &CallDataTrackUnpubJs, nullptr,
                                      &box->on_data_track_unpub)) {
-            cb.on_remote_data_track_unpublished = &OnRemoteDataTrackUnpub;
+            data.on_remote_data_track_unpublished = &OnRemoteDataTrackUnpub;
         }
         if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onTextStreamReceived"),
                                      "lk_text_rx", &CallTextStreamJs, nullptr,
                                      &box->on_text_stream)) {
-            cb.on_text_stream_received = &OnTextStream;
+            data.on_text_stream_received = &OnTextStream;
         }
         if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onTranscriptionSegment"),
                                      "lk_caption_rx", &CallTranscriptionJs, nullptr,
                                      &box->on_transcription)) {
-            cb.on_transcription_segment = &OnTranscription;
+            data.on_transcription_segment = &OnTranscription;
         }
         if (CreateThreadsafeCallback(env, GetProp(env, cbs, "onSipDtmfReceived"),
                                      "lk_sip_dtmf", &CallSipDtmfJs, nullptr,
@@ -3936,7 +4070,7 @@ napi_value NapiRoomSetDataCallbacks(napi_env env, napi_callback_info info) {
             cb.on_sip_dtmf_received = &OnSipDtmf;
         }
     }
-    return MakeInt32(env, cohavora_room_set_data_callbacks_v2(box->room, &data));
+    return MakeInt32(env, cohavora_room_set_data_callbacks_v3(box->room, &data));
 }
 
 napi_value NapiRoomPublishDtmf(napi_env env, napi_callback_info info) {
@@ -4189,7 +4323,7 @@ napi_value NapiRoomSubscribeDataTrackAsync(napi_env env, napi_callback_info info
         return MakeInt32(env, COHAVORA_STATUS_INTERNAL_ERROR);
     }
 
-    cohavora_remote_data_track_frame_fn frame_cb = nullptr;
+    cohavora_remote_data_track_frame_v2_fn frame_cb = nullptr;
     if (!IsNullOrUndefined(env, argv[3])) {
         if (!CreateThreadsafeCallback(env, argv[3], "lk_dt_frame", &CallRemoteDataTrackFrameJs,
                                       nullptr, &stream_box->on_frame_tsfn)) {
@@ -4199,7 +4333,7 @@ napi_value NapiRoomSubscribeDataTrackAsync(napi_env env, napi_callback_info info
         frame_cb = &OnRemoteDataTrackFrameStatic;
     }
 
-    cohavora_remote_data_track_closed_fn closed_cb = nullptr;
+    cohavora_remote_data_track_closed_v2_fn closed_cb = nullptr;
     if (!IsNullOrUndefined(env, argv[4])) {
         if (!CreateThreadsafeCallback(env, argv[4], "lk_dt_closed", &CallRemoteDataTrackClosedJs,
                                       nullptr, &stream_box->on_closed_tsfn)) {
@@ -4231,7 +4365,7 @@ napi_value NapiRoomSubscribeDataTrackAsync(napi_env env, napi_callback_info info
     }
 
     RegisterPendingCompletion(room_box->pending_completions, sub_ctx);
-    const cohavora_status st = cohavora_room_subscribe_data_track_async(
+    const cohavora_status st = cohavora_room_subscribe_data_track_async_v2(
         room, track_sid.c_str(), &opts, frame_cb, closed_cb, stream_box.get(),
         &OnRemoteDataTrackSubscribeStatic, sub_ctx);
     if (st != COHAVORA_STATUS_OK) {
@@ -4249,6 +4383,22 @@ napi_value NapiRoomSubscribeDataTrackAsync(napi_env env, napi_callback_info info
     return MakeInt32(env, st);
 }
 
+napi_value NapiRemoteDataTrackSubscriptionId(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    const auto box = argc ? UnwrapRemoteDataTrackStreamBox(env, argv[0]) : nullptr;
+    return MakeSubscriptionId(env, box ? box->SubscriptionId(false) : 0);
+}
+
+napi_value NapiRemoteDataTrackIsCurrent(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1]{};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    const auto box = argc ? UnwrapRemoteDataTrackStreamBox(env, argv[0]) : nullptr;
+    return MakeBool(env, box && box->SubscriptionId(true) != 0);
+}
+
 napi_value NapiRemoteDataTrackSetPipelineOptions(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value argv[2]{};
@@ -4256,12 +4406,11 @@ napi_value NapiRemoteDataTrackSetPipelineOptions(napi_env env, napi_callback_inf
     if (argc < 2) return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     auto box = UnwrapRemoteDataTrackStreamBox(env, argv[0]);
     uint32_t max_partial = 0;
-    cohavora_remote_data_track_stream* stream =
-        box ? box->stream.load(std::memory_order_acquire) : nullptr;
-    if (!stream || !GetUint32(env, argv[1], &max_partial)) {
+    if (!box || !GetUint32(env, argv[1], &max_partial)) {
         return MakeInt32(env, COHAVORA_STATUS_INVALID_ARGUMENT);
     }
-    return MakeInt32(env, cohavora_remote_data_track_set_pipeline_options(stream, max_partial));
+    std::lock_guard lock(box->stream_mu);
+    return MakeInt32(env, cohavora_remote_data_track_set_pipeline_options(box->stream.get(), max_partial));
 }
 
 napi_value NapiRemoteDataTrackClose(napi_env env, napi_callback_info info) {
@@ -5140,6 +5289,7 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("roomDisconnectAsync", &NapiRoomDisconnectAsync));
     out.push_back(MakeMethod("roomConnectionState", &NapiRoomConnectionState));
     out.push_back(MakeMethod("roomGetParticipants", &NapiRoomGetParticipants));
+    out.push_back(MakeMethod("roomHasRemoteParticipant", &NapiRoomHasRemoteParticipant));
     out.push_back(MakeMethod("roomGetSid", &NapiRoomGetSid));
     out.push_back(MakeMethod("roomGetMetadata", &NapiRoomGetMetadata));
     out.push_back(MakeMethod("roomGetSessionGeneration", &NapiRoomGetSessionGeneration));
@@ -5175,6 +5325,8 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out) {
 
     out.push_back(MakeMethod("roomSetMediaCallbacks", &NapiRoomSetMediaCallbacks));
     out.push_back(MakeMethod("roomSetRemoteAudioPcmEnabled", &NapiRoomSetRemoteAudioPcmEnabled));
+    out.push_back(MakeMethod("roomSetParticipantVolume", &NapiRoomSetParticipantVolume));
+    out.push_back(MakeMethod("roomSetParticipantMuted", &NapiRoomSetParticipantMuted));
     out.push_back(MakeMethod("roomPublishVideoTrackAsync", &NapiRoomPublishVideoTrackAsync));
     out.push_back(MakeMethod("roomPublishAudioTrackAsync", &NapiRoomPublishAudioTrackAsync));
     out.push_back(MakeMethod("roomUnpublishTrackAsync", &NapiRoomUnpublishTrackAsync));
@@ -5201,6 +5353,8 @@ void RegisterKernelCNapiMethods(std::vector<napi_property_descriptor>& out) {
     out.push_back(MakeMethod("dataTrackUnpublish", &NapiDataTrackUnpublish));
     out.push_back(MakeMethod("dataTrackDestroy", &NapiDataTrackDestroy));
     out.push_back(MakeMethod("roomSubscribeDataTrackAsync", &NapiRoomSubscribeDataTrackAsync));
+    out.push_back(MakeMethod("remoteDataTrackSubscriptionId", &NapiRemoteDataTrackSubscriptionId));
+    out.push_back(MakeMethod("remoteDataTrackIsCurrent", &NapiRemoteDataTrackIsCurrent));
     out.push_back(MakeMethod("remoteDataTrackSetPipelineOptions", &NapiRemoteDataTrackSetPipelineOptions));
     out.push_back(MakeMethod("remoteDataTrackClose", &NapiRemoteDataTrackClose));
     out.push_back(MakeMethod("remoteDataTrackDestroy", &NapiRemoteDataTrackDestroy));
