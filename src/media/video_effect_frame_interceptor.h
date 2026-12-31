@@ -127,9 +127,11 @@ public:
             }
         }
 
-        if (attempted_native && !pipeline_->options().enable_cpu_fallback &&
-            !pipeline_->IsPrivacyShieldRequired()) {
-            return false;
+        if (attempted_native && !pipeline_->options().enable_cpu_fallback) {
+            const auto controller = pipeline_->Controller();
+            if (!controller || !controller->GetConfig().RequiresPortraitSegmentation()) {
+                return false;
+            }
         }
 
         livekit::VideoFrame converted;

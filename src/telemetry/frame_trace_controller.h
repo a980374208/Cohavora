@@ -4,6 +4,7 @@
 #pragma once
 
 #include "e2e_measurement.h"
+#include "frame_trace_snapshot.h"
 #include "presentation_feedback.h"
 #include "sampled_frame_trace.h"
 
@@ -39,7 +40,6 @@ inline constexpr std::size_t kMaxFrameTraceCompletedPerTrack = 64;
 inline constexpr std::size_t kMaxFrameTracePendingClockPerPeer = 16;
 inline constexpr std::size_t kMaxFrameTraceScratch = 128;
 inline constexpr std::size_t kMaxFrameTracePendingPresent = 16;
-inline constexpr std::size_t kMaxFrameTraceDropsPerTrack = 16;
 inline constexpr std::size_t kMaxFrameTraceTxFramesPerPacket = 32;
 inline constexpr std::int64_t kFrameTraceInFlightTimeoutUs = 3'000'000;
 inline constexpr std::int64_t kFrameTracePresentationWaitUs = 250'000;
@@ -462,18 +462,16 @@ public:
         tx_encoded_scratch_.Clear();
         tx_pkt_scratch_.Clear();
         rx_pkt_scratch_.Clear();
-        rx_decode_scratch_.Clear();
-        rx_decoded_scratch_.Clear();
         pending_present_.Clear();
         peers_.clear();
         local_salt_to_track_.clear();
         local_tracks_.clear();
         known_rx_bindings_.clear();
-        known_track_owner_.clear();
+        active_tracks_.clear();
         tracked_rx_tracks_.clear();
         tracks_.clear();
-        track_ssrc_.clear();
-        pending_tx_drops_.clear();
+        retained_tracks_.clear();
+        tracks_total_ = 0;
         session_enable_packet_trailer_ = false;
         connected_ = false;
         wire_generation_ = 0;
@@ -489,17 +487,22 @@ public:
         RecomputeSelectionAndGate();
     }
 
-    void UpdateTopology(const FrameTraceTopology& topo, std::int64_t now_us) {
-        const bool newly_connected = topo.connected && !connected_;
-        session_enable_packet_trailer_ = topo.session_enable_packet_trailer;
-        connected_ = topo.connected;
-        wire_generation_ = topo.generation;
+    // Room may receive a valid batch or presentation before the first 250 ms topology tick.
+    void SetConnection(bool connected, std::uint64_t generation, std::int64_t now_us) noexcept {
+        const bool newly_connected = connected && !connected_;
+        connected_ = connected;
+        wire_generation_ = generation;
         if (newly_connected) {
             started_session_us_ = now_us;
             last_cap_sent_us_ = 0;
             cap_discovery_until_us_ = now_us + kFrameTraceCapDiscoveryWindowUs;
             last_tx_flush_us_ = now_us;
         }
+    }
+
+    void UpdateTopology(const FrameTraceTopology& topo, std::int64_t now_us) {
+        session_enable_packet_trailer_ = topo.session_enable_packet_trailer;
+        SetConnection(topo.connected, topo.generation, now_us);
 
         local_salt_to_track_.clear();
         local_tracks_.clear();
@@ -541,34 +544,20 @@ public:
             }
         }
 
-        known_rx_bindings_.clear();
-        known_track_owner_.clear();
-        std::unordered_set<std::string> present_remote_tracks;
-        for (const auto& rt : topo.remote_tracks) {
-            if (!IsValidFrameTraceTrackSid(rt.track_sid) || rt.participant_sid.empty()) {
-                continue;
-            }
-            known_track_owner_[rt.track_sid] = rt.participant_sid;
-            if (rt.binding_serial != 0) {
-                known_rx_bindings_[rt.binding_serial] = BindingTarget{rt.track_sid, rt.participant_sid};
-            }
-            present_remote_tracks.insert(rt.track_sid);
-            auto& ts = tracks_[rt.track_sid];
-            ts.participant_sid = rt.participant_sid;
-            if (rt.on_frame_count > ts.last_on_frame_count &&
-                now_us - started_session_us_ >= kFrameTraceStripWarmupUs) {
-                ts.frames_seen_after_warmup += (rt.on_frame_count - ts.last_on_frame_count);
-            }
-            ts.last_on_frame_count = rt.on_frame_count;
-        }
-        for (auto it = track_ssrc_.begin(); it != track_ssrc_.end();) {
-            if (!present_remote_tracks.contains(it->first)) {
-                it = track_ssrc_.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        std::erase_if(in_flight_tx_, [&](const auto& entry) {
+            const auto salt = static_cast<std::uint8_t>(entry.first >> 24);
+            const auto it = local_salt_to_track_.find(salt);
+            return it == local_salt_to_track_.end() || it->second != entry.second.track_sid;
+        });
 
+        // Keep light topology entries for automatic selection. Only admitted tracks own samples.
+        for (auto& [_, track] : active_tracks_) {
+            track.present = false;
+        }
+        for (const auto& rt : topo.remote_tracks) {
+            ObserveTrack(rt, now_us);
+        }
+        std::erase_if(active_tracks_, [](const auto& entry) { return !entry.second.present; });
         RecomputeSelectionAndGate();
     }
 
@@ -599,13 +588,13 @@ public:
         std::vector<std::uint32_t> out;
         out.reserve(tracked_rx_tracks_.size());
         for (const auto& sid : tracked_rx_tracks_) {
-            const auto it = track_ssrc_.find(sid);
-            if (it == track_ssrc_.end() || it->second == 0) {
+            const auto it = tracks_.find(sid);
+            if (it == tracks_.end() || it->second.ssrc == 0) {
                 // Keep global capture unfiltered until every tracked track has learned its SSRC.
                 return {};
             }
-            if (std::find(out.begin(), out.end(), it->second) == out.end()) {
-                out.push_back(it->second);
+            if (std::find(out.begin(), out.end(), it->second.ssrc) == out.end()) {
+                out.push_back(it->second.ssrc);
             }
         }
         return out;
@@ -651,11 +640,6 @@ public:
                 if (ev.aux == static_cast<std::uint32_t>(sampled::DropReason::CaptureOverwritten) &&
                     track_it != local_salt_to_track_.end()) {
                     ++counters_.tx_dropped_capture_overwrite;
-                    auto& drops = pending_tx_drops_[track_it->second];
-                    while (drops.size() >= kMaxFrameTraceDropsPerTrack) {
-                        drops.pop_front();
-                    }
-                    drops.push_back(PendingDrop{ev.key, ev.aux});
                     in_flight_tx_.erase(ev.key);
                 }
                 break;
@@ -707,18 +691,36 @@ public:
                 }
                 ++counters_.rx_trailers_seen;
                 if (auto* rx = EnsureRxFrame(ev.key, now_us)) {
+                    if (rx->trailer_in_us != 0) {
+                        rx->decode_ambiguous = true;
+                        break;
+                    }
                     rx->inbound_rtp = ev.aux;
                     rx->rx_ssrc = ev.stream;
                     rx->trailer_in_us = ev.us;
+                    rx->trailer_epoch = ev.epoch;
                 }
                 break;
             }
-            case sampled::Point::Decode: {
-                rx_decode_scratch_.Put(ev.key, RxDecodeEntry{ev.us, ev.layer, now_us}, now_us);
-                break;
-            }
+            case sampled::Point::Decode:
             case sampled::Point::Decoded: {
-                rx_decoded_scratch_.Put(ev.key, RxDecodedEntry{ev.us, now_us}, now_us);
+                // Transformer emits TrailerIn before decode. A detached, dropped or
+                // unidentifiable frame cannot be reconstructed from an RTP timestamp.
+                const auto it = in_flight_rx_.find(ev.aux);
+                if (!ev.aux || !ev.stream || it == in_flight_rx_.end()) break;
+                auto& rx = it->second;
+                if (rx.trailer_epoch != ev.epoch || !rx.trailer_in_us ||
+                    rx.rx_ssrc != ev.stream || rx.inbound_rtp != ev.key ||
+                    ev.us < rx.trailer_in_us || rx.decode_ambiguous) break;
+                if (ev.point == sampled::Point::Decode && !rx.decode_us) {
+                    rx.decode_us = ev.us;
+                    rx.rx_layer = ev.layer;
+                } else if (ev.point == sampled::Point::Decoded && rx.decode_us &&
+                           ev.us >= rx.decode_us && !rx.decoded_us) {
+                    rx.decoded_us = ev.us;
+                } else {
+                    rx.decode_ambiguous = true;
+                }
                 break;
             }
             case sampled::Point::Sink: {
@@ -727,18 +729,23 @@ public:
                     break;
                 }
                 if (auto* rx = EnsureRxFrame(ev.key, now_us)) {
-                    if (rx->inbound_rtp == 0 && ev.aux != 0) {
+                    if (!rx->track_sid.empty() && rx->track_sid != bind_it->second.track_sid) {
+                        break;
+                    }
+                    if (rx->trailer_in_us && (rx->inbound_rtp != ev.aux || rx->trailer_epoch != ev.epoch)) {
+                        rx->decode_ambiguous = true;
+                    }
+                    if (!rx->trailer_in_us && ev.aux != 0) {
                         rx->inbound_rtp = ev.aux;
                     }
                     rx->sink_us = ev.us;
                     rx->binding_serial = ev.stream;
                     rx->track_sid = bind_it->second.track_sid;
                     rx->participant_sid = bind_it->second.participant_sid;
+                    auto& ts = tracks_.at(rx->track_sid);
                     if (rx->rx_ssrc != 0) {
-                        track_ssrc_[rx->track_sid] = rx->rx_ssrc;
+                        ts.ssrc = rx->rx_ssrc;
                     }
-                    auto& ts = tracks_[rx->track_sid];
-                    ts.participant_sid = rx->participant_sid;
                     ts.consecutive_missing_trailer = 0;
                     ts.trailer_stripped = false;
                     ++ts.rx_trailers_matched;
@@ -747,7 +754,9 @@ public:
             }
             case sampled::Point::Submitted: {
                 if (auto it = in_flight_rx_.find(ev.key); it != in_flight_rx_.end()) {
-                    if (ev.stream == 0 || known_rx_bindings_.contains(ev.stream)) {
+                    const auto binding = known_rx_bindings_.find(ev.stream);
+                    if (ev.stream == 0 || (binding != known_rx_bindings_.end() &&
+                            (it->second.track_sid.empty() || binding->second.track_sid == it->second.track_sid))) {
                         if (it->second.submitted_us == 0) {
                             it->second.submitted_us = ev.us;
                         }
@@ -785,13 +794,19 @@ public:
         }
     }
 
-    bool RecordExternalPresentation(const FramePresentationReport& report, std::int64_t now_us) {
+    using BindingLookup = std::function<std::optional<FrameTraceRemoteTrackInfo>(const std::string&)>;
+
+    bool RecordExternalPresentation(const FramePresentationReport& report, std::int64_t now_us,
+                                    const BindingLookup& lookup = {}) {
         if (config_.mode == FrameTraceMode::Off || !connected_ || report.frame_id == 0) {
             return false;
         }
-        if (auto it = in_flight_rx_.find(report.frame_id); it != in_flight_rx_.end()) {
-            if (!report.track_sid.empty() && !it->second.track_sid.empty() &&
-                report.track_sid != it->second.track_sid) {
+        if (!report.track_sid.empty() && !AdmitTrack(report.track_sid, {}, now_us, lookup)) {
+            return false;
+        }
+        if (auto it = in_flight_rx_.find(report.frame_id); it != in_flight_rx_.end() &&
+                (report.track_sid.empty() || !it->second.track_sid.empty())) {
+            if (!report.track_sid.empty() && report.track_sid != it->second.track_sid) {
                 return false;
             }
             ApplyPresentationToRx(it->second, report);
@@ -807,7 +822,8 @@ public:
             const std::string& sender_identity,
             std::string_view payload,
             std::int64_t now_us,
-            const std::function<std::int64_t()>& clock_now = {}) {
+            const std::function<std::int64_t()>& clock_now = {},
+            const BindingLookup& lookup = {}) {
         if (config_.mode == FrameTraceMode::Off || !connected_ || sender_sid.empty() ||
             payload.empty() || payload.size() > kMaxFrameTraceWireBytes) {
             return std::nullopt;
@@ -834,6 +850,14 @@ public:
             return std::nullopt;
         }
 
+        // A late batch must not recreate a departed peer, advance its sequence or revive a track.
+        std::string track_sid;
+        if (kind == "tx") {
+            track_sid = frame_trace::ReadStringField(doc, "t");
+            if (!AdmitTrack(track_sid, sender_sid, now_us, lookup)) {
+                return std::nullopt;
+            }
+        }
         auto& peer = peers_[sender_sid];
         if (peer.participant_sid.empty()) {
             peer.participant_sid = sender_sid;
@@ -936,18 +960,9 @@ public:
             if (seq <= peer.last_tx_seq) {
                 return std::nullopt;
             }
-            const auto track_it = doc.find("t");
             const auto frames_it = doc.find("f");
-            if (track_it == doc.end() || !track_it->is_string() ||
-                frames_it == doc.end() || !frames_it->is_array()) {
-                return std::nullopt;
-            }
-            const auto track_sid = track_it->get<std::string>();
-            if (!IsValidFrameTraceTrackSid(track_sid) || frames_it->size() > kMaxFrameTraceTxFramesPerPacket) {
-                return std::nullopt;
-            }
-            if (const auto owner_it = known_track_owner_.find(track_sid);
-                owner_it != known_track_owner_.end() && owner_it->second != sender_sid) {
+            if (frames_it == doc.end() || !frames_it->is_array() ||
+                frames_it->size() > kMaxFrameTraceTxFramesPerPacket) {
                 return std::nullopt;
             }
             peer.last_tx_seq = seq;
@@ -1007,13 +1022,9 @@ public:
 
     void OnParticipantDisconnected(const std::string& participant_sid) {
         peers_.erase(participant_sid);
-        for (auto it = in_flight_rx_.begin(); it != in_flight_rx_.end();) {
-            if (it->second.participant_sid == participant_sid) {
-                it = in_flight_rx_.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        std::erase_if(active_tracks_, [&](const auto& entry) {
+            return entry.second.participant_sid == participant_sid;
+        });
         RecomputeSelectionAndGate();
     }
 
@@ -1060,8 +1071,8 @@ public:
             // Drive per-peer clock calibration only for peers owning tracked remote tracks.
             std::unordered_set<std::string> tracked_owners;
             for (const auto& track_sid : tracked_rx_tracks_) {
-                if (const auto it = known_track_owner_.find(track_sid); it != known_track_owner_.end()) {
-                    tracked_owners.insert(it->second);
+                if (const auto it = active_tracks_.find(track_sid); it != active_tracks_.end()) {
+                    tracked_owners.insert(it->second.participant_sid);
                 }
             }
             for (const auto& peer_sid : tracked_owners) {
@@ -1139,7 +1150,28 @@ public:
         };
 
         nlohmann::json peers_json = nlohmann::json::object();
+        std::vector<const PeerState*> peers;
         for (const auto& [sid, peer] : peers_) {
+            if (frame_trace::IsSafeOpaqueSid(sid)) {
+                peers.push_back(&peer);
+            }
+        }
+        const auto peer_count = (std::min)(frame_trace::kMaxPeers, peers.size());
+        std::unordered_set<std::string> preferred_peers;
+        for (const auto& sid : retained_tracks_) {
+            preferred_peers.insert(tracks_.at(sid).participant_sid);
+        }
+        std::partial_sort(peers.begin(), peers.begin() + peer_count, peers.end(),
+            [&](const PeerState* a, const PeerState* b) {
+                const bool ap = preferred_peers.contains(a->participant_sid);
+                const bool bp = preferred_peers.contains(b->participant_sid);
+                return ap != bp ? ap : a->participant_sid < b->participant_sid;
+            });
+        out["peersTotal"] = peers_.size();
+        out["peersOmitted"] = peers_.size() - peer_count;
+        for (std::size_t i = 0; i < peer_count; ++i) {
+            const auto& peer = *peers[i];
+            const auto& sid = peer.participant_sid;
             const auto mapping = peer.calibrator.Evaluate(now_us);
             peers_json[sid] = {
                 {"capKnown", peer.cap_seen},
@@ -1155,7 +1187,8 @@ public:
         out["peers"] = std::move(peers_json);
 
         nlohmann::json tracks_json = nlohmann::json::object();
-        for (const auto& [sid, ts] : tracks_) {
+        for (const auto& sid : retained_tracks_) {
+            const auto& ts = tracks_.at(sid);
             const bool is_tracked =
                 std::find(tracked_rx_tracks_.begin(), tracked_rx_tracks_.end(), sid) !=
                 tracked_rx_tracks_.end();
@@ -1189,7 +1222,8 @@ public:
                 };
             }
             tracks_json[sid] = {
-                {"participantSid", ts.participant_sid},
+                {"participantSid", frame_trace::IsSafeOpaqueSid(ts.participant_sid) ? ts.participant_sid : ""},
+                {"active", ts.active},
                 {"tracked", is_tracked},
                 {"trailerStripped", ts.trailer_stripped},
                 {"rxTrailersMatched", ts.rx_trailers_matched},
@@ -1208,7 +1242,8 @@ public:
             "gpu_execution",
             "display_photons",
         };
-        return out.dump();
+        out["tracksTotal"] = tracks_total_;
+        return frame_trace::SerializeBoundedSnapshot(out, retained_tracks_);
     }
 
 private:
@@ -1240,11 +1275,16 @@ private:
         }
 
         void PruneOlderThan(std::int64_t now_us, std::int64_t ttl_us) {
+            EraseIf([&](const Value& value) { return now_us - value.seen_at_us >= ttl_us; });
+        }
+
+        template<class Predicate>
+        void EraseIf(Predicate remove) {
             for (auto it = order_.begin(); it != order_.end();) {
                 const auto map_it = entries_.find(*it);
                 if (map_it == entries_.end()) {
                     it = order_.erase(it);
-                } else if (now_us - map_it->second.seen_at_us >= ttl_us) {
+                } else if (remove(map_it->second)) {
                     entries_.erase(map_it);
                     it = order_.erase(it);
                 } else {
@@ -1283,25 +1323,9 @@ private:
         std::int64_t seen_at_us = 0;
     };
 
-    struct RxDecodeEntry {
-        std::int64_t us = 0;
-        std::uint8_t layer = sampled::kNoLayer;
-        std::int64_t seen_at_us = 0;
-    };
-
-    struct RxDecodedEntry {
-        std::int64_t us = 0;
-        std::int64_t seen_at_us = 0;
-    };
-
     struct PendingPresentEntry {
         FramePresentationReport report;
         std::int64_t seen_at_us = 0;
-    };
-
-    struct PendingDrop {
-        std::uint32_t frame_id = 0;
-        std::uint32_t reason = 0;
     };
 
     struct InFlightTxFrame {
@@ -1343,6 +1367,8 @@ private:
         std::int64_t last_pkt_in_us = 0;
         std::uint32_t rx_pkt_count = 0;
         std::int64_t trailer_in_us = 0;
+        std::uint16_t trailer_epoch = 0;
+        bool decode_ambiguous = false;
         std::int64_t decode_us = 0;
         std::int64_t decoded_us = 0;
         std::uint8_t rx_layer = sampled::kNoLayer;
@@ -1425,10 +1451,21 @@ private:
         std::string participant_sid;
     };
 
+    struct ActiveTrack {
+        std::string participant_sid;
+        std::uint32_t binding_serial = 0;
+        std::int64_t last_activity_us = 0;
+        std::uint64_t on_frame_count = 0;
+        bool frames_after_warmup = false;
+        bool present = false;
+    };
+
     struct TrackRuntimeState {
         std::string participant_sid;
-        std::uint64_t last_on_frame_count = 0;
-        std::uint64_t frames_seen_after_warmup = 0;
+        std::uint32_t binding_serial = 0;
+        std::int64_t last_activity_us = 0;
+        std::uint32_t ssrc = 0;
+        bool active = false;
         std::uint64_t rx_trailers_matched = 0;
         std::uint32_t consecutive_missing_trailer = 0;
         bool trailer_stripped = false;
@@ -1629,13 +1666,137 @@ private:
         return pkt;
     }
 
+    bool ObserveTrack(const FrameTraceRemoteTrackInfo& info, std::int64_t now_us) {
+        if (!IsValidFrameTraceTrackSid(info.track_sid) || info.participant_sid.empty()) {
+            return false;
+        }
+        auto& track = active_tracks_[info.track_sid];
+        const bool changed = track.participant_sid != info.participant_sid ||
+                             track.binding_serial != info.binding_serial;
+        if (changed) {
+            track = ActiveTrack{info.participant_sid, info.binding_serial, now_us};
+            ++tracks_total_;
+        }
+        track.present = true;
+        if (info.on_frame_count > track.on_frame_count) {
+            track.last_activity_us = now_us;
+            if (now_us - started_session_us_ >= kFrameTraceStripWarmupUs) {
+                track.frames_after_warmup = true;
+            }
+        }
+        track.on_frame_count = info.on_frame_count;
+        return changed;
+    }
+
+    bool AdmitTrack(const std::string& sid, std::string_view owner, std::int64_t now_us,
+                    const BindingLookup& lookup) {
+        if (!IsValidFrameTraceTrackSid(sid)) return false;
+        if (lookup) {
+            const auto current = lookup(sid);
+            if (!current || current->track_sid != sid || current->participant_sid.empty() ||
+                (!owner.empty() && current->participant_sid != owner)) {
+                return false;
+            }
+            if (ObserveTrack(*current, now_us)) {
+                RecomputeSelectionAndGate();
+            }
+        }
+        const auto it = tracks_.find(sid);
+        return it != tracks_.end() && it->second.active &&
+               (owner.empty() || it->second.participant_sid == owner);
+    }
+
+    void RetainTrackHistory() {
+        struct Candidate {
+            const std::string* sid;
+            int priority;
+            std::int64_t last_activity_us;
+        };
+        std::vector<Candidate> candidates;
+        candidates.reserve(active_tracks_.size() + tracks_.size());
+        const auto add = [&](const std::string& sid, bool active, std::int64_t last_activity_us) {
+            const auto contains = [&](const auto& list) {
+                return std::find(list.begin(), list.end(), sid) != list.end();
+            };
+            const int priority = contains(config_.target_track_sids) ? 3 :
+                                 contains(tracked_rx_tracks_) ? 2 : active ? 1 : 0;
+            candidates.push_back({&sid, priority, last_activity_us});
+        };
+        for (const auto& [sid, track] : active_tracks_) {
+            add(sid, true, track.last_activity_us);
+        }
+        for (const auto& [sid, ts] : tracks_) {
+            if (!active_tracks_.contains(sid)) {
+                add(sid, false, ts.last_activity_us);
+            }
+        }
+        const auto count = (std::min)(frame_trace::kMaxTracks, candidates.size());
+        std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(),
+            [](const Candidate& a, const Candidate& b) {
+                if (a.priority != b.priority) return a.priority > b.priority;
+                if (a.last_activity_us != b.last_activity_us) return a.last_activity_us > b.last_activity_us;
+                return *a.sid < *b.sid;
+            });
+        retained_tracks_.clear();
+        for (std::size_t i = 0; i < count; ++i) {
+            retained_tracks_.push_back(*candidates[i].sid);
+        }
+
+        // Invalidate the previous binding before reusing a SID. Anonymous receipts cannot
+        // safely cross that boundary, even if the recorder later reuses the same token.
+        known_rx_bindings_.clear();
+        for (auto it = tracks_.begin(); it != tracks_.end();) {
+            const auto& sid = it->first;
+            auto& ts = it->second;
+            const auto current = active_tracks_.find(sid);
+            const bool keep = std::find(retained_tracks_.begin(), retained_tracks_.end(), sid) !=
+                              retained_tracks_.end();
+            const bool retired = current == active_tracks_.end() ||
+                ts.participant_sid != current->second.participant_sid ||
+                ts.binding_serial != current->second.binding_serial;
+            if (ts.active && (!keep || retired)) {
+                ts.active = false;
+                std::erase_if(in_flight_rx_, [&](const auto& frame) {
+                    return (retired && frame.second.track_sid.empty()) || frame.second.track_sid == sid;
+                });
+                pending_present_.EraseIf([&](const PendingPresentEntry& pending) {
+                    return (retired && pending.report.track_sid.empty()) || pending.report.track_sid == sid;
+                });
+            }
+            if (!keep) {
+                it = tracks_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (const auto& sid : retained_tracks_) {
+            const auto current = active_tracks_.find(sid);
+            if (current == active_tracks_.end()) {
+                continue;
+            }
+            const auto& track = current->second;
+            auto [it, inserted] = tracks_.try_emplace(sid);
+            auto& ts = it->second;
+            if (!inserted && !ts.active) {
+                ts = TrackRuntimeState{};
+            }
+            ts.active = true;
+            ts.last_activity_us = track.last_activity_us;
+            ts.participant_sid = track.participant_sid;
+            ts.binding_serial = track.binding_serial;
+            if (track.binding_serial != 0) {
+                known_rx_bindings_[track.binding_serial] = BindingTarget{sid, track.participant_sid};
+            }
+        }
+    }
+
     void RecomputeSelectionAndGate() {
         tracked_rx_tracks_.clear();
         const std::size_t max_targets =
             (config_.mode == FrameTraceMode::Diagnostic) ? 1u : kMaxFrameTraceTargetTracks;
         if (!config_.target_track_sids.empty()) {
             for (const auto& sid : config_.target_track_sids) {
-                if (known_track_owner_.contains(sid)) {
+                if (active_tracks_.contains(sid)) {
                     tracked_rx_tracks_.push_back(sid);
                     if (tracked_rx_tracks_.size() >= max_targets) {
                         break;
@@ -1644,8 +1805,8 @@ private:
             }
         } else {
             std::vector<std::string> candidate_sids;
-            for (const auto& [sid, owner_sid] : known_track_owner_) {
-                if (const auto pit = peers_.find(owner_sid);
+            for (const auto& [sid, track] : active_tracks_) {
+                if (const auto pit = peers_.find(track.participant_sid);
                     pit != peers_.end() && pit->second.cap.ft) {
                     candidate_sids.push_back(sid);
                 }
@@ -1659,6 +1820,7 @@ private:
             }
         }
 
+        RetainTrackHistory();
         if (config_.mode == FrameTraceMode::Off) {
             trailer_gate_ = FrameTraceTrailerGate::Disabled;
             return;
@@ -1700,8 +1862,6 @@ private:
         tx_encoded_scratch_.PruneOlderThan(now_us, kFrameTraceInFlightTimeoutUs);
         tx_pkt_scratch_.PruneOlderThan(now_us, kFrameTraceInFlightTimeoutUs);
         rx_pkt_scratch_.PruneOlderThan(now_us, kFrameTraceInFlightTimeoutUs);
-        rx_decode_scratch_.PruneOlderThan(now_us, kFrameTraceInFlightTimeoutUs);
-        rx_decoded_scratch_.PruneOlderThan(now_us, kFrameTraceInFlightTimeoutUs);
         pending_present_.PruneOlderThan(now_us, kFrameTracePendingPresentTtlUs);
         for (auto& [_, peer] : peers_) {
             for (auto it = peer.pending_clocks.begin(); it != peer.pending_clocks.end();) {
@@ -1831,22 +1991,10 @@ private:
                         rx.rx_pkt_count = pkt->count;
                     }
                 }
-                if (rx.decode_us == 0) {
-                    if (const auto* dec = rx_decode_scratch_.Find(rx.inbound_rtp)) {
-                        rx.decode_us = dec->us;
-                        rx.rx_layer = dec->layer;
-                    }
-                }
-                if (rx.decoded_us == 0) {
-                    if (const auto* decd = rx_decoded_scratch_.Find(rx.inbound_rtp)) {
-                        rx.decoded_us = decd->us;
-                    }
-                }
             }
             if (rx.presentation_status == PresentationStatus::Pending) {
                 if (const auto* pend = pending_present_.Find(token)) {
-                    if (pend->report.track_sid.empty() || rx.track_sid.empty() ||
-                        pend->report.track_sid == rx.track_sid) {
+                    if (pend->report.track_sid.empty() || pend->report.track_sid == rx.track_sid) {
                         ApplyPresentationToRx(rx, pend->report);
                     }
                 }
@@ -1873,8 +2021,8 @@ private:
                     ++counters_.rx_missing_trailer;
                     if (!rx.track_sid.empty() &&
                         now_us - started_session_us_ >= kFrameTraceStripWarmupUs) {
-                        auto& ts = tracks_[rx.track_sid];
-                        if (ts.frames_seen_after_warmup > 0) {
+                        auto& ts = tracks_.at(rx.track_sid);
+                        if (active_tracks_.at(rx.track_sid).frames_after_warmup) {
                             ++ts.consecutive_missing_trailer;
                             if (ts.consecutive_missing_trailer >= kFrameTraceStripMissThreshold) {
                                 ts.trailer_stripped = true;
@@ -1910,9 +2058,11 @@ private:
 
         sample.rx_span_us = DiffNonNeg(rx.first_pkt_in_us, rx.last_pkt_in_us);
         sample.last_rtp_to_trailer_us = DiffNonNeg(rx.last_pkt_in_us, rx.trailer_in_us);
-        sample.trailer_to_decode_us = DiffNonNeg(rx.trailer_in_us, rx.decode_us);
-        sample.decode_us = DiffNonNeg(rx.decode_us, rx.decoded_us);
-        sample.decode_delivery_us = DiffNonNeg(rx.decoded_us, rx.sink_us);
+        if (!rx.decode_ambiguous && rx.decoded_us && rx.binding_serial != 0) {
+            sample.trailer_to_decode_us = DiffNonNeg(rx.trailer_in_us, rx.decode_us);
+            sample.decode_us = DiffNonNeg(rx.decode_us, rx.decoded_us);
+            sample.decode_delivery_us = DiffNonNeg(rx.decoded_us, rx.sink_us);
+        }
         sample.render_queue_us = DiffNonNeg(rx.sink_us, rx.submitted_us);
         sample.rx_trailer_to_submit_us = DiffNonNeg(rx.trailer_in_us, rx.submitted_us);
 
@@ -1953,10 +2103,7 @@ private:
             }
         }
 
-        auto& ts = tracks_[rx.track_sid];
-        if (!rx.participant_sid.empty()) {
-            ts.participant_sid = rx.participant_sid;
-        }
+        auto& ts = tracks_.at(rx.track_sid);
         const auto st_idx = static_cast<std::size_t>(rx.presentation_status);
         if (st_idx < ts.presentation_counts.size()) {
             ++ts.presentation_counts[st_idx];
@@ -1990,11 +2137,11 @@ private:
     std::unordered_map<std::string, FrameTraceLocalTrackInfo> local_tracks_;
     std::unordered_map<std::string, PeerState> peers_;
     std::unordered_map<std::uint32_t, BindingTarget> known_rx_bindings_;
-    std::unordered_map<std::string, std::string> known_track_owner_;
+    std::unordered_map<std::string, ActiveTrack> active_tracks_;
     std::vector<std::string> tracked_rx_tracks_;
-    std::unordered_map<std::string, std::uint32_t> track_ssrc_;
     std::unordered_map<std::string, TrackRuntimeState> tracks_;
-    std::unordered_map<std::string, std::deque<PendingDrop>> pending_tx_drops_;
+    std::vector<std::string> retained_tracks_;
+    std::uint64_t tracks_total_ = 0;
 
     std::unordered_map<std::uint32_t, InFlightTxFrame> in_flight_tx_;
     std::unordered_map<std::uint32_t, InFlightRxFrame> in_flight_rx_;
@@ -2002,8 +2149,6 @@ private:
     BoundedFifoMap<std::uint32_t, TxEncodedEntry, kMaxFrameTraceScratch> tx_encoded_scratch_;
     BoundedFifoMap<std::uint64_t, PacketTimingEntry, kMaxFrameTraceScratch> tx_pkt_scratch_;
     BoundedFifoMap<std::uint64_t, PacketTimingEntry, kMaxFrameTraceScratch> rx_pkt_scratch_;
-    BoundedFifoMap<std::uint32_t, RxDecodeEntry, kMaxFrameTraceScratch> rx_decode_scratch_;
-    BoundedFifoMap<std::uint32_t, RxDecodedEntry, kMaxFrameTraceScratch> rx_decoded_scratch_;
     BoundedFifoMap<std::uint32_t, PendingPresentEntry, kMaxFrameTracePendingPresent> pending_present_;
 };
 

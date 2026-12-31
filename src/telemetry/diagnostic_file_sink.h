@@ -75,7 +75,7 @@ private:
     bool BindQuotaIdentity() noexcept;
     bool LockQuota() noexcept;
     void UnlockQuota() noexcept;
-    std::string Serialize(const Event& event) const;
+    std::string Serialize(const Event& event, std::uint64_t write_sequence) const;
 
     std::filesystem::path root_;
     std::filesystem::path run_directory_;
@@ -86,6 +86,9 @@ private:
     bool valid_run_id_ = false;
     std::uint32_t segment_index_ = 0;
     std::uint64_t segment_bytes_ = 0;
+    // Writer-local order across segments. Reservations can leave gaps
+    // after a partial write. This is not a business event watermark.
+    std::uint64_t write_sequence_ = 0;
     std::uint64_t last_written_sequence_ = 0;
     std::uint64_t last_committed_sequence_ = 0;
     FailureReason failure_reason_ = FailureReason::Unknown;

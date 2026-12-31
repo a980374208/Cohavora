@@ -117,7 +117,7 @@ if((NOT DEFINED CMAKE_TOOLCHAIN_FILE OR CMAKE_TOOLCHAIN_FILE STREQUAL "")
     unset(cohavora_vcpkg_root)
 endif()
 
-project(Cohavora VERSION 1.0.1
+project(Cohavora VERSION 1.1.0
     DESCRIPTION "Cohavora - Open-source Audio and Video Meeting Client"
     LANGUAGES C CXX)
 set(COHAVORA_DISPLAY_NAME "Cohavora · 开源音视频会议客户端")
@@ -157,6 +157,8 @@ else()
 endif()
 option(COHAVORA_BUILD_MEETING_APP
     "Build the Qt meeting application" ${cohavora_meeting_app_default})
+
+include(cmake/CohavoraKernelBridgeOptions.cmake)
 
 set(_cohavora_debug_options_default ON)
 if(NOT CMAKE_CONFIGURATION_TYPES

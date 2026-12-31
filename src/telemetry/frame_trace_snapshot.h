@@ -252,6 +252,28 @@ inline std::string ReadStringField(
     return it->get<std::string>();
 }
 
+// All non-track fields are bounded (including at most 64 validated peer SIDs).
+// Drop whole records from the lowest priority end, never bytes from a JSON string.
+inline std::string SerializeBoundedSnapshot(
+        nlohmann::json& out, const std::vector<std::string>& ordered_tracks) {
+    auto& tracks = out.at("tracks");
+    const auto total = (std::max)(ReadUnsigned(out, "tracksTotal"),
+                                  static_cast<std::uint64_t>(tracks.size()));
+    out["tracksTotal"] = total;
+    std::size_t kept = ordered_tracks.size();
+    for (;;) {
+        out["tracksOmitted"] = total - tracks.size();
+        auto bytes = out.dump();
+        if (bytes.size() <= kMaxSnapshotJsonBytes) {
+            return bytes;
+        }
+        if (kept == 0) {
+            return {};
+        }
+        tracks.erase(ordered_tracks[--kept]);
+    }
+}
+
 /// Reconstructs a strictly positive-schema sanitized FrameTrace JSON object.
 /// Returns nullptr if `raw` is empty, oversized, malformed, or omits/corrupts `mode`.
 inline nlohmann::json SanitizeFrameTraceSnapshotJson(std::string_view raw) {
@@ -295,6 +317,7 @@ inline nlohmann::json SanitizeFrameTraceSnapshotJson(std::string_view raw) {
     }
     out["counters"] = std::move(counters);
 
+    auto peer_count = ReadUnsigned(parsed, "peersTotal");
     nlohmann::json peers_out = nlohmann::json::object();
     if (const auto peers_it = parsed.find("peers");
         peers_it != parsed.end() && peers_it->is_object()) {
@@ -305,6 +328,7 @@ inline nlohmann::json SanitizeFrameTraceSnapshotJson(std::string_view raw) {
                 sids.push_back(it.key());
             }
         }
+        peer_count = (std::max)(peer_count, static_cast<std::uint64_t>(sids.size()));
         std::sort(sids.begin(), sids.end());
         if (sids.size() > kMaxPeers) {
             sids.resize(kMaxPeers);
@@ -323,8 +347,11 @@ inline nlohmann::json SanitizeFrameTraceSnapshotJson(std::string_view raw) {
             };
         }
     }
+    out["peersTotal"] = peer_count;
+    out["peersOmitted"] = peer_count - peers_out.size();
     out["peers"] = std::move(peers_out);
 
+    auto track_count = ReadUnsigned(parsed, "tracksTotal");
     nlohmann::json tracks_out = nlohmann::json::object();
     if (const auto tracks_it = parsed.find("tracks");
         tracks_it != parsed.end() && tracks_it->is_object()) {
@@ -335,8 +362,15 @@ inline nlohmann::json SanitizeFrameTraceSnapshotJson(std::string_view raw) {
                 sids.push_back(it.key());
             }
         }
-        std::sort(sids.begin(), sids.end());
+        track_count = (std::max)(track_count, static_cast<std::uint64_t>(sids.size()));
         if (sids.size() > kMaxTracks) {
+            const auto priority = [&](const auto& sid) {
+                const auto& track = tracks_it->at(sid);
+                return ReadBool(track, "tracked") ? 2 : ReadBool(track, "active") ? 1 : 0;
+            };
+            std::stable_sort(sids.begin(), sids.end(), [&](const auto& a, const auto& b) {
+                return priority(a) > priority(b);
+            });
             sids.resize(kMaxTracks);
         }
         for (const auto& sid : sids) {
@@ -424,6 +458,7 @@ inline nlohmann::json SanitizeFrameTraceSnapshotJson(std::string_view raw) {
             tracks_out[sid] = {
                 {"participantSid", std::move(psid)},
                 {"tracked", ReadBool(t, "tracked", false)},
+                {"active", ReadBool(t, "active", ReadBool(t, "tracked"))},
                 {"trailerStripped", ReadBool(t, "trailerStripped", false)},
                 {"rxTrailersMatched", ReadUnsigned(t, "rxTrailersMatched", 0u)},
                 {"completedCount", ReadUnsigned(t, "completedCount", 0u)},
@@ -433,6 +468,8 @@ inline nlohmann::json SanitizeFrameTraceSnapshotJson(std::string_view raw) {
             };
         }
     }
+    out["tracksTotal"] = track_count;
+    out["tracksOmitted"] = track_count - tracks_out.size();
     out["tracks"] = std::move(tracks_out);
 
     nlohmann::json unavailable_out = nlohmann::json::array();

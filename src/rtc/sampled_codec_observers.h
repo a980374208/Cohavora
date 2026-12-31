@@ -7,13 +7,22 @@
 #include "logging/rtc_event_log/events/rtc_event_rtp_packet_incoming.h"
 #include "api/video_codecs/video_encoder.h"
 #include "api/video_codecs/video_decoder.h"
+#include "modules/video_coding/include/video_error_codes.h"
 #include "telemetry/codec_timing_probe.h"
 #include "telemetry/sampled_frame_trace.h"
 #include "telemetry/thread_role_metrics.h"
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+#include "telemetry/received_decode_diagnostic.h"
+#include "telemetry/received_packet_diagnostic.h"
+#endif
 #include <chrono>
 namespace livekit::telemetry::sampled {
 class PacketLog final : public webrtc::RtcEventLog {
     std::unique_ptr<webrtc::RtcEventLog> inner_;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    const std::shared_ptr<ReceivedPacketDiagnostic::Source> receive_source_ =
+        ReceivedPacketDiagnostic::CreateSource();
+#endif
 public:
     explicit PacketLog(std::unique_ptr<webrtc::RtcEventLog> impl) : inner_(std::move(impl)) {}
     bool StartLogging(std::unique_ptr<webrtc::RtcEventLogOutput> output, int64_t ms) override {
@@ -22,6 +31,15 @@ public:
     void StopLogging() override { inner_->StopLogging(); }
     void StopLogging(std::function<void()> f) override { inner_->StopLogging(std::move(f)); }
     void Log(std::unique_ptr<webrtc::RtcEvent> e) override {
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        if (receive_source_ && e && e->GetType() == webrtc::RtcEvent::Type::RtpPacketIncoming) {
+            ReceivedPacketDiagnostic::Observe(receive_source_,
+                static_cast<const webrtc::RtcEventRtpPacketIncoming&>(*e));
+        } else if (receive_source_ && e && e->GetType() == webrtc::RtcEvent::Type::RtcpPacketOutgoing) {
+            ReceivedPacketDiagnostic::Observe(receive_source_,
+                static_cast<const webrtc::RtcEventRtcpPacketOutgoing&>(*e));
+        }
+#endif
         if (e && recorder.Active()) {
             if (e->GetType() == webrtc::RtcEvent::Type::RtpPacketOutgoing) {
                 const auto& p = static_cast<const webrtc::RtcEventRtpPacketOutgoing&>(*e);
@@ -146,6 +164,10 @@ public:
 };
 class Decoder final : public webrtc::VideoDecoder, public webrtc::DecodedImageCallback {
     std::atomic<webrtc::DecodedImageCallback*> cb_{nullptr};
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    SelectedFrameDecodeDiagnostic selected_decode_;
+#endif
+    Recorder::DecoderHistory sampled_decode_;
     std::unique_ptr<webrtc::VideoDecoder> inner_;
     bool expected_hw_{false};
     mutable std::atomic<std::uint64_t> synced_epoch_{0};
@@ -175,17 +197,23 @@ class Decoder final : public webrtc::VideoDecoder, public webrtc::DecodedImageCa
         synced_epoch_.store(epoch, std::memory_order_release);
     }
     void begin(const webrtc::EncodedImage& image) noexcept {
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        selected_decode_.Input(image);
+#endif
         if (CodecTimingProbe::Global().active()) {
             EnsureCurrentThreadRoleRegistered(ThreadRole::VideoDecode);
             SyncDecoderImpl(false);
             decode_starts_.RecordStart(image.RtpTimestamp(), SteadyNowNs());
         }
         if (recorder.Active()) {
-            recorder.OnDecodeInput(
-                image.RtpTimestamp(), PackLayer(image.SimulcastIndex(), image.SpatialIndex()));
+            sampled_decode_.OnDecodeInput(recorder, image.RtpTimestamp(), image.PacketInfos(),
+                PackLayer(image.SimulcastIndex(), image.SpatialIndex()));
         }
     }
     void end(const webrtc::VideoFrame& f) noexcept {
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+        selected_decode_.Output(f);
+#endif
         if (CodecTimingProbe::Global().active()) {
             const auto dec_us = decode_starts_.ConsumeDurationUs(f.rtp_timestamp(), SteadyNowNs());
             if (dec_us >= 0) {
@@ -193,7 +221,7 @@ class Decoder final : public webrtc::VideoDecoder, public webrtc::DecodedImageCa
             }
         }
         if (recorder.Active()) {
-            recorder.OnDecodeOutput(f.rtp_timestamp());
+            sampled_decode_.OnDecodeOutput(recorder, f.rtp_timestamp());
         }
     }
 public:
@@ -204,6 +232,7 @@ public:
         }
     }
     bool Configure(const Settings& s) override {
+        sampled_decode_.Invalidate();
         const bool ok = inner_->Configure(s);
         if (ok) SyncDecoderImpl(true);
         return ok;
@@ -211,6 +240,9 @@ public:
     int32_t Decode(const webrtc::EncodedImage& image, int64_t time) override {
         begin(image);
         const int32_t rc = inner_->Decode(image, time);
+        if (rc < 0 || rc == WEBRTC_VIDEO_CODEC_NO_OUTPUT) {
+            sampled_decode_.Invalidate(image.RtpTimestamp());
+        }
         if (CodecTimingProbe::Global().active()) {
             SyncDecoderImpl(false);
         }
@@ -219,6 +251,9 @@ public:
     int32_t Decode(const webrtc::EncodedImage& image, bool missing, int64_t time) override {
         begin(image);
         const int32_t rc = inner_->Decode(image, missing, time);
+        if (rc < 0 || rc == WEBRTC_VIDEO_CODEC_NO_OUTPUT) {
+            sampled_decode_.Invalidate(image.RtpTimestamp());
+        }
         if (CodecTimingProbe::Global().active()) {
             SyncDecoderImpl(false);
         }
@@ -237,7 +272,10 @@ public:
     void Decoded(webrtc::VideoFrame& f, std::optional<int32_t> ms, std::optional<uint8_t> q) override {
         end(f); if (auto* cb = cb_.load(std::memory_order_acquire)) cb->Decoded(f, ms, q);
     }
-    int32_t Release() override { return inner_->Release(); }
+    int32_t Release() override {
+        sampled_decode_.Invalidate();
+        return inner_->Release();
+    }
     DecoderInfo GetDecoderInfo() const override { return inner_->GetDecoderInfo(); }
     const char* ImplementationName() const override { return inner_->ImplementationName(); }
 };

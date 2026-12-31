@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -116,7 +117,8 @@ Json ReadStabilitySession(const std::filesystem::path& report_root,
             const auto status = record.value("status", std::string{});
             static const std::set<std::string> allowed{
                 "STARTED", "COMPLETED", "DEGRADED_COMPLETED",
-                "ADMISSION_FAILURE", "TIMEOUT", "CANCELLED", "STOPPED"};
+                "ADMISSION_FAILURE", "TIMEOUT", "CANCELLED", "STOPPED",
+                "UNKNOWN_TERMINATION"};
             if (!allowed.contains(status)) return summary;
             return {{"availability", "valid"}, {"status", status},
                 {"started_utc_ms", record.value("started_utc_ms", std::int64_t{0})},
@@ -139,20 +141,28 @@ Json ReadLosses(const std::filesystem::path& report_root,
             losses.value("schema_version", 0u) != 1u ||
             !losses.at("sessions").is_array() ||
             losses.at("sessions").size() > 128) return summary;
-        summary = {{"availability", "valid"}, {"dropped_records", 0},
-            {"first_revision", nullptr}, {"last_revision", nullptr}};
         for (const auto& item : losses.at("sessions")) {
             if (item.value("anonymous_session_id", std::string{}) != session_id)
                 continue;
+            summary["availability"] = "valid";
             summary["dropped_records"] = item.at("dropped_records").get<std::uint64_t>();
             summary["first_revision"] = item.at("first_revision").get<std::uint64_t>();
             summary["last_revision"] = item.at("last_revision").get<std::uint64_t>();
             summary["first_source_utc_ms"] = item.value("first_source_utc_ms", std::int64_t{0});
             summary["last_source_utc_ms"] = item.value("last_source_utc_ms", std::int64_t{0});
-            break;
+            return summary;
         }
+        // Once the bounded index overflows, absence cannot establish zero
+        // losses. The aggregate counts are not attributable to this session.
+        for (const auto* field : {"omitted_reports", "omitted_records"}) {
+            if (!losses.contains(field)) continue;
+            if (!losses.at(field).is_number_unsigned()) return {{"availability", "invalid"}};
+            if (losses.at(field).get<std::uint64_t>() != 0)
+                return {{"availability", "missing"}, {"reason", "session_coverage_unknown"}};
+        }
+        return {{"availability", "valid"}, {"dropped_records", 0},
+            {"first_revision", nullptr}, {"last_revision", nullptr}};
     } catch (...) { return {{"availability", "invalid"}}; }
-    return summary;
 }
 
 bool IsSegment(std::string_view name) {
@@ -204,38 +214,43 @@ bool WriteJson(const std::filesystem::path& path, const Json& value) {
     return static_cast<bool>(output);
 }
 
-const std::vector<SafeMetricRow>& MetricCatalogRows() {
-    static const auto rows = [] {
+const std::string* MetricUnit(std::string_view key) {
+    static const auto units = [] {
         SafeTelemetryRecord catalog;
         // Optional histograms are absent from ordinary default snapshots, but
         // their finite numeric keys must survive checkpoint-to-bundle export.
         catalog.snapshot.render_window_fine_interval_histogram.resize(
             RenderActivityProbe::kFineIntervalHistogramBuckets);
-        return BuildSafeMetricRows(catalog);
-    }();
-    return rows;
-}
-
-const std::set<std::string>& MetricKeys() {
-    static const auto keys = [] {
-        std::set<std::string> result;
-        for (const auto& row : MetricCatalogRows())
-            result.insert(row.key);
-        return result;
-    }();
-    return keys;
-}
-
-const std::string& MetricUnit(const std::string& key) {
-    static const auto units = [] {
-        std::map<std::string, std::string> result;
-        for (const auto& row : MetricCatalogRows())
+        // Generate one template per direction so suffixes and units come
+        // exclusively from the writer, never from the checkpoint.
+        catalog.snapshot.video_layers.emplace_back();
+        catalog.snapshot.video_layers.emplace_back().outbound = true;
+        std::map<std::string, std::string, std::less<>> result;
+        for (const auto& row : BuildSafeMetricRows(catalog))
             result.emplace(row.key, row.unit);
         return result;
     }();
-    static const std::string empty;
+    std::string normalized;
+    if (key.starts_with("video.rtp.")) {
+        constexpr std::string_view inbound = "video.rtp.inbound.";
+        constexpr std::string_view outbound = "video.rtp.outbound.";
+        const auto prefix = key.starts_with(inbound) ? inbound : outbound;
+        if (!key.starts_with(prefix)) return nullptr;
+        const auto end = key.find('.', prefix.size());
+        if (end == std::string_view::npos || end == prefix.size()) return nullptr;
+        const auto index = key.substr(prefix.size(), end - prefix.size());
+        if (index.size() > 1 && index.front() == '0') return nullptr;
+        std::size_t ordinal = 0;
+        const auto parsed = std::from_chars(index.data(), index.data() + index.size(), ordinal);
+        if (parsed.ec != std::errc{} || parsed.ptr != index.data() + index.size() ||
+            ordinal >= VideoLayerWindow::kMaxLayers) return nullptr;
+        normalized = prefix;
+        normalized += '0';
+        normalized += key.substr(end);
+        key = normalized;
+    }
     const auto found = units.find(key);
-    return found == units.end() ? empty : found->second;
+    return found == units.end() ? nullptr : &found->second;
 }
 
 bool IsAvailability(std::string_view value) {
@@ -420,7 +435,8 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                     ++omitted_by_range;
                     continue;
                 }
-                if (!pipeline_row && !MetricKeys().contains(key)) {
+                const auto* unit = MetricUnit(key);
+                if (!pipeline_row && !unit) {
                     ++omitted_metric_rows;
                     continue;
                 }
@@ -437,7 +453,7 @@ TelemetryExportResult WriteTelemetryDiagnosticBundle(
                     {"session_generation", row.at("session_generation").get<std::uint64_t>()},
                     {"revision", row.at("revision").get<std::uint64_t>()},
                     {"key", key}, {"value", value},
-                    {"unit", MetricUnit(key)},
+                    {"unit", unit ? *unit : std::string{}},
                     {"availability", IsAvailability(availability)
                         ? availability : "UNKNOWN"},
                 };

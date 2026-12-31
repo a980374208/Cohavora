@@ -90,7 +90,8 @@ public:
         bool is_key_frame,
         std::uint32_t rtp_timestamp,
         std::weak_ptr<detail::EncodedFeedbackQueue> feedback_queue)
-        : width_(width)
+        : admission_{bitstream.size(), is_key_frame}
+        , width_(width)
         , height_(height)
         , codec_name_(std::move(codec_name))
         , codec_type_(codec_type)
@@ -99,6 +100,7 @@ public:
         , rtp_timestamp_(rtp_timestamp)
         , feedback_queue_(std::move(feedback_queue)) {}
 
+    detail::EncodedAdmission admission_;
     Type type() const override { return Type::kNative; }
     int width() const override { return width_; }
     int height() const override { return height_; }
@@ -191,6 +193,13 @@ private:
 
 } // namespace
 
+detail::EncodedAdmission* detail::AccessUnitAdmission(const VideoFrame& frame) {
+    if (!frame.hasNativeBuffer()) return nullptr;
+    auto buffer = frame.videoFrameBuffer();
+    auto* encoded = dynamic_cast<PreEncodedVideoFrameBuffer*>(buffer.get());
+    return encoded ? &encoded->admission_ : nullptr;
+}
+
 std::string EncodedVideoSource::NormalizeCodecName(std::string_view codec) {
     std::string normalized;
     normalized.reserve(codec.size());
@@ -240,18 +249,41 @@ EncodedVideoSource::~EncodedVideoSource() {
 }
 
 bool EncodedVideoSource::PushEncodedFrame(EncodedVideoPacket packet) {
-    if (packet.data.empty()) {
-        return false;
+    return TryPushEncodedFrame(std::move(packet)) == EncodedPushResult::Accepted;
+}
+
+void EncodedVideoSource::RejectAccessUnit() {
+    // Rejections before fanout affect every subscriber. Ask once per gap.
+    if (missing_units_.fetch_add(1) == 0) {
+        EncodedVideoFeedback feedback;
+        feedback.request_key_frame = true;
+        PushFeedback(std::move(feedback));
     }
+}
+
+EncodedPushResult EncodedVideoSource::TryPushEncodedFrame(EncodedVideoPacket packet) {
+    if (packet.data.empty()) return EncodedPushResult::Invalid;
+    if (packet.metadata && packet.metadata->user_data &&
+        packet.metadata->user_data->size() > VideoFrameMetadata::kMaxUserDataBytes) {
+        RejectAccessUnit();
+        return EncodedPushResult::Invalid;
+    }
+    if (packet.data.size() > kMaxPendingBytes) {
+        RejectAccessUnit();
+        return EncodedPushResult::QueueFull;
+    }
+    auto missing = missing_units_.load();
+    if (missing && !packet.is_key_frame) return EncodedPushResult::WaitingForKey;
     const auto [default_w, default_h] = dimensions();
     const int frame_w = packet.encoded_width > 0 ? packet.encoded_width : default_w;
     const int frame_h = packet.encoded_height > 0 ? packet.encoded_height : default_h;
     if (frame_w < 1 || frame_h < 1 || frame_w > kMaxDimension || frame_h > kMaxDimension) {
-        return false;
+        RejectAccessUnit();
+        return EncodedPushResult::Invalid;
     }
     const auto codec_type = CodecTypeFromName(codec_name_);
     if (codec_type == webrtc::kVideoCodecGeneric) {
-        return false;
+        return EncodedPushResult::Invalid;
     }
     const std::uint32_t rtp_ts = packet.rtp_timestamp != 0
         ? packet.rtp_timestamp
@@ -267,13 +299,19 @@ bool EncodedVideoSource::PushEncodedFrame(EncodedVideoPacket packet) {
         rtp_ts,
         feedback_queue_);
 
-    VideoFrame frame(std::move(native_buffer), VideoBufferType::NV12);
+    VideoFrame frame(native_buffer, VideoBufferType::NV12);
     VideoCaptureOptions options;
     options.timestamp_us = packet.timestamp_us;
     options.rotation = packet.rotation;
     options.metadata = std::move(packet.metadata);
-    captureFrame(frame, options);
-    return true;
+    if (!CaptureAndDeliver(frame, options, true)) {
+        RejectAccessUnit();
+        return EncodedPushResult::WaitingForKey;
+    }
+    const auto result = native_buffer->admission_.result.load(std::memory_order_relaxed);
+    if (missing && result == EncodedPushResult::Accepted)
+        missing_units_.compare_exchange_strong(missing, 0);
+    return result;
 }
 
 void EncodedVideoSource::PushFeedback(EncodedVideoFeedback feedback) {

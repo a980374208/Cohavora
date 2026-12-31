@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -112,7 +113,9 @@ public:
     void UseQtCpuBackend();
     void Deactivate();
 
-    Backend backend() const noexcept { return backend_; }
+    Backend backend() const noexcept {
+        return target_ == NativePreviewMailbox::Target::Cpu ? Backend::QtCpu : Backend::Gpu;
+    }
     bool active() const noexcept;
     uint64_t generation() const noexcept;
     Statistics statistics() const noexcept;
@@ -124,8 +127,6 @@ private:
 
         const uint64_t generation;
         std::atomic<bool> active{true};
-        std::atomic<bool> gpu_backend_active{false};
-        std::atomic<bool> gpu_accepts_dx11_native{false};
         std::shared_ptr<VideoRenderRouter> router;
         std::atomic<uint64_t> delivered_to_gpu{0};
         std::atomic<uint64_t> delivered_to_qt_cpu{0};
@@ -134,6 +135,8 @@ private:
         std::atomic<uint64_t> track_frames_received{0};
         std::atomic<uint64_t> lease_rejected_frames{0};
         std::atomic<uint64_t> next_track_binding_generation{1};
+        // Only the UI owner reads and changes this during synchronous dispatch.
+        uint64_t render_revision = 0;
         std::mutex notify_mutex;
         std::function<void()> frame_ready_notification;
 
@@ -153,24 +156,6 @@ private:
         }
     };
 
-    struct NativeFrameMailbox {
-        std::mutex mutex;
-        VideoRenderFrame::Ptr latest;
-        uint64_t latest_token = 0;
-
-        void Store(VideoRenderFrame::Ptr frame, uint64_t token) {
-            std::lock_guard<std::mutex> lock(mutex);
-            latest = std::move(frame);
-            latest_token = token;
-        }
-
-        VideoRenderFrame::Ptr Take(uint64_t* out_token = nullptr) {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (out_token) *out_token = latest_token;
-            return std::move(latest);
-        }
-    };
-
     struct TrackBinding {
         std::string identity;
         std::string render_key;
@@ -185,7 +170,7 @@ private:
         std::shared_ptr<VideoFrameAdmission> admission;
         std::shared_ptr<RemoteVideoFrameConsumer> native_consumer;
         std::weak_ptr<RemoteVideoFrameEndpoint> native_endpoint;
-        std::shared_ptr<NativeFrameMailbox> native_gpu_mailbox;
+        std::shared_ptr<NativePreviewMailbox> native_mailbox;
         uint64_t last_frame_token = 0;
     };
 
@@ -195,6 +180,9 @@ private:
     AttachResult AttachSelection(const RemoteTrackSelection& selection,
                                  bool validates_lease);
     bool BindingLeaseActive(const TrackBinding& binding) const;
+    void SetPreviewTarget(NativePreviewMailbox::Target target);
+    void RenderFrameFromSource(const std::string& key, VideoRenderFrame::Ptr frame,
+                               const std::string& track_id, uint64_t binding_generation, bool local);
     bool UseAsyncCpuConversion() const noexcept;
     void DrainCompletedCpuFrames();
     void InvalidateCpuKey(const std::string& render_key);
@@ -206,12 +194,12 @@ private:
     QtCpuVideoRenderer cpu_renderer_;
     std::unique_ptr<CpuConversionQueue> cpu_queue_;
     std::unordered_map<std::string, QSize> target_size_hints_;
-    FrameReadyCallback frame_ready_callback_;
-    GpuFrameReadyCallback gpu_frame_ready_callback_;
+    std::shared_ptr<const FrameReadyCallback> frame_ready_callback_;
+    std::shared_ptr<const GpuFrameReadyCallback> gpu_frame_ready_callback_;
     LocalVideoRenderInput local_input_;
     std::weak_ptr<VideoSource> local_source_;
     std::string local_render_key_;
-    Backend backend_ = Backend::QtCpu;
+    NativePreviewMailbox::Target target_ = NativePreviewMailbox::Target::Cpu;
     bool has_frame_ready_notification_ = false;
     bool force_async_cpu_conversion_ = false;
     uint64_t selection_coordinator_session_ = 0;

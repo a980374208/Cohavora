@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "process_resource_sampler.h"
+#include "process_thread_count.h"
 #include "telemetry/perf_probe_control.h"
 
 #include <algorithm>
@@ -35,16 +36,17 @@ std::optional<std::uint32_t> CountProcessThreads(DWORD process_id) noexcept {
     THREADENTRY32 entry{};
     entry.dwSize = sizeof(entry);
     std::uint32_t count = 0;
-    if (::Thread32First(snapshot, &entry)) {
-        do {
-            if (entry.th32OwnerProcessID == process_id) ++count;
-            entry.dwSize = sizeof(entry);
-        } while (::Thread32Next(snapshot, &entry));
-    } else {
+    if (!::Thread32First(snapshot, &entry)) {
         ::CloseHandle(snapshot);
         return std::nullopt;
     }
+    do {
+        if (entry.th32OwnerProcessID == process_id) ++count;
+        entry.dwSize = sizeof(entry);
+    } while (::Thread32Next(snapshot, &entry));
+    const auto enumeration_end = ::GetLastError();
     ::CloseHandle(snapshot);
+    if (enumeration_end != ERROR_NO_MORE_FILES) return std::nullopt;
     return count;
 }
 
@@ -177,26 +179,8 @@ ProcessResourceSample ProcessResourceSampler::Sample() {
         sample.handle_count_reason = "process_handle_count_query_failed";
     }
 
-    const auto thread_refresh_due = thread_count_sampled_at_ == Clock::time_point{} ||
-        started_at - thread_count_sampled_at_ >= std::chrono::seconds(5);
-    if (thread_refresh_due) {
-        if (const auto count = CountProcessThreads(::GetCurrentProcessId())) {
-            cached_thread_count_ = *count;
-            thread_count_sampled_at_ = started_at;
-        }
-    }
-    if (thread_count_sampled_at_ != Clock::time_point{}) {
-        sample.thread_count_availability = Availability::Valid;
-        sample.thread_count_reason = thread_refresh_due
-            ? "process_thread_count_valid"
-            : "process_thread_count_cached";
-        sample.thread_count = cached_thread_count_;
-        sample.thread_count_age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            started_at - thread_count_sampled_at_).count();
-    } else {
-        sample.thread_count_availability = Availability::Invalid;
-        sample.thread_count_reason = "process_thread_count_query_failed";
-    }
+    detail::SampleProcessThreadCount(sample, cached_thread_count_, thread_count_sampled_at_,
+        [] { return CountProcessThreads(::GetCurrentProcessId()); });
 #else
     sample.cpu_availability = Availability::Unsupported;
     sample.cpu_reason = "process_cpu_sampler_unsupported_platform";

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -776,21 +777,55 @@ bool E2eMeasurementSession::MediaReady() const noexcept {
         negotiation_.media_correlation;
 }
 
-void E2eMeasurementSession::ClearMediaState() {
-    for (const auto& [probe_id, probe] : pending_media_probes_) {
-        (void)probe;
+void E2eMeasurementSession::RememberIncomingProbe(std::uint64_t id) {
+    RememberProbe(completed_incoming_media_probes_,
+        completed_incoming_media_probe_set_, id, config_.maximum_pending_media_probes);
+}
+
+bool E2eMeasurementSession::ClaimRenderToken(
+        const std::string& track_id, std::uint64_t token) {
+    // Submit has only (track, token). Once issued, a pair cannot be given
+    // to a later frame, even after the original probe leaves replay history.
+    auto& tokens = last_render_token_by_track_;
+    if (auto found = tokens.find(track_id); found != tokens.end()) {
+        if (token <= found->second) return false;
+        found->second = token;
+        return true;
+    }
+    if (token <= evicted_render_token_floor_) return false;
+    tokens.emplace(track_id, token);
+    if (tokens.size() > 2 * config_.maximum_pending_media_probes) {
+        // All tracked counters are at least the floor. Folding the smallest
+        // one into it keeps the bound monotonic and preserves larger counters.
+        const auto oldest = std::min_element(tokens.begin(), tokens.end(),
+            [](const auto& a, const auto& b) { return a.second < b.second; });
+        evicted_render_token_floor_ = oldest->second;
+        tokens.erase(oldest);
+    }
+    return true;
+}
+
+template <typename Predicate>
+std::size_t E2eMeasurementSession::RetireMediaProbes(Predicate matches) {
+    const auto outgoing = std::erase_if(pending_media_probes_, [&](const auto& entry) {
+        const auto& [probe_id, probe] = entry;
+        if (!matches(probe.track_id, probe.times.marker_send_us)) return false;
         RememberProbe(completed_outgoing_media_probes_,
             completed_outgoing_media_probe_set_, probe_id,
             config_.maximum_pending_media_probes);
-    }
-    for (const auto& [probe_id, probe] : incoming_media_probes_) {
-        (void)probe;
-        RememberProbe(completed_incoming_media_probes_,
-            completed_incoming_media_probe_set_, probe_id,
-            config_.maximum_pending_media_probes);
-    }
-    pending_media_probes_.clear();
-    incoming_media_probes_.clear();
+        return true;
+    });
+    const auto incoming = std::erase_if(incoming_media_probes_, [&](const auto& entry) {
+        const auto& [probe_id, probe] = entry;
+        if (!matches(probe.track_id, probe.local_receive_us)) return false;
+        RememberIncomingProbe(probe_id);
+        return true;
+    });
+    return outgoing + incoming;
+}
+
+void E2eMeasurementSession::ClearMediaState() {
+    RetireMediaProbes([](std::string_view, std::int64_t) { return true; });
 }
 
 E2eActionResult E2eMeasurementSession::BeginClockProbe(
@@ -928,6 +963,7 @@ E2eActionResult E2eMeasurementSession::BeginMediaProbe(
         times.marker_send_us < times.capture_us) {
         return Action(E2eActionStatus::InvalidMessage, "invalid_media_probe");
     }
+    (void)ExpireMediaProbes(times.marker_send_us);
     if (pending_media_probes_.contains(probe_id) ||
         completed_outgoing_media_probe_set_.contains(probe_id) ||
         std::any_of(pending_media_probes_.begin(), pending_media_probes_.end(),
@@ -969,17 +1005,24 @@ E2eActionResult E2eMeasurementSession::BeginMediaProbe(
 
 E2eActionResult E2eMeasurementSession::AcceptMediaProbe(
         const E2eMessage& announcement) {
+    return AcceptMediaProbe(announcement, std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+E2eActionResult E2eMeasurementSession::AcceptMediaProbe(
+        const E2eMessage& announcement, std::int64_t local_receive_us) {
     auto validation = ValidateIncoming(
         announcement, E2eMessageKind::MediaProbe);
     if (!validation.accepted()) return validation;
     if (!MediaReady()) {
         return Action(E2eActionStatus::NotReady, "media_correlation_not_ready");
     }
-    if (!ValidMediaIdentity(announcement) ||
+    if (local_receive_us < 0 || !ValidMediaIdentity(announcement) ||
         announcement.protocol_version != negotiation_.protocol_version) {
         return Action(E2eActionStatus::InvalidMessage,
             "invalid_media_probe_announcement");
     }
+    (void)ExpireMediaProbes(local_receive_us);
     if (incoming_media_probes_.contains(announcement.probe_id) ||
         completed_incoming_media_probe_set_.contains(announcement.probe_id) ||
         std::any_of(incoming_media_probes_.begin(), incoming_media_probes_.end(),
@@ -1000,6 +1043,7 @@ E2eActionResult E2eMeasurementSession::AcceptMediaProbe(
     pending.track_id = announcement.track_id;
     pending.nonce = announcement.nonce;
     pending.sequence = announcement.sequence;
+    pending.local_receive_us = local_receive_us;
     incoming_media_probes_.emplace(
         announcement.probe_id, std::move(pending));
     return Action(E2eActionStatus::Accepted,
@@ -1022,6 +1066,7 @@ E2eActionResult E2eMeasurementSession::ObserveDecodedMediaMarker(
         return Action(E2eActionStatus::InvalidMessage,
             "invalid_decoded_media_marker");
     }
+    (void)ExpireMediaProbes(remote_decode_us);
     if (completed_incoming_media_probe_set_.contains(marker.probe_id)) {
         return Action(E2eActionStatus::DuplicateOrUnknown,
             "completed_media_marker");
@@ -1036,13 +1081,7 @@ E2eActionResult E2eMeasurementSession::ObserveDecodedMediaMarker(
         return Action(E2eActionStatus::InvalidMessage,
             "media_marker_context_mismatch");
     }
-    if (pending.decoded ||
-        std::any_of(incoming_media_probes_.begin(), incoming_media_probes_.end(),
-            [&](const auto& entry) {
-                return entry.second.decoded &&
-                    entry.second.track_id == track_id &&
-                    entry.second.render_token == render_token;
-            })) {
+    if (pending.decoded || !ClaimRenderToken(pending.track_id, render_token)) {
         return Action(E2eActionStatus::DuplicateOrUnknown,
             "duplicate_decoded_media_marker");
     }
@@ -1072,6 +1111,7 @@ E2eActionResult E2eMeasurementSession::BuildMediaAckAfterRenderSubmit(
         return Action(E2eActionStatus::InvalidMessage,
             "invalid_render_submit");
     }
+    (void)ExpireMediaProbes(remote_render_submit_us);
     const auto found = std::find_if(
         incoming_media_probes_.begin(), incoming_media_probes_.end(),
         [&](const auto& entry) {
@@ -1104,11 +1144,8 @@ E2eActionResult E2eMeasurementSession::BuildMediaAckAfterRenderSubmit(
     acknowledgement.remote_frame_width = remote_frame_width;
     acknowledgement.remote_frame_height = remote_frame_height;
 
-    const auto completed_probe_id = found->first;
+    RememberIncomingProbe(found->first);
     incoming_media_probes_.erase(found);
-    RememberProbe(completed_incoming_media_probes_,
-        completed_incoming_media_probe_set_, completed_probe_id,
-        config_.maximum_pending_media_probes);
     E2eActionResult result = Action(
         E2eActionStatus::Accepted, "media_ack_ready_after_render_submit");
     result.message = std::move(acknowledgement);
@@ -1124,6 +1161,7 @@ E2eActionResult E2eMeasurementSession::AcceptMediaAck(
     if (!MediaReady()) {
         return Action(E2eActionStatus::NotReady, "media_correlation_not_ready");
     }
+    (void)ExpireMediaProbes(local_receive_us);
     if (completed_outgoing_media_probe_set_.contains(
             acknowledgement.probe_id)) {
         return Action(E2eActionStatus::DuplicateOrUnknown,
@@ -1206,30 +1244,18 @@ E2eActionResult E2eMeasurementSession::AcceptMediaAck(
     return result;
 }
 
+std::size_t E2eMeasurementSession::ExpireMediaProbes(
+        std::int64_t now_local_us, std::int64_t maximum_age_us) {
+    if (now_local_us < 0 || maximum_age_us <= 0) return 0;
+    const auto limit = std::min(maximum_age_us, kMaximumMediaProbeAgeUs);
+    return RetireMediaProbes([&](std::string_view, std::int64_t started) {
+        return now_local_us >= started && now_local_us - started > limit;
+    });
+}
+
 void E2eMeasurementSession::CancelMediaTrack(std::string_view track_id) {
     if (track_id.empty()) return;
-    for (auto it = pending_media_probes_.begin();
-         it != pending_media_probes_.end();) {
-        if (it->second.track_id != track_id) {
-            ++it;
-            continue;
-        }
-        RememberProbe(completed_outgoing_media_probes_,
-            completed_outgoing_media_probe_set_, it->first,
-            config_.maximum_pending_media_probes);
-        it = pending_media_probes_.erase(it);
-    }
-    for (auto it = incoming_media_probes_.begin();
-         it != incoming_media_probes_.end();) {
-        if (it->second.track_id != track_id) {
-            ++it;
-            continue;
-        }
-        RememberProbe(completed_incoming_media_probes_,
-            completed_incoming_media_probe_set_, it->first,
-            config_.maximum_pending_media_probes);
-        it = incoming_media_probes_.erase(it);
-    }
+    RetireMediaProbes([&](std::string_view track, std::int64_t) { return track == track_id; });
 }
 
 ClockMapping E2eMeasurementSession::clock_mapping(

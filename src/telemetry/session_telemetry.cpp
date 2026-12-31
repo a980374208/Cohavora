@@ -27,6 +27,12 @@ bool FineRenderStatisticsEnabled() noexcept {
 
 namespace {
 
+void ReleaseRecoveryEpoch(std::atomic<std::uint64_t>& active, std::uint64_t epoch) {
+    // Producers may already have admitted the next outage while the strand
+    // is consuming the previous one's final observation.
+    active.compare_exchange_strong(epoch, 0, std::memory_order_acq_rel);
+}
+
 std::int64_t ToNanoseconds(SessionTelemetry::Clock::time_point value) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         value.time_since_epoch()).count();
@@ -414,6 +420,14 @@ bool SessionTelemetry::Submit(Event event) {
             return false;
         }
         queue_.push_back(std::move(event));
+        auto& admitted = queue_.back();
+        if (admitted.kind == EventKind::OperationStarted &&
+            admitted.operation_kind == OperationKind::ReconnectEpisode &&
+            admitted.session_generation == session_generation_ && !admitted.operation_id.empty()) {
+            admitted.recovery_epoch = next_recovery_epoch_.fetch_add(
+                1, std::memory_order_relaxed);
+            active_recovery_epoch_.store(admitted.recovery_epoch, std::memory_order_release);
+        }
         const auto depth = queue_.size();
         auto high_water = producer_high_water_.load(std::memory_order_relaxed);
         while (depth > high_water &&
@@ -450,15 +464,7 @@ std::string SessionTelemetry::StartOperation(
     event.source_time = source_time;
     event.operation_id = id;
     event.operation_kind = kind;
-    if (kind == OperationKind::ReconnectEpisode) {
-        event.recovery_epoch = next_recovery_epoch_.fetch_add(
-            1, std::memory_order_relaxed);
-        active_recovery_epoch_.store(event.recovery_epoch, std::memory_order_release);
-    }
     if (Submit(std::move(event))) return id;
-    if (kind == OperationKind::ReconnectEpisode) {
-        active_recovery_epoch_.store(0, std::memory_order_release);
-    }
     return {};
 }
 
@@ -687,6 +693,21 @@ bool SessionTelemetry::RegisterRemoteVideoRenderBinding(
     return Submit(std::move(event));
 }
 
+namespace {
+// Only the caller that took the previous visible submission may close its gap.
+// Keep totals independent of timeline delivery, including a hidden surface.
+std::int64_t CloseVisibleRenderGap(RenderActivityProbe& probe, std::int64_t interval_ns) {
+    if (!probe.continuous_video) return 0;
+    const auto threshold = (std::max)(std::int64_t{500'000'000}, probe.target_interval_ns * 3);
+    if (interval_ns <= threshold) return 0;
+    const auto stall = interval_ns - threshold;
+    probe.closed_stalls.fetch_add(1, std::memory_order_relaxed);
+    probe.closed_stall_duration_ns.fetch_add(stall, std::memory_order_relaxed);
+    AtomicMaximum(probe.longest_stall_duration_ns, stall);
+    return stall;
+}
+} // namespace
+
 bool SessionTelemetry::SetRemoteVideoRenderExpected(
     std::string series_key,
     std::uint64_t room_generation,
@@ -706,6 +727,9 @@ bool SessionTelemetry::SetRemoteVideoRenderExpected(
         // The interval while a surface is hidden or minimized is outside the
         // render-stall denominator and cannot bridge two visible intervals.
         previous_submit_ns = probe->last_submit_ns.exchange(0, std::memory_order_acq_rel);
+        const auto now_ns = ToNanoseconds(source_time);
+        if (!expected_render && previous_submit_ns > 0 && now_ns > previous_submit_ns)
+            CloseVisibleRenderGap(*probe, now_ns - previous_submit_ns);
     }
     Event event;
     event.kind = EventKind::RemoteVideoRenderExpectation;
@@ -762,29 +786,17 @@ bool SessionTelemetry::RecordRemoteVideoRenderSubmit(
             std::int64_t{1000}, interval / 1'000'000 + (interval % 1'000'000 != 0)));
         if (probe->fine_interval_histogram)
             (*probe->fine_interval_histogram)[fine_bucket].fetch_add(1, std::memory_order_relaxed);
-        if (probe->continuous_video) {
-            const auto threshold = (std::max)(
-                static_cast<std::int64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::milliseconds(500)).count()),
-                probe->target_interval_ns * 3);
-            if (interval > threshold) {
-                const auto stall = interval - threshold;
-                probe->closed_stalls.fetch_add(1, std::memory_order_relaxed);
-                probe->closed_stall_duration_ns.fetch_add(
-                    stall, std::memory_order_relaxed);
-                AtomicMaximum(probe->longest_stall_duration_ns, stall);
-                Event interval_event;
-                interval_event.kind = EventKind::RemoteVideoRenderStall;
-                interval_event.session_generation = session_generation_;
-                interval_event.series_key = series_key;
-                interval_event.room_generation = room_generation;
-                interval_event.binding_epoch = binding_epoch;
-                interval_event.render_probe = probe;
-                interval_event.related_time = Clock::time_point(std::chrono::nanoseconds(previous_ns + threshold));
-                interval_event.source_time = source_time;
-                Submit(std::move(interval_event)); // queue loss is counted by Submit
-            }
+        if (const auto stall = CloseVisibleRenderGap(*probe, interval); stall > 0) {
+            Event interval_event;
+            interval_event.kind = EventKind::RemoteVideoRenderStall;
+            interval_event.session_generation = session_generation_;
+            interval_event.series_key = series_key;
+            interval_event.room_generation = room_generation;
+            interval_event.binding_epoch = binding_epoch;
+            interval_event.render_probe = probe;
+            interval_event.related_time = Clock::time_point(std::chrono::nanoseconds(submit_ns - stall));
+            interval_event.source_time = source_time;
+            Submit(std::move(interval_event)); // queue loss is counted by Submit
         }
     }
     if (decoded_at != Clock::time_point{} && source_time >= decoded_at) {
@@ -1105,15 +1117,20 @@ void SessionTelemetry::StartStatsSamplingOnStrand(
 void SessionTelemetry::InvalidateStatsOnStrand() {
     AssertOnStrand();
     ++stats_epoch_;
+    ResetRtcInboundAudioOnStrand();
     audio_stats_baselines_.clear();
     inbound_network_baselines_.clear();
     outbound_network_baselines_.clear();
+    video_layer_window_.Reset();
+    state_.video_layers.clear();
     remote_rtcp_baselines_.clear();
     remote_outbound_rtcp_baselines_.clear();
     data_channel_baselines_.clear();
     video_quality_baselines_.clear();
     video_stats_baselines_.clear();
     transport_baselines_.clear();
+    state_.receive_path = {};
+    receive_path_at_ = {};
     state_.pipeline_latency.reset();
     state_.pipeline_reused = false;
 }
@@ -1152,6 +1169,7 @@ void SessionTelemetry::RequestStatsSampleOnStrand() {
     }
 
     in_flight_epoch_ = stats_epoch_;
+    rtc_audio_request_invalidated_ = false;
     stats_in_flight_ = true;
     const auto request_started = Clock::now();
     Event started;
@@ -1247,6 +1265,7 @@ void SessionTelemetry::RequestRuntimeSampleOnStrand(
     }
     ApplyProcessResourceSampleOnStrand(std::move(resource_sample), observed_at);
 
+    // A receipt can queue during collection. Expire old work at the start of this tick.
     if (ui_probe_in_flight_id_ != 0) {
         const auto pending_for = observed_at >= ui_probe_dispatched_at_
             ? observed_at - ui_probe_dispatched_at_ : Clock::duration::zero();
@@ -1264,14 +1283,16 @@ void SessionTelemetry::RequestRuntimeSampleOnStrand(
     if (ui_probe_in_flight_id_ == 0 && ui_probe_dispatcher_) {
         const auto probe_id = next_ui_probe_id_++;
         ui_probe_in_flight_id_ = probe_id;
-        ui_probe_dispatched_at_ = observed_at;
+        // Only time after handoff belongs to the UI.
+        const auto dispatch_at = (std::max)(observed_at, Clock::now());
+        ui_probe_dispatched_at_ = dispatch_at;
         state_.ui_probe_in_flight = true;
         if (state_.ui_lag_availability == Availability::Unknown) {
             state_.ui_lag_availability = Availability::WarmingUp;
             state_.ui_lag_reason = "ui_probe_in_flight";
         }
         try {
-            ui_probe_dispatcher_(session_generation_, probe_id, observed_at);
+            ui_probe_dispatcher_(session_generation_, probe_id, dispatch_at);
         } catch (...) {
             ui_probe_in_flight_id_ = 0;
             state_.ui_probe_in_flight = false;
@@ -1317,13 +1338,18 @@ void SessionTelemetry::StopOnStrand(std::function<void()> on_stopped) {
     // Freeze the final camera source/bridge counters before stopping admission.
     UpdateLocalDeviceStatsOnStrand(Clock::now());
     stopping_ = true;
+    ResetRtcInboundAudioOnStrand();
     if (session_stopped_at_ == Clock::time_point{}) {
         session_stopped_at_ = Clock::now();
         CloseUsableIntervalOnStrand(session_stopped_at_);
     }
-    accepting_.store(false, std::memory_order_release);
+    {
+        // Serialize the final reset with publication by an admitted reconnect.
+        std::lock_guard lock(queue_mutex_);
+        accepting_.store(false, std::memory_order_release);
+        active_recovery_epoch_.store(0, std::memory_order_release);
+    }
     canvas_render_probe_->active.store(false, std::memory_order_release);
-    active_recovery_epoch_.store(0, std::memory_order_release);
     stats_started_ = false;
     stats_provider_ = {};
     runtime_started_ = false;
@@ -1415,6 +1441,21 @@ void SessionTelemetry::DrainOnStrand() {
         }
         ApplyOnStrand(event);
     }
+    if (stopping_ && recovery_.active) {
+        // The drain has consumed every admitted observation. Settle at the
+        // stop boundary, before a delayed final stats callback can move it.
+        MaybeFinishReconnectOnStrand(session_stopped_at_);
+        if (recovery_.active) {
+            Event cancelled;
+            cancelled.kind = EventKind::OperationTerminal;
+            cancelled.session_generation = session_generation_;
+            cancelled.source_time = session_stopped_at_;
+            cancelled.operation_id = recovery_.operation_id;
+            cancelled.operation_kind = OperationKind::ReconnectEpisode;
+            cancelled.operation_outcome = OperationOutcome::Cancelled;
+            ApplyOnStrand(cancelled);
+        }
+    }
     PublishSnapshotOnStrand(Clock::now());
 
     bool should_post = false;
@@ -1436,6 +1477,16 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         ++state_.stale_generation_drops;
         return;
     }
+
+    // Check the observation deadline before a late endpoint or expectation
+    // change can satisfy the recovery denominator, even between timer ticks.
+    const auto recovery_open = [&] {
+        if (recovery_.active && recovery_.signaling_restored &&
+            event.source_time - recovery_.signaling_restored_at >= kRecoveryObservationWindow) {
+            MaybeFinishReconnectOnStrand(event.source_time);
+        }
+        return recovery_.active;
+    };
 
     // Only evict inactive probes at capacity. Recovery owns its denominator
     // independently, including tracks waiting for a replacement binding.
@@ -1576,6 +1627,9 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         }
         break;
     case EventKind::StatsRequestTimeout:
+        ResetRtcInboundAudioOnStrand();
+        video_layer_window_.Reset();
+        state_.video_layers.clear();
         ++state_.stats_request_timeouts;
         state_.stats_in_flight = false;
         state_.availability = Availability::Timeout;
@@ -1583,6 +1637,9 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         ++state_.unavailable_samples;
         break;
     case EventKind::StatsRequestRejected:
+        ResetRtcInboundAudioOnStrand();
+        video_layer_window_.Reset();
+        state_.video_layers.clear();
         ++state_.stats_request_rejections;
         state_.stats_in_flight = false;
         state_.availability = Availability::Unsupported;
@@ -1606,7 +1663,19 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         }
         const auto found = operations_.find(event.operation_id);
         if (found != operations_.end()) {
+            if (event.operation_kind == OperationKind::ReconnectEpisode) {
+                auto epoch = event.recovery_epoch;
+                active_recovery_epoch_.compare_exchange_strong(epoch,
+                    recovery_.active ? recovery_.epoch : 0, std::memory_order_acq_rel);
+            }
             break;
+        }
+        if (event.operation_kind == OperationKind::ReconnectEpisode && recovery_open()) {
+            const auto previous = operations_.find(recovery_.operation_id);
+            if (previous != operations_.end()) {
+                FinishOperationOnStrand(previous->second, OperationOutcome::Cancelled, event.source_time);
+            }
+            recovery_.active = false;
         }
         if (found == operations_.end() && operations_.size() >= kMaxOperations) {
             const auto terminal = std::min_element(
@@ -1619,6 +1688,8 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
                 });
             if (terminal == operations_.end() || !terminal->second.terminal) {
                 ++state_.capacity_drops;
+                if (event.operation_kind == OperationKind::ReconnectEpisode)
+                    ReleaseRecoveryEpoch(active_recovery_epoch_, event.recovery_epoch);
                 break;
             }
             operations_.erase(terminal);
@@ -1812,7 +1883,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
                 state_.reconnect_render_availability = state_.reconnect_video_availability;
                 state_.reconnect_render_reason = state_.reconnect_video_reason;
                 recovery_.active = false;
-                active_recovery_epoch_.store(0, std::memory_order_release);
+                ReleaseRecoveryEpoch(active_recovery_epoch_, recovery_.epoch);
             }
             FinishOperationOnStrand(found->second, outcome, event.source_time);
         }
@@ -1833,6 +1904,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         const bool same_episode = recovery_.active && event.recovery_epoch != 0 &&
             event.recovery_epoch == recovery_.epoch;
         if (!same_episode) break;
+        ResetRtcInboundAudioOnStrand();
         for (auto& [_, binding] : media_) {
             if (binding.room_generation == event.room_generation)
                 binding.expected_receive = false;
@@ -1908,7 +1980,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             media = media_.emplace(event.series_key, MediaState{}).first;
         }
         media->second.expected_receive = event.expected;
-        if (!event.expected && recovery_.active) {
+        if (!event.expected && recovery_open()) {
             const auto pending = recovery_.tracks.find(event.series_key);
             if (pending != recovery_.tracks.end()) {
                 recovery_.tracks.erase(pending);
@@ -1964,9 +2036,9 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             }
             UpdateFirstFrameAvailabilityOnStrand();
         }
-        if (!recovery_.active || event.recovery_epoch == 0 ||
+        if (event.recovery_epoch == 0 ||
             event.recovery_epoch != recovery_.epoch ||
-            event.source_time < recovery_.outage_started_at) {
+            event.source_time < recovery_.outage_started_at || !recovery_open()) {
             break;
         }
         const auto recovering = recovery_.tracks.find(event.series_key);
@@ -2047,7 +2119,7 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         const bool expectation_changed =
             media->second.expected_receive != event.expected;
         media->second.expected_receive = event.expected;
-        if (!event.expected && recovery_.active) {
+        if (!event.expected && recovery_open()) {
             const auto pending = recovery_.audio_tracks.find(event.series_key);
             if (pending != recovery_.audio_tracks.end()) {
                 recovery_.audio_tracks.erase(pending);
@@ -2094,9 +2166,9 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             }
             UpdateAudioFirstFrameAvailabilityOnStrand();
         }
-        if (!recovery_.active || event.recovery_epoch == 0 ||
+        if (event.recovery_epoch == 0 ||
             event.recovery_epoch != recovery_.epoch ||
-            event.source_time < recovery_.outage_started_at) {
+            event.source_time < recovery_.outage_started_at || !recovery_open()) {
             break;
         }
         const auto recovering = recovery_.audio_tracks.find(event.series_key);
@@ -2184,8 +2256,8 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
         auto& render = media->second;
         if (!event.expected && render.expected_render && render.continuous_video) {
             const auto threshold = std::chrono::nanoseconds((std::max)(std::int64_t{500000000}, render.probe->target_interval_ns * 3));
-            const auto begin = render.open_stall_begin != Clock::time_point{} ? render.open_stall_begin :
-                event.related_time == Clock::time_point{} ? Clock::time_point{} : event.related_time + threshold;
+            const auto begin = event.related_time == Clock::time_point{} ?
+                Clock::time_point{} : event.related_time + threshold;
             if (begin != Clock::time_point{} && event.source_time > begin)
                 EmitRenderStallOnStrand(render, begin, event.source_time, diagnostic::StallBoundary::Hidden, event.source_time);
         }
@@ -2198,10 +2270,8 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
             render.expected_render = event.expected;
             render.expected_since = event.expected ? event.source_time : Clock::time_point{};
         }
-        if (render.probe) {
-            render.probe->expected.store(event.expected, std::memory_order_release);
-        }
-        if (!event.expected && recovery_.active) {
+        // Do not replay a queued edge into the producer's newer visibility state.
+        if (!event.expected && recovery_open()) {
             const auto pending = recovery_.render_tracks.find(event.series_key);
             if (pending != recovery_.render_tracks.end() &&
                 !(pending->second.awaiting_rebind &&
@@ -2281,9 +2351,9 @@ void SessionTelemetry::ApplyOnStrand(const Event& event) {
                     latest_admission_accepted_at_, first_at);
             }
         }
-        if (!recovery_.active || event.recovery_epoch == 0 ||
+        if (event.recovery_epoch == 0 ||
             event.recovery_epoch != recovery_.epoch ||
-            event.source_time < recovery_.outage_started_at) {
+            event.source_time < recovery_.outage_started_at || !recovery_open()) {
             UpdateRenderAvailabilityOnStrand(event.source_time);
             break;
         }
@@ -2732,6 +2802,13 @@ void SessionTelemetry::UpdateAudioFirstFrameAvailabilityOnStrand() {
     }
 }
 
+void SessionTelemetry::ResetRtcInboundAudioOnStrand() {
+    AssertOnStrand();
+    state_.rtc_inbound_audio = {};
+    // A request already in flight must not seed the replacement binding.
+    if (stats_in_flight_) rtc_audio_request_invalidated_ = true;
+}
+
 void SessionTelemetry::ReconcileAudioQualityExpectationOnStrand(
     bool reset_window) {
     AssertOnStrand();
@@ -2749,7 +2826,10 @@ void SessionTelemetry::ReconcileAudioQualityExpectationOnStrand(
     }
     if (has_active && has_expected && !reset_window) return;
 
-    if (reset_window) audio_stats_baselines_.clear();
+    if (reset_window) {
+        ResetRtcInboundAudioOnStrand();
+        audio_stats_baselines_.clear();
+    }
     state_.audio_window_samples = 0;
     state_.audio_window_concealed_samples = 0;
     state_.audio_window_silent_concealed_samples = 0;
@@ -3253,7 +3333,7 @@ void SessionTelemetry::MaybeFinishReconnectOnStrand(Clock::time_point now) {
     const auto operation = operations_.find(recovery_.operation_id);
     if (operation == operations_.end() || operation->second.terminal) {
         recovery_.active = false;
-        active_recovery_epoch_.store(0, std::memory_order_release);
+        ReleaseRecoveryEpoch(active_recovery_epoch_, recovery_.epoch);
         return;
     }
 
@@ -3379,7 +3459,8 @@ void SessionTelemetry::MaybeFinishReconnectOnStrand(Clock::time_point now) {
         }
     };
 
-    if (all_video_recovered && all_audio_recovered && all_render_recovered) {
+    const bool expired = now - recovery_.signaling_restored_at >= kRecoveryObservationWindow;
+    if (!expired && all_video_recovered && all_audio_recovered && all_render_recovered) {
         settle_video(false);
         settle_audio(false);
         settle_render(false);
@@ -3407,11 +3488,11 @@ void SessionTelemetry::MaybeFinishReconnectOnStrand(Clock::time_point now) {
                 : OperationOutcome::Success,
             finished_at);
         recovery_.active = false;
-        active_recovery_epoch_.store(0, std::memory_order_release);
+        ReleaseRecoveryEpoch(active_recovery_epoch_, recovery_.epoch);
         return;
     }
 
-    if (now - recovery_.signaling_restored_at >= kRecoveryObservationWindow) {
+    if (expired) {
         settle_video(true);
         settle_audio(true);
         settle_render(true);
@@ -3431,7 +3512,7 @@ void SessionTelemetry::MaybeFinishReconnectOnStrand(Clock::time_point now) {
         FinishOperationOnStrand(
             operation->second, OperationOutcome::Timeout, now);
         recovery_.active = false;
-        active_recovery_epoch_.store(0, std::memory_order_release);
+        ReleaseRecoveryEpoch(active_recovery_epoch_, recovery_.epoch);
     }
 }
 
@@ -3880,6 +3961,7 @@ void SessionTelemetry::UpdateLocalDeviceStatsOnStrand(Clock::time_point now) {
     state_.device_switch_successes = 0;
     state_.device_switch_failures = 0;
     state_.device_switch_timeouts = 0;
+    bool device_switch_inflight = false;
     for (const auto& summary : state_.operation_summaries) {
         if (summary.kind != OperationKind::CameraDeviceSwitch &&
             summary.kind != OperationKind::MicrophoneDeviceSwitch &&
@@ -3890,6 +3972,7 @@ void SessionTelemetry::UpdateLocalDeviceStatsOnStrand(Clock::time_point now) {
         state_.device_switch_successes += summary.success + summary.degraded_success;
         state_.device_switch_failures += summary.failure;
         state_.device_switch_timeouts += summary.timeout;
+        device_switch_inflight |= summary.inflight != 0;
     }
     if (state_.device_switch_attempts == 0) {
         state_.device_failure_availability = Availability::NotExpected;
@@ -3899,7 +3982,7 @@ void SessionTelemetry::UpdateLocalDeviceStatsOnStrand(Clock::time_point now) {
         state_.device_failure_availability = Availability::Unsupported;
         state_.device_failure_reason =
             "operation_outcome_valid_native_failure_category_not_exposed";
-    } else if (state_.device_switch_successes < state_.device_switch_attempts) {
+    } else if (device_switch_inflight) {
         state_.device_failure_availability = Availability::WarmingUp;
         state_.device_failure_reason = "device_switch_operation_inflight";
     } else {
@@ -4233,6 +4316,10 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
     state_.inbound_video_rtp_streams = 0;
     state_.inbound_video_active_decode_streams = 0;
     bool decode_stream_coverage = true;
+    bool drop_total_coverage = true;
+    bool drop_window_coverage = true;
+    bool received_window_coverage = true;
+    std::optional<Clock::time_point> drop_window_start;
     state_.inbound_video_frames_dropped = 0;
     state_.outbound_video_frames_encoded = 0;
     state_.outbound_video_frames_sent = 0;
@@ -4360,7 +4447,10 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
 
             const auto key = "in/" + pc_report.PeerKey(video_pc_index) + "/" +
                 (stream.id.empty() ? stream.ssrc : stream.id);
-            video_seen.insert(key);
+            const bool unique_track = video_seen.insert(key).second &&
+                (!stream.id.empty() || !stream.ssrc.empty());
+            if (!unique_track || !(mask & kVideoDroppedFrames))
+                drop_total_coverage = false;
             auto& baseline = video_stats_baselines_[key];
             VideoStatsBaseline current;
             current.primary_frames = stream.frames_received;
@@ -4395,6 +4485,12 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
                 current.assembly.AddDelta(baseline.assembly, assembly);
                 current.jitter_buffer.AddDelta(baseline.jitter_buffer, jitter_buffer);
                 if (!(mask & kVideoSecondaryFrames)) decode_stream_coverage = false;
+                // The aggregate ratio requires both deltas on every inbound
+                // track, from the same sampling window. Missing is not zero.
+                if (!(mask & kVideoPrimaryFrames)) received_window_coverage = false;
+                if (drop_window_start && *drop_window_start != baseline.observed_at)
+                    drop_window_coverage = false;
+                drop_window_start = baseline.observed_at;
                 if ((mask & kVideoPrimaryFrames) != 0) {
                     state_.window_inbound_video_frames_received +=
                         current.primary_frames - baseline.primary_frames;
@@ -4417,13 +4513,15 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
                 }
             } else {
                 decode_stream_coverage = false;
+                drop_window_coverage = false;
             }
             if ((mask & (kVideoSecondaryFrames | kVideoProcessingTime)) ==
                 (kVideoSecondaryFrames | kVideoProcessingTime)) {
                 ++processing_supported;
             }
             baseline = current;
-            baseline.initialized = true;
+            // A duplicate key cannot seed deltas for the next unique sample.
+            baseline.initialized = unique_track;
         }
         for (const auto& stream : pc_report.outbound_rtp) {
             if (!stream.kind_available || stream.kind != "video") continue;
@@ -4558,7 +4656,12 @@ void SessionTelemetry::UpdateVideoStatsOnStrand(
         static_cast<std::uint64_t>(state_.inbound_video_active_decode_streams);
     if (!decode_stream_coverage || state_.inbound_video_rtp_streams == 0)
         state_.inbound_video_active_decode_streams = -1;
-    if (inbound_drop_denominator > 0) {
+    state_.inbound_video_frames_dropped_available =
+        drop_total_coverage && state_.inbound_video_rtp_streams > 0;
+    state_.window_inbound_video_frames_dropped_available =
+        state_.inbound_video_frames_dropped_available && drop_window_coverage;
+    if (state_.window_inbound_video_frames_dropped_available &&
+        received_window_coverage && inbound_drop_denominator > 0) {
         state_.inbound_video_frame_drop_ratio =
             static_cast<double>(state_.window_inbound_video_frames_dropped) /
             static_cast<double>(inbound_drop_denominator);
@@ -4729,6 +4832,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
     const RoomStatsReport& report,
     Clock::time_point received_at) {
     AssertOnStrand();
+    video_layer_window_.Sample(report.reports, state_.video_layers, state_.capacity_drops);
     enum : std::uint32_t {
         kPackets = 1u << 0, kRetransmittedPackets = 1u << 1,
         kRetransmittedBytes = 1u << 2, kFecPackets = 1u << 3,
@@ -5369,6 +5473,8 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
     state_.media_path_rtt_max_ms = -1.0;
     state_.media_available_outgoing_bitrate_bps = -1.0;
     state_.media_available_incoming_bitrate_bps = -1.0;
+    state_.receive_path = {};
+    receive_path_at_ = received_at;
     state_.data_channel_count = 0;
     state_.data_channel_open_count = 0;
     state_.data_channel_labels.clear();
@@ -5481,6 +5587,19 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                 continue;
             }
             ++selected_available;
+            const bool receiving = pc_report.peer_role == StatsReport::PeerRole::Subscriber ||
+                                   pc_report.peer_role == StatsReport::PeerRole::Shared;
+            const bool changed = transport.selected_candidate_pair_id != baseline.selected_pair_id ||
+                (transport.selected_candidate_pair_changes_available && baseline.changes_available &&
+                 transport.selected_candidate_pair_changes != baseline.selected_pair_changes);
+            auto& rx = state_.receive_path;
+            if (receiving) {
+                ++rx.selected;
+                // Aggregating unrelated transports would make a fixed estimate look fresh.
+                rx.incoming_bitrate_bps = -1.0;
+                rx.received_bytes_delta = -1;
+                rx.changed = rx.selected == 1 && baseline.initialized ? static_cast<int>(changed) : -1;
+            }
             if (baseline.initialized) {
                 if (transport.selected_candidate_pair_changes_available &&
                     baseline.changes_available) {
@@ -5508,7 +5627,16 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                     return item.id == transport.selected_candidate_pair_id &&
                         item.current_pair && item.selected_relationship_available;
                 });
+            const auto previous_bytes = baseline.selected_received_bytes;
+            baseline.selected_received_bytes.reset();
             if (pair == pc_report.candidate_pairs.end()) continue;
+            if (receiving && pair->bytes_received_available) {
+                baseline.selected_received_bytes = pair->bytes_received;
+                if (rx.changed == 0 && previous_bytes && pair->bytes_received >= *previous_bytes &&
+                    pair->bytes_received - *previous_bytes <= static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)())) {
+                    rx.received_bytes_delta = static_cast<std::int64_t>(pair->bytes_received - *previous_bytes);
+                }
+            }
             ++resolved;
             if (pair->current_round_trip_time_available &&
                 std::isfinite(pair->current_round_trip_time) &&
@@ -5531,6 +5659,7 @@ void SessionTelemetry::UpdateNetworkStatsOnStrand(
                 std::isfinite(pair->available_incoming_bitrate) &&
                 pair->available_incoming_bitrate >= 0.0) {
                 has_bandwidth = true;
+                if (receiving && rx.selected == 1) rx.incoming_bitrate_bps = pair->available_incoming_bitrate;
                 state_.media_available_incoming_bitrate_bps = (std::max)(
                     state_.media_available_incoming_bitrate_bps,
                     pair->available_incoming_bitrate);
@@ -6111,6 +6240,34 @@ void SessionTelemetry::UpdateAudioStatsOnStrand(
             stretch_supported == audio_streams && stretch_warmed == audio_streams
             ? "audio_quality_window_valid" : "audio_quality_partial_coverage";
     }
+    // Capture only deltas from the same binding interval. Expectation
+    // reconciliation below intentionally erases QoE values while muted.
+    auto& rtc = state_.rtc_inbound_audio;
+    const bool first = rtc.received_at == Clock::time_point{};
+    rtc = {};
+    if (!rtc_audio_request_invalidated_ && report.successful_peer_connection_count && audio_streams) {
+        rtc.received_at = received_at;
+        const auto availability = [first](Availability value) {
+            return first && value == Availability::Valid ? Availability::WarmingUp : value;
+        };
+        rtc.concealment = availability(state_.audio_concealment_availability);
+        rtc.jitter_buffer = availability(state_.audio_jitter_buffer_availability);
+        if (rtc.concealment == Availability::Valid) {
+            rtc.concealment_partial = concealment_warmed != audio_streams;
+            rtc.samples = concealment_sample_delta;
+            rtc.concealed_samples = concealed_delta;
+            rtc.silent_concealed_samples = silent_delta;
+            rtc.concealment_events = event_delta;
+            rtc.concealed_ratio = state_.audio_concealed_ratio;
+            rtc.non_silent_concealed_ratio = state_.audio_non_silent_concealed_ratio;
+        }
+        if (rtc.jitter_buffer == Availability::Valid) {
+            rtc.jitter_buffer_partial = jitter_warmed != audio_streams;
+            rtc.delay_ms = state_.audio_jitter_buffer_delay_ms;
+            rtc.target_delay_ms = state_.audio_jitter_buffer_target_delay_ms;
+            rtc.minimum_delay_ms = state_.audio_jitter_buffer_minimum_delay_ms;
+        }
+    }
     ReconcileAudioQualityExpectationOnStrand(false);
 
     state_.audio_source_streams = 0;
@@ -6207,8 +6364,18 @@ void SessionTelemetry::CompleteStatsOnStrand(
     }
     stats_in_flight_ = false;
     const auto now = Clock::now();
+    if (provider_failed || report.superseded) {
+        state_.receive_path = {};
+        receive_path_at_ = {};
+        for (auto& [_, transport] : transport_baselines_) transport.selected_received_bytes.reset();
+    }
     // Keep the single-flight slot until its actual completion, including shutdown.
     if (!stats_started_ || in_flight_epoch_ != stats_epoch_ || report.superseded) {
+        if (report.superseded) {
+            ResetRtcInboundAudioOnStrand();
+            video_layer_window_.Reset();
+            state_.video_layers.clear();
+        }
         state_.stats_in_flight = false;
         ++state_.late_callbacks;
         if (stopping_) FinalizeStopOnStrand();
@@ -6382,9 +6549,11 @@ void SessionTelemetry::UpdateResourceTrendOnStrand(
     if (sample.handle_count_availability == Availability::Valid) {
         point.handle_count = sample.handle_count;
     }
-    if (!resource_baseline_ &&
-        (point.working_set_bytes || point.private_bytes ||
-         point.thread_count || point.handle_count)) {
+    // All deltas must share one observation time. Partial startup samples
+    // still contribute to the trend without pinning an incomplete baseline.
+    const bool complete = point.working_set_bytes && point.private_bytes &&
+        point.thread_count && point.handle_count;
+    if (!resource_baseline_ && complete) {
         resource_baseline_ = point;
     }
     resource_trend_.push_back(point);
@@ -6492,29 +6661,24 @@ void SessionTelemetry::UpdateResourceTrendOnStrand(
         state_.resource_trend_reason = "resource_trend_minimum_window_not_met";
     }
 
-    if (resource_baseline_) {
+    if (complete) {
         const auto& baseline = *resource_baseline_;
-        const bool complete = baseline.working_set_bytes && point.working_set_bytes &&
-            baseline.private_bytes && point.private_bytes &&
-            baseline.thread_count && point.thread_count &&
-            baseline.handle_count && point.handle_count;
-        if (complete) {
-            state_.resource_session_delta_availability = Availability::Valid;
-            state_.resource_session_delta_reason =
-                "session_baseline_to_latest_sample_delta_valid";
-            state_.working_set_delta_bytes = SaturatingSignedDelta(
-                *point.working_set_bytes, *baseline.working_set_bytes);
-            state_.private_bytes_delta = SaturatingSignedDelta(
-                *point.private_bytes, *baseline.private_bytes);
-            state_.thread_count_delta = SaturatingSignedDelta(
-                *point.thread_count, *baseline.thread_count);
-            state_.handle_count_delta = SaturatingSignedDelta(
-                *point.handle_count, *baseline.handle_count);
-        } else {
-            state_.resource_session_delta_availability = Availability::WarmingUp;
-            state_.resource_session_delta_reason =
-                "resource_baseline_or_latest_sample_partial";
-        }
+        state_.resource_session_delta_availability = Availability::Valid;
+        state_.resource_session_delta_reason =
+            "session_baseline_to_latest_sample_delta_valid";
+        state_.working_set_delta_bytes = SaturatingSignedDelta(
+            *point.working_set_bytes, *baseline.working_set_bytes);
+        state_.private_bytes_delta = SaturatingSignedDelta(
+            *point.private_bytes, *baseline.private_bytes);
+        state_.thread_count_delta = SaturatingSignedDelta(
+            *point.thread_count, *baseline.thread_count);
+        state_.handle_count_delta = SaturatingSignedDelta(
+            *point.handle_count, *baseline.handle_count);
+    } else if (resource_baseline_ || point.working_set_bytes || point.private_bytes ||
+               point.thread_count || point.handle_count) {
+        state_.resource_session_delta_availability = Availability::WarmingUp;
+        state_.resource_session_delta_reason =
+            "resource_baseline_or_latest_sample_partial";
     }
 }
 
@@ -6915,6 +7079,15 @@ Snapshot SessionTelemetry::BuildSnapshotOnStrand(Clock::time_point now) const {
         snapshot.ui_lag_availability = Availability::Timeout;
         snapshot.ui_lag_reason = "ui_probe_timeout";
     }
+    // Other events can advance last_sample_at independently of network reports.
+    if (!stats_started_ || receive_path_at_ == Clock::time_point{} || now - receive_path_at_ > stale_after_) {
+        snapshot.receive_path = {};
+    }
+    // Other events can advance last_sample_at independently of inbound RTP.
+    if (snapshot.rtc_inbound_audio.received_at != Clock::time_point{} &&
+        now - snapshot.rtc_inbound_audio.received_at > stale_after_) {
+        snapshot.rtc_inbound_audio = {};
+    }
     if (snapshot.last_sample_at != Clock::time_point{}) {
         snapshot.sample_age_ms = (std::max)(std::int64_t{0},
             static_cast<std::int64_t>(
@@ -6925,6 +7098,10 @@ Snapshot SessionTelemetry::BuildSnapshotOnStrand(Clock::time_point now) const {
             snapshot.availability != Availability::Unsupported) {
             snapshot.availability = Availability::Stale;
             snapshot.reason = "sample_stale";
+        }
+        // Gauge and counter events do not refresh the last RTC report.
+        if (receive_path_at_ == Clock::time_point{} || now - receive_path_at_ > stale_after_) {
+            snapshot.video_layers.clear();
             snapshot.audio_playout_ms = -1.0;
             if (snapshot.native_video_freeze_availability == Availability::Valid) {
                 snapshot.native_video_freeze_availability = Availability::Stale;
@@ -6957,6 +7134,18 @@ Snapshot SessionTelemetry::BuildSnapshotOnStrand(Clock::time_point now) const {
                     reason = "stats_sample_stale";
                 }
             };
+            stale_network(snapshot.audio_source_availability, snapshot.audio_source_reason);
+            stale_network(snapshot.audio_echo_availability, snapshot.audio_echo_reason);
+            stale_network(snapshot.video_source_availability, snapshot.video_source_reason);
+            stale_network(snapshot.data_channel_availability, snapshot.data_channel_reason);
+            stale_network(snapshot.remote_outbound_rtcp_availability, snapshot.remote_outbound_rtcp_reason);
+            stale_network(snapshot.video_publish_plan_availability, snapshot.video_publish_plan_reason);
+            snapshot.video_send_queue_ms_per_packet_stale = snapshot.video_send_queue_ms_per_packet >= 0.0;
+            snapshot.video_send_queue_ms_per_packet = -1.0;
+            snapshot.video_assembly_ms_per_frame_stale = snapshot.video_assembly_ms_per_frame >= 0.0;
+            snapshot.video_assembly_ms_per_frame = -1.0;
+            snapshot.video_jitter_buffer_ms_per_frame_stale = snapshot.video_jitter_buffer_ms_per_frame >= 0.0;
+            snapshot.video_jitter_buffer_ms_per_frame = -1.0;
             stale_network(snapshot.inbound_rtp_traffic_availability,
                           snapshot.inbound_rtp_traffic_reason);
             stale_network(snapshot.outbound_rtp_traffic_availability,

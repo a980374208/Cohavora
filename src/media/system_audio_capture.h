@@ -20,6 +20,10 @@ struct SystemAudioOutput {
 
 struct SystemAudioCaptureConfig {
     std::string output_id; // Empty follows the server's default output.
+    // 0 = capture all system audio excluding Cohavora's own process tree (default).
+    // Non-zero = capture ONLY the specified target application process tree (e.g. shared game window PID);
+    // never falls back to capturing whole-system audio if the target process is missing, exits, or fails activation.
+    std::uint32_t target_process_id = 0;
 };
 
 enum class SystemAudioCapturePhase { Connecting, Ready, Failed };
@@ -58,6 +62,7 @@ public:
 struct SystemAudioCapabilities {
     bool available = false;
     bool supports_output_selection = false;
+    bool supports_target_process_capture = false;
 };
 
 std::unique_ptr<ISystemAudioCapture> CreateSystemAudioCapture();

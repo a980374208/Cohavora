@@ -11,6 +11,7 @@
 #include "api/video_codecs/video_encoder.h"
 #include "api/video_codecs/video_encoder_factory.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -24,8 +25,19 @@ namespace livekit {
 
 inline constexpr char kPreEncodedVideoStorageRepresentation[] = "cohavora-pre-encoded";
 
+enum class EncodedPushResult { Accepted, Invalid, QueueFull, WaitingForKey };
+
 namespace detail {
 class EncodedFeedbackQueue;
+
+// Each native access unit owns its admission receipt. Capture delivers to
+// subscribers synchronously; one rejection must survive all later observers.
+struct EncodedAdmission {
+    std::size_t bytes;
+    bool key;
+    std::atomic<EncodedPushResult> result{EncodedPushResult::Accepted};
+};
+EncodedAdmission* AccessUnitAdmission(const VideoFrame& frame);
 } // namespace detail
 
 /// External hardware-encoded frame payload injected into EncodedVideoSource.
@@ -53,6 +65,8 @@ struct EncodedVideoFeedback {
 class EncodedVideoSource final : public VideoSource {
 public:
     static constexpr std::size_t kMaxFeedbackQueueSize = 32;
+    static constexpr std::size_t kMaxPendingAccessUnits = 8;
+    static constexpr std::size_t kMaxPendingBytes = 8 * 1024 * 1024;
 
     static std::string NormalizeCodecName(std::string_view codec);
     static std::shared_ptr<EncodedVideoSource> Create(
@@ -70,7 +84,11 @@ public:
 
     /// Validates and wraps the encoded bitstream into a native VideoFrame,
     /// then delivers it to attached VideoSource sinks (such as RtcVideoSource).
+    /// Success means admission, not remote delivery.
     bool PushEncodedFrame(EncodedVideoPacket packet);
+    EncodedPushResult TryPushEncodedFrame(EncodedVideoPacket packet);
+    // Also used by the C bridge to reject oversized input before copying.
+    void RejectAccessUnit();
 
     /// Bounded feedback ring (capacity = kMaxFeedbackQueueSize, dropping oldest).
     void PushFeedback(EncodedVideoFeedback feedback);
@@ -84,6 +102,7 @@ public:
 
 private:
     std::string codec_name_;
+    std::atomic<std::uint64_t> missing_units_{0};
     std::shared_ptr<detail::EncodedFeedbackQueue> feedback_queue_;
 };
 

@@ -9,6 +9,8 @@
 #include <functional>
 #include <memory>
 
+namespace livekit { class VideoSource; }
+
 namespace livekit::ohos {
 
 struct OhosCameraCaptureConfig {
@@ -32,6 +34,8 @@ public:
     OhosCameraCapture(const OhosCameraCapture&) = delete;
     OhosCameraCapture& operator=(const OhosCameraCapture&) = delete;
 
+    // Called only by the native handle owner between Create and Start.
+    bool BindSourceBeforeStart(const std::shared_ptr<VideoSource>& source);
     bool Start();
     void Stop();
     bool IsRunning() const noexcept;

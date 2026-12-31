@@ -6,6 +6,7 @@
 
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
 
+#include "received_packet_diagnostic.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -276,6 +277,188 @@ private:
     std::array<Pending, kCapacity> pending_{};
     std::size_t head_ = 0, size_ = 0, since_snapshot_ = 0, pending_head_ = 0;
     uint64_t sequence_ = 0;
+};
+
+// The single-camera probe runs without enabling the decoder registry. Only
+// inputs with matching packet metadata and a unique assembled frame qualify.
+// Each real decoder keeps its own short history because a raw output callback
+// supplies only an RTP timestamp and may arrive after selection changes.
+class SelectedFrameDecodeDiagnostic final {
+    using Probe = ReceivedPacketDiagnostic;
+public:
+    void Input(const webrtc::EncodedImage& image) noexcept {
+        const auto epoch = Probe::next_selection_.load(std::memory_order_acquire);
+        const auto camera = Probe::selected_camera_.load(std::memory_order_acquire);
+        if (!epoch && !preselection_) return;
+        const auto& packets = image.PacketInfos();
+        const bool other = !camera || (!packets.empty() && packets[0].ssrc() && packets[0].ssrc() != camera);
+        const auto timestamp = image.RtpTimestamp();
+        bool known = !other && !packets.empty() && packets.size() <= ReceivedDecodeDiagnostic::kMaxPacketInfos;
+        // The receiver stamps packet infos with the local RTC clock and
+        // truncates their maximum to ms for RtpFrameObject::ReceivedTime.
+        // No cross-domain conversion or boundary equality is inferred.
+        const auto now = webrtc::TimeMillis();
+        auto first = now;
+        std::int64_t last = 0;
+        for (std::size_t i = 0; known && i < packets.size(); ++i) {
+            const auto received = packets[i].receive_time();
+            known = packets[i].ssrc() == camera && packets[i].rtp_timestamp() == timestamp &&
+                received.IsFinite() && received.ms() > 0 && received.ms() <= now;
+            if (known) {
+                first = (std::min)(first, received.ms());
+                last = (std::max)(last, received.ms());
+            }
+        }
+        observed_.store(true, std::memory_order_release);
+        Visit(timestamp, true, [&](Probe* selected) {
+            // Decode can produce an output even when the input metadata
+            // cannot be attributed to a selection or assembly slot.
+            auto* call = Remember(timestamp);
+            if (other || !selected || selected->camera_ != camera) return;
+            auto& target = *selected;
+            auto* frame = target.Find(timestamp);
+            if (!known && !frame && (packets.empty() || !packets[0].ssrc())) return;
+            known = known && call && epoch == target.selection_ && first > target.selected_ms_ &&
+                frame && !frame->input && !frame->unknown &&
+                frame->marker == static_cast<std::uint64_t>(last - target.selected_ms_);
+            if (!known || !call || !frame || frame->ambiguous || !target.BindingActive()) {
+                if (frame) {
+                    frame->ambiguous = true;
+                    if (!known) frame->unknown = true;
+                }
+                ++target.counts_.decode_unknown;
+                return;
+            }
+            if (selection_ != target.selection_) {
+                selection_ = target.selection_;
+                outstanding_ = 0;
+            }
+            ++outstanding_;
+            call->selection = selection_;
+            frame->marker = call->id;
+            frame->input = true;
+            ++target.counts_.decoder_inputs;
+            target.counts_.last_input_sequence = frame->sequence;
+        });
+    }
+
+    void Output(const webrtc::VideoFrame& image) noexcept {
+        const auto epoch = Probe::next_selection_.load(std::memory_order_acquire);
+        if (!observed_.load(std::memory_order_acquire)) return;
+        const auto timestamp = image.rtp_timestamp();
+        Visit(timestamp, false, [&](Probe* selected) {
+            Call* matched = nullptr;
+            unsigned matches = 0, current = 0;
+            for (auto& call : calls_) {
+                if (!call.id || call.timestamp != timestamp) continue;
+                ++matches;
+                matched = &call;
+                if (call.selection == selection_) ++current;
+            }
+            if (matched && matches == 1) matched->returned = true;
+            if (!selected || epoch != selected->selection_ || selected->selection_ != selection_ ||
+                !selected->BindingActive()) return;
+            auto& target = *selected;
+            auto* frame = target.Find(timestamp);
+            if (current && frame && (lost_ || matches != 1 || Retired(timestamp))) {
+                frame->unknown = frame->unknown || lost_;
+                frame->ambiguous = true;
+                ++target.counts_.decode_unknown;
+                return;
+            }
+            if (!current || !matched || !frame || !frame->OwnsCall(matched->id)) {
+                // An old selection cannot consume new work. A lost timestamp or
+                // an evicted in-flight record cannot prove zero decoder output.
+                if (current || (!matches && !Retired(timestamp) && outstanding_)) {
+                    ++target.counts_.decode_unknown;
+                    if (current && frame) frame->unknown = true;
+                    if (!matches && outstanding_) {
+                        for (auto& pending : target.frames_)
+                            if (pending.input && !pending.output) pending.unknown = true;
+                    }
+                }
+                return;
+            }
+            if (frame->output || frame->ambiguous || frame->unknown) {
+                frame->ambiguous = true;
+                ++target.counts_.decode_unknown;
+                return;
+            }
+            frame->output = true;
+            if (outstanding_) --outstanding_;
+            ++target.counts_.decoder_outputs;
+            target.counts_.last_output_sequence = frame->sequence;
+        });
+    }
+private:
+    struct Call {
+        std::uint64_t id = 0;
+        std::uint32_t timestamp = 0;
+        bool returned = false;
+        std::uint64_t selection = 0;
+    };
+    // A callback permits reclaiming a slot, never assuming that this
+    // timestamp cannot be returned again. Cover evicted calls by a
+    // conservative circular interval, including across RTP rollover.
+    bool Retired(std::uint32_t timestamp) const noexcept {
+        return retired_ && timestamp - first_ <= last_ - first_;
+    }
+    Call* Remember(std::uint32_t timestamp) noexcept {
+        if (lost_) return nullptr;
+        for (std::size_t i = 0; i < calls_.size(); ++i) {
+            auto& slot = calls_[head_];
+            head_ = (head_ + 1) % calls_.size();
+            if (slot.id && !slot.returned) continue;
+            if (slot.id && !Retired(slot.timestamp)) {
+                if (!retired_) first_ = last_ = slot.timestamp;
+                else if (first_ - slot.timestamp < slot.timestamp - last_) first_ = slot.timestamp;
+                else last_ = slot.timestamp;
+                retired_ = true;
+            }
+            slot = {++next_call_, timestamp, false, 0};
+            return &slot;
+        }
+        lost_ = true;
+        return nullptr;
+    }
+    // Keep this decoder's unresolved inputs across selections, including
+    // the interval when the old observer is gone but the decoder survives.
+    template<class F>
+    void Visit(std::uint32_t timestamp, bool input, F&& update) noexcept {
+        constexpr std::uint64_t overflow = std::uint64_t{1} << 33;
+        try {
+            std::unique_lock lock(Probe::decode_mutex_, std::try_to_lock);
+            if (lock.owns_lock()) {
+                const auto pending = missed_.exchange(0, std::memory_order_acq_rel);
+                if (pending == overflow) lost_ = true;
+                else if (pending) Remember(static_cast<std::uint32_t>(pending - 1));
+                const auto selected = Probe::selected_.lock();
+                update(selected.get());
+                return;
+            }
+        } catch (...) {}
+        // The decoder cannot produce this call's output until Input
+        // returns. Preserve one missed timestamp for the next owner.
+        // Beyond that we cannot reconstruct the outstanding set.
+        if (input) {
+            std::uint64_t empty = 0;
+            if (!missed_.compare_exchange_strong(empty, std::uint64_t{timestamp} + 1))
+                missed_.store(overflow);
+        }
+        Probe::decode_contention_.fetch_add(1, std::memory_order_relaxed);
+    }
+    const bool preselection_ = [] {
+        const auto* flag = std::getenv("COHAVORA_RECEIVED_FRAME_DIAGNOSTIC");
+        return flag && flag[0] == '1' && !flag[1];
+    }();
+    std::atomic<std::uint64_t> missed_{0};
+    bool lost_ = false, retired_ = false;
+    std::uint32_t first_ = 0, last_ = 0;
+    std::uint64_t selection_ = 0, outstanding_ = 0;
+    inline static std::uint64_t next_call_ = 0; // protected by Probe::decode_mutex_
+    std::atomic<bool> observed_{false};
+    std::array<Call, Probe::kFrameWindow> calls_{};
+    std::size_t head_ = 0;
 };
 
 struct ReceivedDecodeRegistrySnapshot {

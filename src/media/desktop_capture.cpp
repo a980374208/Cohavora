@@ -18,11 +18,16 @@
 #include "libyuv/convert_from_argb.h"
 #include "libyuv/scale.h"
 #include <windows.h>
+#include <dwmapi.h>
 #include <wtsapi32.h>
 #include <objbase.h>
 #include "wgc_window_capture.h"
 #include <roapi.h>
+#pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "runtimeobject.lib")
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -185,6 +190,212 @@ auto MakeCapturer(DesktopSourceKind kind, bool allow_wgc_window = false) {
         : webrtc::DesktopCapturer::CreateWindowCapturer(Options(allow_wgc_window));
 }
 
+bool EqualsIgnoreCaseAscii(const std::string &a, const char *b) {
+    const std::size_t n = std::strlen(b);
+    if (a.size() != n) return false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const unsigned char ca = static_cast<unsigned char>(a[i]);
+        const unsigned char cb = static_cast<unsigned char>(b[i]);
+        const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
+        const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
+        if (la != lb) return false;
+    }
+    return true;
+}
+
+bool IsCapturableTopLevelWindow(HWND hwnd, const std::string &title) {
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
+        return false;
+    }
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+        return false;
+    }
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    // Reject click-through layered overlays (shadows, HUD sentinels, input sinks).
+    if ((exStyle & WS_EX_LAYERED) != 0 && (exStyle & WS_EX_TRANSPARENT) != 0) {
+        return false;
+    }
+    std::string trimmed = title;
+    while (!trimmed.empty() && static_cast<unsigned char>(trimmed.front()) <= 0x20) trimmed.erase(trimmed.begin());
+    while (!trimmed.empty() && static_cast<unsigned char>(trimmed.back()) <= 0x20) trimmed.pop_back();
+    if (trimmed.empty() ||
+        EqualsIgnoreCaseAscii(trimmed, "shadow") ||
+        EqualsIgnoreCaseAscii(trimmed, "no_active_wnd") ||
+        EqualsIgnoreCaseAscii(trimmed, "pecofence sentinel") ||
+        EqualsIgnoreCaseAscii(trimmed, "program manager") ||
+        EqualsIgnoreCaseAscii(trimmed, "default ime") ||
+        EqualsIgnoreCaseAscii(trimmed, "msctfime ui") ||
+        EqualsIgnoreCaseAscii(trimmed, "windows input experience")) {
+        return false;
+    }
+    wchar_t className[128]{};
+    const int classLen = GetClassNameW(hwnd, className, static_cast<int>(std::size(className)));
+    if (classLen > 0) {
+        const std::wstring_view cls(className, static_cast<std::size_t>(classLen));
+        if (cls == L"SysShadow" || cls == L"IME" || cls == L"MSCTFIME UI" ||
+            cls == L"DummyDWMListenerWindow" || cls == L"EdgeUiInputTopWndClass" ||
+            cls == L"Progman" || cls == L"WorkerW") {
+            return false;
+        }
+    }
+    if (!IsIconic(hwnd)) {
+        RECT rc{};
+        if (!GetWindowRect(hwnd, &rc)) {
+            return false;
+        }
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        if (w < 48 || h < 48) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// PrintWindow-only fallback capturer for windows rejected by WGC CreateForWindow.
+// Never falls back to GetDC(nullptr) / screen-coordinate BitBlt so overlapping
+// private windows can never leak into a single-window share (fail-closed).
+class LayeredOrScreenRectWindowCapturer final : public webrtc::DesktopCapturer {
+public:
+    LayeredOrScreenRectWindowCapturer() = default;
+    ~LayeredOrScreenRectWindowCapturer() override { ReleaseDib(); }
+
+    bool GetSourceList(SourceList *) override { return false; }
+    bool SelectSource(SourceId source) override {
+        hwnd_ = reinterpret_cast<HWND>(source);
+        return hwnd_ != nullptr && IsWindow(hwnd_) != FALSE;
+    }
+    void Start(Callback *callback) override { callback_ = callback; }
+    void CaptureFrame() override {
+        if (!callback_) return;
+        if (!hwnd_ || !IsWindow(hwnd_)) {
+            callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+            return;
+        }
+        if (!IsWindowVisible(hwnd_) || IsIconic(hwnd_)) {
+            callback_->OnCaptureResult(Result::ERROR_TEMPORARY, nullptr);
+            return;
+        }
+        RECT rc{};
+        if (FAILED(DwmGetWindowAttribute(hwnd_, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc))) ||
+            rc.right <= rc.left || rc.bottom <= rc.top) {
+            if (!GetWindowRect(hwnd_, &rc)) {
+                callback_->OnCaptureResult(Result::ERROR_TEMPORARY, nullptr);
+                return;
+            }
+        }
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        if (w < 2 || h < 2 || w > 16384 || h > 16384) {
+            callback_->OnCaptureResult(Result::ERROR_TEMPORARY, nullptr);
+            return;
+        }
+        if (!EnsureDib(w, h)) {
+            callback_->OnCaptureResult(Result::ERROR_PERMANENT, nullptr);
+            return;
+        }
+
+        // Pre-fill sparse sample slots with an impossible premultiplied/GDI BGRA
+        // sentinel (A=0x01 < B=0x04) so legitimate all-black windows (0x00000000u
+        // or 0xFF000000u) overwrite the sentinel and succeed, while untouched DIBs
+        // (e.g. UpdateLayeredWindow returning TRUE without drawing) fail closed.
+        constexpr std::uint32_t kPrintWindowSentinel = 0x01020304u;
+        const std::size_t bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u;
+        std::memset(dib_bits_, 0, bytes);
+        auto *px = static_cast<std::uint32_t *>(dib_bits_);
+        const std::size_t totalPixels = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+        const std::size_t step = std::max<std::size_t>(1, totalPixels / 128);
+        for (std::size_t i = 0; i < totalPixels; i += step) {
+            px[i] = kPrintWindowSentinel;
+        }
+
+        bool captured = false;
+        if (PrintWindow(hwnd_, mem_dc_, PW_RENDERFULLCONTENT) != FALSE) {
+            for (std::size_t i = 0; i < totalPixels; i += step) {
+                if (px[i] != kPrintWindowSentinel) {
+                    captured = true;
+                } else {
+                    px[i] = 0u;
+                }
+            }
+        }
+
+        if (!captured) {
+            callback_->OnCaptureResult(Result::ERROR_TEMPORARY, nullptr);
+            return;
+        }
+
+        auto frame = std::make_unique<webrtc::BasicDesktopFrame>(webrtc::DesktopSize(w, h));
+        const int rowBytes = w * 4;
+        const auto *src = static_cast<const std::uint8_t *>(dib_bits_);
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t *dstRow = frame->data() + y * frame->stride();
+            std::memcpy(dstRow, src + static_cast<std::size_t>(y) * rowBytes, static_cast<std::size_t>(rowBytes));
+            for (int x = 0; x < w; ++x) {
+                dstRow[x * 4 + 3] = 0xFF;
+            }
+        }
+        frame->set_capturer_id(webrtc::DesktopCapturerId::kWindowCapturerWinGdi);
+        frame->mutable_updated_region()->SetRect(webrtc::DesktopRect::MakeWH(w, h));
+        callback_->OnCaptureResult(Result::SUCCESS, std::move(frame));
+    }
+
+private:
+    bool EnsureDib(int w, int h) {
+        if (mem_dc_ && dib_bitmap_ && dib_bits_ && dib_w_ == w && dib_h_ == h) {
+            return true;
+        }
+        ReleaseDib();
+        mem_dc_ = CreateCompatibleDC(nullptr);
+        if (!mem_dc_) return false;
+
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // top-down BGRA
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        dib_bitmap_ = CreateDIBSection(mem_dc_, &bmi, DIB_RGB_COLORS, &dib_bits_, nullptr, 0);
+        if (!dib_bitmap_ || !dib_bits_) {
+            ReleaseDib();
+            return false;
+        }
+        old_obj_ = SelectObject(mem_dc_, dib_bitmap_);
+        dib_w_ = w;
+        dib_h_ = h;
+        return true;
+    }
+
+    void ReleaseDib() {
+        if (mem_dc_ && old_obj_) {
+            SelectObject(mem_dc_, old_obj_);
+            old_obj_ = nullptr;
+        }
+        if (dib_bitmap_) {
+            DeleteObject(dib_bitmap_);
+            dib_bitmap_ = nullptr;
+        }
+        if (mem_dc_) {
+            DeleteDC(mem_dc_);
+            mem_dc_ = nullptr;
+        }
+        dib_bits_ = nullptr;
+        dib_w_ = 0;
+        dib_h_ = 0;
+    }
+
+    HWND hwnd_ = nullptr;
+    Callback *callback_ = nullptr;
+    HDC mem_dc_ = nullptr;
+    HBITMAP dib_bitmap_ = nullptr;
+    HGDIOBJ old_obj_ = nullptr;
+    void *dib_bits_ = nullptr;
+    int dib_w_ = 0;
+    int dib_h_ = 0;
+};
+
 class ComScope {
 public:
     ComScope() : result_(RoInitialize(RO_INIT_MULTITHREADED)) {}
@@ -268,12 +479,24 @@ public:
                     (window && probe_.use_legacy_wgc_window
                         ? webrtc::IsWgcSupported(webrtc::CaptureType::kWindow)
                         : IsOwnedWgcSupported(source.kind));
-                auto capturer = window && wgc_supported &&
-                    !probe_.use_legacy_wgc_window
-                    ? CreateOwnedWgcWindowGpuCapturer(
-                        [this](auto phase) { Notify(phase); })
-                    : (window ? MakeCapturer(source.kind, wgc_supported) : nullptr);
-                if (!window) {
+                std::unique_ptr<webrtc::DesktopCapturer> capturer;
+                if (window && probe_.use_legacy_wgc_window) {
+                    capturer = MakeCapturer(source.kind, wgc_supported);
+                } else if (window) {
+                    capturer = std::make_unique<ScreenCaptureFallback>(
+                        std::vector<ScreenCaptureFallback::Backend>{
+                            {[this, wgc_supported]() -> std::unique_ptr<webrtc::DesktopCapturer> {
+                                return wgc_supported
+                                    ? CreateOwnedWgcWindowGpuCapturer(
+                                        [this](auto phase) { Notify(phase); })
+                                    : nullptr;
+                            }, true},
+                            {[] { return MakeCapturer(DesktopSourceKind::Window, false); }, true},
+                            {[]() -> std::unique_ptr<webrtc::DesktopCapturer> {
+                                return std::make_unique<LayeredOrScreenRectWindowCapturer>();
+                            }, true},
+                        });
+                } else {
                     capturer = std::make_unique<ScreenCaptureFallback>(
                         std::vector<ScreenCaptureFallback::Backend>{
                             {[this]() -> std::unique_ptr<webrtc::DesktopCapturer> {
@@ -704,7 +927,13 @@ std::vector<DesktopSource> EnumerateDesktopSources() {
         auto capturer = MakeCapturer(kind);
         webrtc::DesktopCapturer::SourceList sources;
         if (!capturer || !capturer->GetSourceList(&sources)) continue;
-        for (const auto& source : sources) result.push_back({kind, source.id, source.title});
+        for (const auto& source : sources) {
+            if (kind == DesktopSourceKind::Window &&
+                !IsCapturableTopLevelWindow(reinterpret_cast<HWND>(source.id), source.title)) {
+                continue;
+            }
+            result.push_back({kind, source.id, source.title});
+        }
     }
     return result;
 }

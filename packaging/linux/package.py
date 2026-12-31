@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 SOURCE_PATHS = [
     ".gitignore", "CMakeLists.txt", "CMakePresets.json", "LICENSE", "README.md",
-    "build", "cmake", "src", "packaging",
+    "build", "cmake", "src", "packaging", "protos",
     "samples/CMakeLists.txt", "samples/simple_room.cpp",
 ]
 
@@ -108,11 +108,7 @@ def collect_qt_notices(roots, destination):
 
 
 def linked_input_identity(build):
-    cache = {}
-    for line in (build / "CMakeCache.txt").read_text().splitlines():
-        if not line.startswith(("#", "//")) and "=" in line and ":" in line.split("=", 1)[0]:
-            key, value = line.split("=", 1)
-            cache[key.split(":", 1)[0]] = value
+    cache = parse_cmake_cache(build)
     roots = [("build", build)]
     for key, label in [("QT_ROOT", "qt"), ("WEBRTC_ROOT", "webrtc"),
                        ("VCPKG_INSTALLED_DIR", "vcpkg")]:
@@ -149,6 +145,10 @@ def parse_cmake_cache(build):
         if not line.startswith(("#", "//")) and "=" in line and ":" in line.split("=", 1)[0]:
             key, value = line.split("=", 1)
             cache[key.split(":", 1)[0]] = value
+    # CMake may have resolved WEBRTC_ROOT from the environment or its default
+    # without creating a user cache entry. Use the root from the actual build.
+    if cache.get("COHAVORA_LINUX_PACKAGE_WEBRTC_ROOT"):
+        cache["WEBRTC_ROOT"] = cache["COHAVORA_LINUX_PACKAGE_WEBRTC_ROOT"]
     return cache
 
 

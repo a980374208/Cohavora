@@ -2314,6 +2314,11 @@ struct GlDesktopEffectRenderer::Impl {
         if (recreate) {
             tex.Destroy(gl);
             gl.GenTextures(1, &tex.tex);
+            if (!tex.tex) {
+                if (gl.GetError() == kGlContextLost) gl.context_lost = true;
+                tex.Destroy(gl);
+                return false;
+            }
             gl.BindTexture(kGlTexture2d, tex.tex);
             gl.TexParameteri(kGlTexture2d, kGlTextureMinFilter, kGlLinear);
             gl.TexParameteri(kGlTexture2d, kGlTextureMagFilter, kGlLinear);
@@ -2340,6 +2345,13 @@ struct GlDesktopEffectRenderer::Impl {
             }
         }
         gl.PixelStorei(kGlUnpackRowLength, 0);
+        // Never mark a failed or partially updated texture current. The
+        // same revision must be eligible for a full upload on the next frame.
+        if (const auto error = gl.GetError(); error != kGlNoError) {
+            if (error == kGlContextLost) gl.context_lost = true;
+            tex.Destroy(gl);
+            return false;
+        }
         tex.revision = revision;
         return true;
     }
@@ -2532,6 +2544,9 @@ struct GlDesktopEffectRenderer::Impl {
                     kGlRgba,
                     4u)) {
                 has_semantic_mask = true;
+            } else {
+                if (out_error) *out_error = "Failed to upload GL semantic mask";
+                return false;
             }
         }
 
@@ -2801,6 +2816,9 @@ struct GlDesktopEffectRenderer::Impl {
                 mask_ema_index = prev_idx;
                 mask_ema_valid = true;
                 has_mask = true;
+            } else {
+                if (out_error) *out_error = "Failed to upload GL segmentation mask";
+                return false;
             }
         } else if (!need_bg || params.virtual_bg_privacy_shield) {
             mask_ema_valid = false;

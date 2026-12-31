@@ -3,12 +3,14 @@
 
 #include "ohos_camera_capture.h"
 
+#include "camera_frame_rate.h"
 #include "ohos_avcodec_video_encoder.h"
 #include "ohos_log.h"
 #include "ohos_native_image_reader.h"
 #include "ohos_xcomponent_renderer.h"
 #include "platform/memory_trim.h"
 #include "render/native_video_frame_contract.h"
+#include "rtc/camera_capture_profile.h"
 
 #include <info/application_target_sdk_version.h>
 #include <ohcamera/camera.h>
@@ -50,6 +52,7 @@ void ReleaseCapturedCameraLease(void* owner, const lk_native_sync_token* sync) n
 
 struct OhosCameraCapture::Impl : public std::enable_shared_from_this<OhosCameraCapture::Impl> {
     OhosCameraCaptureConfig config;
+    CameraCaptureProfile profile_;
     OhosCameraVideoFrameCallback on_video;
     OhosCameraStateCallback on_state;
 
@@ -134,7 +137,7 @@ struct OhosCameraCapture::Impl : public std::enable_shared_from_this<OhosCameraC
             std::unique_lock<std::mutex> lock(self->mutex_, std::try_to_lock);
             if (!lock.owns_lock() || self->released_.load(std::memory_order_acquire)) return;
             if (level >= SYSTEM_PRESSURE_SEVERE) {
-                self->ApplyTargetFpsLocked(15);
+                self->ApplyTargetFpsLocked(self->config.fps > 0 ? std::min(15, self->config.fps) : 15);
             } else if (level == SYSTEM_PRESSURE_NORMAL && self->config.fps > 0) {
                 self->ApplyTargetFpsLocked(self->config.fps);
             }
@@ -227,27 +230,12 @@ struct OhosCameraCapture::Impl : public std::enable_shared_from_this<OhosCameraC
         Camera_FrameRateRange* ranges = nullptr;
         uint32_t range_count = 0;
         if (OH_PreviewOutput_GetSupportedFrameRates(preview_output_, &ranges, &range_count) == CAMERA_OK &&
-            ranges && range_count > 0) {
-            const uint32_t target_fps = static_cast<uint32_t>(std::clamp(desired_fps, 1, 60));
-            int32_t best_min = static_cast<int32_t>(ranges[0].min);
-            int32_t best_max = static_cast<int32_t>(ranges[0].max);
-            uint32_t best_dist = std::numeric_limits<uint32_t>::max();
-            for (uint32_t i = 0; i < range_count; ++i) {
-                const uint32_t rmin = ranges[i].min;
-                const uint32_t rmax = ranges[i].max;
-                if (target_fps >= rmin && target_fps <= rmax) {
-                    best_min = static_cast<int32_t>(rmin);
-                    best_max = static_cast<int32_t>(rmax);
-                    break;
-                }
-                const uint32_t dist = target_fps < rmin ? (rmin - target_fps) : (target_fps - rmax);
-                if (dist < best_dist) {
-                    best_dist = dist;
-                    best_min = static_cast<int32_t>(rmin);
-                    best_max = static_cast<int32_t>(rmax);
-                }
+            ranges) {
+            if (const auto* rate = SelectCameraFrameRate(
+                    std::span<const Camera_FrameRateRange>(ranges, range_count), desired_fps)) {
+                OH_PreviewOutput_SetFrameRate(preview_output_, static_cast<int32_t>(rate->min),
+                                             static_cast<int32_t>(rate->max));
             }
-            OH_PreviewOutput_SetFrameRate(preview_output_, best_min, best_max);
             OH_PreviewOutput_DeleteFrameRates(preview_output_, ranges);
         }
     }
@@ -401,7 +389,9 @@ struct OhosCameraCapture::Impl : public std::enable_shared_from_this<OhosCameraC
             }
         }
         const Camera_Profile* selected_ptr = best_yuv ? best_yuv : best_any;
-        if (!selected_ptr) {
+        // Reject a size change before creating an input or enabling delivery.
+        // The caller can then replace the publication with the new profile.
+        if (!selected_ptr || !profile_.select(selected_ptr->size.width, selected_ptr->size.height)) {
             OH_CameraManager_DeleteSupportedCameraOutputCapability(camera_manager_, capability);
             OH_CameraManager_DeleteSupportedCameras(camera_manager_, cameras, camera_count);
             TeardownPipelineLocked();
@@ -678,6 +668,13 @@ OhosCameraCapture::~OhosCameraCapture() {
     if (impl_) {
         impl_->ReleaseAll();
     }
+}
+
+bool OhosCameraCapture::BindSourceBeforeStart(const std::shared_ptr<VideoSource>& source) {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->mutex_);
+    return impl_->session_ && !impl_->released_.load(std::memory_order_acquire) &&
+           !impl_->running_.load(std::memory_order_acquire) && impl_->profile_.bind(source);
 }
 
 bool OhosCameraCapture::Start() {

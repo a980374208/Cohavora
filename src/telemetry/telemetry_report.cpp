@@ -237,6 +237,7 @@ std::size_t SnapshotDynamicRetainedBytes(const Snapshot& snapshot) {
     for (const auto& chain : snapshot.metric_product_chains)
         bytes += chain.metric_id.capacity() + chain.reason.capacity() + 2;
     bytes += snapshot.operation_summaries.capacity() * sizeof(OperationSummary);
+    bytes += snapshot.video_layers.capacity() * sizeof(VideoLayerStats);
     return bytes;
 }
 
@@ -509,11 +510,12 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     const SafeTelemetryRecord& record) {
     const auto& s = record.snapshot;
     std::vector<SafeMetricRow> rows;
+    const auto layer_count = (std::min)(s.video_layers.size(), VideoLayerWindow::kMaxLayers);
     // Leave headroom for the fixed metric set, then include every variable
     // row. Fine histograms can exceed the fixed set several times over.
     rows.reserve(600 + (std::min)(s.metric_product_chains.size(), std::size_t{64}) +
         s.render_interval_histogram.size() + s.render_window_interval_histogram.size() +
-        s.render_window_fine_interval_histogram.size());
+        s.render_window_fine_interval_histogram.size() + 11 * layer_count);
     const auto base = [&](std::string key, MetricValue value, std::string unit = {}) {
         AddMetric(rows, std::move(key), std::move(value), std::move(unit),
                   s.availability, s.reason);
@@ -1363,9 +1365,15 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
           s.inbound_video_active_decode_streams_lower_bound, "streams",
           s.video_pipeline_availability, "proven_positive_decode_deltas_lower_bound",
           "rtc_inbound_rtp_positive_frames_decoded_delta_lower_bound");
-    group("video.pipeline.inbound_dropped", s.inbound_video_frames_dropped, "frames",
-          s.video_pipeline_availability, s.video_pipeline_reason,
-          s.video_pipeline_measurement_point);
+    const auto dropped = [&](const char* name, std::uint64_t frames, bool available) {
+        const bool missing = !available && s.video_pipeline_availability == Availability::Valid;
+        group(name, available ? MetricValue{frames} : MetricValue{std::monostate{}}, "frames",
+              missing ? Availability::Unknown : s.video_pipeline_availability,
+              missing ? "inbound_dropped_unavailable" : s.video_pipeline_reason,
+              s.video_pipeline_measurement_point);
+    };
+    dropped("video.pipeline.inbound_dropped", s.inbound_video_frames_dropped,
+            s.inbound_video_frames_dropped_available);
     group("video.pipeline.outbound_encoded", s.outbound_video_frames_encoded, "frames",
           s.video_pipeline_availability, s.video_pipeline_reason,
           s.video_pipeline_measurement_point);
@@ -1380,10 +1388,8 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
           s.window_inbound_video_frames_decoded, "frames",
           s.video_pipeline_availability, s.video_pipeline_reason,
           s.video_pipeline_measurement_point);
-    group("video.pipeline.window_inbound_dropped",
-          s.window_inbound_video_frames_dropped, "frames",
-          s.video_pipeline_availability, s.video_pipeline_reason,
-          s.video_pipeline_measurement_point);
+    dropped("video.pipeline.window_inbound_dropped", s.window_inbound_video_frames_dropped,
+            s.window_inbound_video_frames_dropped_available);
     group("video.pipeline.window_outbound_encoded",
           s.window_outbound_video_frames_encoded, "frames",
           s.video_pipeline_availability, s.video_pipeline_reason,
@@ -1392,8 +1398,11 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
           s.window_outbound_video_frames_sent, "frames",
           s.video_pipeline_availability, s.video_pipeline_reason,
           s.video_pipeline_measurement_point);
+    const bool unpaired_drop = s.inbound_video_frame_drop_ratio < 0 &&
+        s.video_pipeline_availability == Availability::Valid;
     group("video.pipeline.inbound_drop_ratio", Ratio(s.inbound_video_frame_drop_ratio),
-          "ratio", s.video_pipeline_availability, s.video_pipeline_reason,
+          "ratio", unpaired_drop ? Availability::Unknown : s.video_pipeline_availability,
+          unpaired_drop ? "no_paired_inbound_frame_window" : s.video_pipeline_reason,
           s.video_pipeline_measurement_point);
     group("video.pipeline.inbound_width", static_cast<std::uint64_t>(s.inbound_video_width),
           "pixels", s.video_pipeline_availability, s.video_pipeline_reason,
@@ -1425,6 +1434,40 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     group("video.codec.layers", SafeText(s.outbound_video_layers), "layers",
           s.video_codec_availability, s.video_codec_reason,
           s.video_codec_measurement_point);
+    // Ordinals are local to this snapshot, never track IDs or stable stream keys.
+    std::size_t send_index = 0, receive_index = 0;
+    for (std::size_t i = 0; i < layer_count; ++i) {
+        const auto& layer = s.video_layers[i];
+        const auto prefix = layer.outbound
+            ? "video.rtp.outbound." + std::to_string(send_index++) + "."
+            : "video.rtp.inbound." + std::to_string(receive_index++) + ".";
+        const auto label = layer.outbound && layer.layer != "stream"
+            ? VideoLayerLabel(layer.layer) : std::string_view("stream");
+        group(prefix + "layer", std::string(label), "label", Availability::Valid,
+              "video_rtp_stream", "rtc_stats_video_rtp");
+        const auto metric = [&]<class T>(const char* suffix, const std::optional<T>& value,
+                                         const char* unit) {
+            MetricValue number;
+            if (value) {
+                if constexpr (std::is_floating_point_v<T>) number = *value;
+                else number = static_cast<std::uint64_t>(*value);
+            }
+            group(prefix + suffix, number, unit,
+                  value ? Availability::Valid : Availability::Unknown,
+                  value ? "video_rtp_measured" : "video_rtp_sample_or_baseline_missing",
+                  "rtc_stats_video_rtp");
+        };
+        metric("width", layer.width, "px");
+        metric("height", layer.height, "px");
+        metric("interval", layer.interval_ms, "ms");
+        metric("bytes", layer.bytes, "bytes");
+        metric("packets", layer.packets, "packets");
+        metric("bitrate", layer.bitrate_bps, "bps");
+        metric("retransmitted_bytes", layer.retransmitted_bytes, "bytes");
+        metric("retransmitted_packets", layer.retransmitted_packets, "packets");
+        metric("retransmitted_bitrate", layer.retransmitted_bitrate_bps, "bps");
+        metric(layer.outbound ? "key_frames_encoded" : "key_frames_decoded", layer.key_frames, "frames");
+    }
     group("video.publish.requested", SafeText(s.video_publish_requested_codecs),
           "codecs", s.video_publish_plan_availability,
           s.video_publish_plan_reason, s.video_publish_plan_measurement_point);
@@ -1472,15 +1515,17 @@ std::vector<SafeMetricRow> BuildSafeMetricRows(
     group("video.processing.decode_average", Ratio(s.video_decode_ms_per_frame),
           "ms/frame", s.video_processing_availability, s.video_processing_reason,
           s.video_processing_measurement_point);
-    group("video.processing.send_queue_average", Ratio(s.video_send_queue_ms_per_packet), "ms/packet",
-          s.video_send_queue_ms_per_packet >= 0.0 ? Availability::Valid : Availability::Unknown,
-          s.video_send_queue_ms_per_packet >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
-    group("video.processing.assembly_average", Ratio(s.video_assembly_ms_per_frame), "ms/frame",
-          s.video_assembly_ms_per_frame >= 0.0 ? Availability::Valid : Availability::Unknown,
-          s.video_assembly_ms_per_frame >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
-    group("video.processing.jitter_buffer_average", Ratio(s.video_jitter_buffer_ms_per_frame), "ms/frame",
-          s.video_jitter_buffer_ms_per_frame >= 0.0 ? Availability::Valid : Availability::Unknown,
-          s.video_jitter_buffer_ms_per_frame >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
+    const auto video_window = [&](const char* name, double value, bool stale, const char* unit) {
+        group(name, Ratio(value), unit,
+              stale ? Availability::Stale : value >= 0.0 ? Availability::Valid : Availability::Unknown,
+              stale ? "stats_sample_stale" : value >= 0.0 ? "" : "no-window-samples", "webrtc-stats");
+    };
+    video_window("video.processing.send_queue_average", s.video_send_queue_ms_per_packet,
+                 s.video_send_queue_ms_per_packet_stale, "ms/packet");
+    video_window("video.processing.assembly_average", s.video_assembly_ms_per_frame,
+                 s.video_assembly_ms_per_frame_stale, "ms/frame");
+    video_window("video.processing.jitter_buffer_average", s.video_jitter_buffer_ms_per_frame,
+                 s.video_jitter_buffer_ms_per_frame_stale, "ms/frame");
     group("video.processing.encode_average", Ratio(s.video_encode_ms_per_frame),
           "ms/frame", s.video_processing_availability, s.video_processing_reason,
           s.video_processing_measurement_point);
@@ -2598,6 +2643,7 @@ struct TelemetryHistoryStore::WorkerContext final {
     std::unique_ptr<TelemetryRunLease> run_lease_;
     std::string current_session_id_;
     std::uint64_t current_generation_ = 0;
+    bool current_terminal_admitted_ = false;
     bool stopping_ = false;
     TelemetryStoreStatus status_;
     mutable std::shared_ptr<const TelemetryStoreStatus> status_cache_;
@@ -2645,6 +2691,7 @@ bool TelemetryHistoryStore::WorkerContext::SubmitSnapshot(
     std::string anonymous_session_id) {
     if (!snapshot) return false;
     if ((snapshot->pipeline_latency && snapshot->pipeline_latency->rows.size() > kMaxPipelineTracks) ||
+        snapshot->video_layers.size() > VideoLayerWindow::kMaxLayers ||
         snapshot->metric_product_chains.size() > 64 ||
         snapshot->operation_summaries.size() > 64) return false;
     if (!anonymous_session_id.empty() &&
@@ -2704,6 +2751,7 @@ bool TelemetryHistoryStore::WorkerContext::SubmitSnapshot(
             current_record_bytes_ = 0;
             current_session_id_ = anonymous_session_id;
             current_generation_ = generation;
+            current_terminal_admitted_ = false;
             status_.memory_records = 0;
             status_.memory_bytes = 0;
         }
@@ -2713,6 +2761,7 @@ bool TelemetryHistoryStore::WorkerContext::SubmitSnapshot(
             status_.reason = status_.history_enabled
                 ? "bounded_history_valid" : "history_disabled_by_user";
         }
+        if (terminal) current_terminal_admitted_ = true;
         if (terminal && !status_.history_enabled) {
             current_records_.clear();
             current_record_bytes_ = 0;
@@ -2865,6 +2914,7 @@ bool TelemetryHistoryStore::WorkerContext::EnqueueLocked(Job job, bool terminal_
         (job.export_callback || job.mutation_callback
             ? kControlCallbackReservation : 0) +
         job.anonymous_session_id.capacity() + job.record_id.capacity() +
+        job.frame_trace_snapshot_json.capacity() + 1 +
         job.destination.native().capacity() *
             sizeof(std::filesystem::path::value_type);
     if (job.charge > queue_byte_capacity_) {
@@ -3200,8 +3250,10 @@ void TelemetryHistoryStore::WorkerContext::HandleSnapshot(Job job) {
             window_snapshot_revision_ != record->snapshot.revision;
         {
             std::lock_guard lock(mutex_);
+            // An earlier live sample may still be in flight after admission
+            // of the terminal sample cleared this generation's live records.
             if (job.anonymous_session_id == current_session_id_ &&
-                (status_.history_enabled || !job.checkpoint.complete) &&
+                (status_.history_enabled || !current_terminal_admitted_) &&
                 job.checkpoint.generation == current_generation_) {
                 const auto bucket = record->source_utc_ms / 1000;
                 // The JSONL belongs to pending_reports_, not current_records_.
@@ -3612,9 +3664,20 @@ void TelemetryHistoryStore::WorkerContext::HandleClear(Job job) {
                 [&](const auto& entry) { return entry.record_id == job.record_id; });
         }
         if (indexed) {
-                removed = RemoveTelemetryCheckpoint(root_ / job.record_id);
+            removed = RemoveTelemetryCheckpoint(root_ / job.record_id);
             if (removed) {
                 verified_checkpoints_.erase(job.record_id);
+                // A queued manual retry and the final forced flush both use
+                // the worker's pending list. Retire only this checkpoint.
+                constexpr std::string_view prefix = "cohavora-telemetry-v2-";
+                const std::string_view name(job.record_id);
+                if (name.starts_with(prefix)) {
+                    const auto session = name.substr(prefix.size());
+                    if (window_session_ == session) window_session_.clear();
+                    if (std::erase_if(pending_reports_, [&](const PendingReport& pending) {
+                            return pending.id == session;
+                        })) PublishPendingStatus();
+                }
                 reason = "report_cleared";
             }
         }

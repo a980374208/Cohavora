@@ -57,12 +57,19 @@ private:
         VideoCaptureOptions options;
         std::int64_t arrival_system_us = 0;
         PreprocessClock::time_point arrival_steady;
+        std::size_t encoded_bytes = 0;
+        // Automatic samples carry their configuration through conversion.
+        // Caller IDs are independent of that configuration but still scoped
+        // to the recorder that was active when capture began.
+        std::uint64_t sample_revision = 0;
+        std::uint64_t recorder_epoch = 0;
     };
 
     void EnqueueFrame(const VideoFrame& frame, const VideoCaptureOptions& options);
     void WorkerLoop();
-    void ProcessFrame(const VideoFrame& frame, const VideoCaptureOptions& options,
-                      std::int64_t arrival_system_us, PreprocessClock::time_point arrival_steady);
+    void ProcessFrame(PendingFrame& pending, std::int64_t timestamp_us);
+    std::uint32_t ClaimAutoSampleLocked(std::int64_t arrival_us, std::uint64_t revision,
+                                        std::uint64_t epoch) noexcept;
 
     std::shared_ptr<VideoSource> lk_source_;
     const bool screencast_;
@@ -79,6 +86,8 @@ private:
     std::atomic<std::uint64_t> dropped_frames_{0};
     std::atomic<std::uint64_t> overwritten_frames_{0};
     std::atomic<std::int64_t> auto_sample_interval_us_{0};
+    std::atomic<std::uint64_t> auto_sample_revision_{0};
+    std::atomic<std::uint64_t> last_auto_sample_epoch_{0};
     std::atomic<std::int64_t> last_auto_sample_us_{0};
     std::atomic<std::uint32_t> auto_sample_salt_{0};
     std::atomic<std::uint32_t> auto_sample_seq_{0};
@@ -88,6 +97,8 @@ private:
     std::mutex mailbox_mutex_;
     std::condition_variable mailbox_cv_;
     std::optional<PendingFrame> pending_frame_;
+    struct EncodedMailbox;
+    std::unique_ptr<EncodedMailbox> encoded_;
     bool stopping_ = false;
     std::thread worker_thread_;
     std::shared_ptr<VideoSource::Subscription> subscription_;

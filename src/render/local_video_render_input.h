@@ -3,10 +3,8 @@
 
 #pragma once
 
-#include "render/video_render_frame.h"
-#include <atomic>
+#include "render/native_preview_mailbox.h"
 #include <functional>
-#include <mutex>
 #include <utility>
 
 namespace livekit::render {
@@ -21,69 +19,52 @@ public:
     ~LocalVideoRenderInput() { Detach(); }
     void SetReadyCallback(std::function<void()> callback) {
         ready_callback_ = std::move(callback);
-        if (state_) {
-            std::lock_guard lock(state_->mutex);
-            state_->on_ready = ready_callback_;
-        }
+        if (state_) state_->SetReadyCallback(ready_callback_);
+    }
+    void SetTarget(NativePreviewMailbox::Target target) {
+        target_ = target;
+        if (state_) state_->SetTarget(target);
     }
     void Attach(const std::shared_ptr<VideoSource>& source) {
         if (source && source_.lock() == source && state_) return;
         Detach();
         if (!source) return;
-        state_ = std::make_shared<State>();
-        state_->on_ready = ready_callback_;
+        state_ = std::make_shared<NativePreviewMailbox>(target_);
+        state_->SetReadyCallback(ready_callback_);
         source_ = source;
-        std::weak_ptr<State> weak = state_;
+        std::weak_ptr<NativePreviewMailbox> weak = state_;
         subscription_ = source->subscribe([weak](const VideoFrame& frame, const VideoCaptureOptions& options) {
             auto state = weak.lock();
-            if (!state || !state->active.load(std::memory_order_acquire)) return;
-            auto owned = VideoRenderFrame::FromCapture(frame, options);
-            if (!owned) return;
-            std::function<void()> notify;
-            {
-                std::lock_guard lock(state->mutex);
-                if (state->active.load(std::memory_order_relaxed)) {
-                    const bool was_empty = (state->latest == nullptr);
-                    state->latest = std::move(owned);
-                    if (was_empty && state->on_ready) {
-                        notify = state->on_ready;
-                    }
-                }
-            }
-            if (notify) {
-                try {
-                    notify();
-                } catch (...) {
-                }
+            if (!state) return;
+            if (frame.hasNativeBuffer() &&
+                frame.videoFrameBuffer()->type() == webrtc::VideoFrameBuffer::Type::kNative) {
+                state->Submit([frame, options](NativePreviewMailbox::Target target) {
+                    return PrepareNativeCapture(frame, options, target);
+                });
+            } else {
+                // Mutable software inputs must still be copied before capture returns.
+                state->StoreReady(VideoRenderFrame::FromCapture(frame, options));
             }
         });
     }
     VideoRenderFrame::Ptr TakeLatest() {
-        if (!state_) return {};
-        std::lock_guard lock(state_->mutex);
-        return std::exchange(state_->latest, {});
+        return state_ ? state_->Take() : nullptr;
+    }
+    void CommitLatestCapture() {
+        if (state_) state_->CommitLatestCapture();
     }
     void Detach() {
         // Invalidating the mailbox precedes disconnect's in-flight barrier.
         auto state = std::move(state_);
-        std::function<void()> retired_cb;
-        if (state) {
-            state->active.store(false, std::memory_order_release);
-            std::lock_guard lock(state->mutex);
-            retired_cb = std::move(state->on_ready);
-        }
-        retired_cb = {};
+        if (state) state->Retire();
         subscription_.reset();
         source_.reset();
     }
 private:
-    struct State {
-        std::atomic<bool> active{true};
-        std::mutex mutex;
-        VideoRenderFrame::Ptr latest;
-        std::function<void()> on_ready;
-    };
-    std::shared_ptr<State> state_;
+    static VideoRenderFrame::Ptr PrepareNativeCapture(const VideoFrame&, const VideoCaptureOptions&,
+                                                      NativePreviewMailbox::Target);
+    NativePreviewMailbox::Target target_ = NativePreviewMailbox::Target::Cpu;
+    std::shared_ptr<NativePreviewMailbox> state_;
     std::weak_ptr<VideoSource> source_;
     std::shared_ptr<VideoSource::Subscription> subscription_;
     std::function<void()> ready_callback_;

@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -99,6 +100,9 @@ WAVEFORMATEX BuildCaptureFormat() {
 }
 
 SystemAudioCaptureError MapCaptureHresult(HRESULT hr) {
+    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+        return SystemAudioCaptureError::OutputUnavailable;
+    }
     if (hr == E_NOINTERFACE || hr == REGDB_E_CLASSNOTREG ||
         hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)) {
         return SystemAudioCaptureError::Unavailable;
@@ -173,8 +177,52 @@ private:
     ComPtr<IAudioClient> client_;
 };
 
+struct LoopbackTargetSpec {
+    DWORD target_process_id = 0;
+    PROCESS_LOOPBACK_MODE mode = PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+    bool is_specific_target = false;
+};
+
+bool IsTargetProcessAlive(DWORD pid) {
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return false;
+    }
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) {
+        return false;
+    }
+    DWORD exit_code = 0;
+    const bool alive = !GetExitCodeProcess(proc, &exit_code) || exit_code == STILL_ACTIVE;
+    CloseHandle(proc);
+    return alive;
+}
+
+std::optional<LoopbackTargetSpec> ResolveLoopbackTargetSpec(std::uint32_t requested_pid) {
+    if (requested_pid == 0) {
+        return LoopbackTargetSpec{
+            GetCurrentProcessId(),
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            false,
+        };
+    }
+    const DWORD pid = static_cast<DWORD>(requested_pid);
+    if (pid != GetCurrentProcessId() && IsTargetProcessAlive(pid)) {
+        return LoopbackTargetSpec{
+            pid,
+            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            true,
+        };
+    }
+    spdlog::warn(
+        "[SystemAudioWin] Requested target_process_id={} is invalid or exited; "
+        "refusing fallback to whole-system loopback",
+        requested_pid);
+    return std::nullopt;
+}
+
 HRESULT ActivateRawProcessLoopbackClient(
     ActivateAudioInterfaceAsyncFn activate_fn,
+    const LoopbackTargetSpec& target_spec,
     DWORD timeout_ms,
     HANDLE stop_event,
     ComPtr<IAudioClient>& out_client,
@@ -188,9 +236,8 @@ HRESULT ActivateRawProcessLoopbackClient(
 
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
-    params.ProcessLoopbackParams.TargetProcessId = GetCurrentProcessId();
-    params.ProcessLoopbackParams.ProcessLoopbackMode =
-        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+    params.ProcessLoopbackParams.TargetProcessId = target_spec.target_process_id;
+    params.ProcessLoopbackParams.ProcessLoopbackMode = target_spec.mode;
 
     PROPVARIANT activate_params{};
     PropVariantInit(&activate_params);
@@ -226,24 +273,16 @@ HRESULT ActivateRawProcessLoopbackClient(
     return handler->TakeResult(out_client);
 }
 
-HRESULT ActivateAndInitializeProcessLoopback(
+HRESULT ActivateAndInitializeSingleSpec(
+    ActivateAudioInterfaceAsyncFn activate_fn,
+    const LoopbackTargetSpec& target_spec,
     DWORD timeout_ms,
     HANDLE stop_event,
     ComPtr<IAudioClient>& out_client,
     bool* out_cancelled) {
-    if (out_cancelled) *out_cancelled = false;
-    out_client.Reset();
-    if (!IsProcessLoopbackOsSupported()) {
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    }
-    auto activate_fn = ResolveActivateAudioInterfaceAsync();
-    if (!activate_fn) {
-        return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
-    }
-
     ComPtr<IAudioClient> client;
     HRESULT hr = ActivateRawProcessLoopbackClient(
-        activate_fn, timeout_ms, stop_event, client, out_cancelled);
+        activate_fn, target_spec, timeout_ms, stop_event, client, out_cancelled);
     if (FAILED(hr) || !client) return hr;
 
     WAVEFORMATEX fmt = BuildCaptureFormat();
@@ -260,7 +299,7 @@ HRESULT ActivateAndInitializeProcessLoopback(
         // fall back to Endpoint Loopback.
         client.Reset();
         hr = ActivateRawProcessLoopbackClient(
-            activate_fn, timeout_ms, stop_event, client, out_cancelled);
+            activate_fn, target_spec, timeout_ms, stop_event, client, out_cancelled);
         if (FAILED(hr) || !client) return hr;
         constexpr DWORD kPlainFlags =
             AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
@@ -271,6 +310,38 @@ HRESULT ActivateAndInitializeProcessLoopback(
 
     out_client = std::move(client);
     return S_OK;
+}
+
+HRESULT ActivateAndInitializeProcessLoopback(
+    std::uint32_t requested_target_pid,
+    DWORD timeout_ms,
+    HANDLE stop_event,
+    ComPtr<IAudioClient>& out_client,
+    bool* out_cancelled) {
+    if (out_cancelled) *out_cancelled = false;
+    out_client.Reset();
+    if (!IsProcessLoopbackOsSupported()) {
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    }
+    auto activate_fn = ResolveActivateAudioInterfaceAsync();
+    if (!activate_fn) {
+        return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+    }
+
+    const auto target_spec = ResolveLoopbackTargetSpec(requested_target_pid);
+    if (!target_spec.has_value()) {
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    }
+    HRESULT hr = ActivateAndInitializeSingleSpec(
+        activate_fn, *target_spec, timeout_ms, stop_event, out_client, out_cancelled);
+    if (FAILED(hr) && target_spec->is_specific_target && !(out_cancelled && *out_cancelled)) {
+        spdlog::warn(
+            "[SystemAudioWin] Target-process loopback failed for pid={} (hr=0x{:08x}); "
+            "refusing fallback to whole-system loopback",
+            target_spec->target_process_id,
+            static_cast<std::uint32_t>(hr));
+    }
+    return hr;
 }
 
 bool RunProcessLoopbackCapabilityProbe() {
@@ -290,7 +361,7 @@ bool RunProcessLoopbackCapabilityProbe() {
             ComPtr<IAudioClient> client;
             bool cancelled = false;
             probe_hr = ActivateAndInitializeProcessLoopback(
-                kProbeTimeoutMs, nullptr, client, &cancelled);
+                0, kProbeTimeoutMs, nullptr, client, &cancelled);
             ok = SUCCEEDED(probe_hr) && client;
         }
         if (should_uninit) {
@@ -311,7 +382,7 @@ class WinProcessLoopbackAudioCapture final : public ISystemAudioCapture {
 public:
     ~WinProcessLoopbackAudioCapture() override { Stop(); }
 
-    bool Start(SystemAudioCaptureConfig, FrameCallback frame, StatusCallback status) override {
+    bool Start(SystemAudioCaptureConfig config, FrameCallback frame, StatusCallback status) override {
         if (!frame || !status) return false;
         std::lock_guard lifecycle_lock(lifecycle_mutex_);
         if (worker_.joinable() || stop_event_ != nullptr) return false;
@@ -324,6 +395,7 @@ public:
         stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!stop_event_) return false;
 
+        config_ = std::move(config);
         frame_cb_ = std::move(frame);
         status_cb_ = std::move(status);
         worker_ = std::thread([this] { CaptureLoop(); });
@@ -428,21 +500,36 @@ private:
 
             bool cancelled = false;
             HRESULT hr = ActivateAndInitializeProcessLoopback(
-                kActivationTimeoutMs, stop_event_, audio_client, &cancelled);
+                config_.target_process_id, kActivationTimeoutMs, stop_event_, audio_client, &cancelled);
             if (stop_requested_.load(std::memory_order_acquire) || cancelled) {
                 break;
             }
             if (FAILED(hr) || !audio_client) {
                 spdlog::warn("[SystemAudioWin] Process Loopback activation/init failed (hr=0x{:08x}, attempt={})",
                              static_cast<std::uint32_t>(hr), reinit_attempts);
-                if (IsRecoverableStreamError(hr) && reinit_attempts < kMaxReinitAttempts) {
+                const bool target_still_alive = (config_.target_process_id == 0) ||
+                    IsTargetProcessAlive(static_cast<DWORD>(config_.target_process_id));
+                if (target_still_alive && IsRecoverableStreamError(hr) && reinit_attempts < kMaxReinitAttempts) {
                     ++reinit_attempts;
                     route_changes_.fetch_add(1, std::memory_order_relaxed);
                     WaitForSingleObject(stop_event_, 150);
                     continue;
                 }
-                terminal_error = MapCaptureHresult(hr);
+                terminal_error = (config_.target_process_id != 0)
+                    ? SystemAudioCaptureError::OutputUnavailable
+                    : MapCaptureHresult(hr);
                 break;
+            }
+
+            ScopedHandle target_process_handle;
+            if (config_.target_process_id != 0) {
+                const DWORD target_pid = static_cast<DWORD>(config_.target_process_id);
+                if (!IsTargetProcessAlive(target_pid)) {
+                    terminal_error = SystemAudioCaptureError::OutputUnavailable;
+                    break;
+                }
+                target_process_handle.handle = OpenProcess(
+                    SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target_pid);
             }
 
             packet_event.handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -460,13 +547,17 @@ private:
             if (FAILED(hr) || !capture_client) {
                 spdlog::warn("[SystemAudioWin] Process Loopback stream start failed (hr=0x{:08x})",
                              static_cast<std::uint32_t>(hr));
-                if (IsRecoverableStreamError(hr) && reinit_attempts < kMaxReinitAttempts) {
+                const bool target_still_alive = (config_.target_process_id == 0) ||
+                    IsTargetProcessAlive(static_cast<DWORD>(config_.target_process_id));
+                if (target_still_alive && IsRecoverableStreamError(hr) && reinit_attempts < kMaxReinitAttempts) {
                     ++reinit_attempts;
                     route_changes_.fetch_add(1, std::memory_order_relaxed);
                     WaitForSingleObject(stop_event_, 150);
                     continue;
                 }
-                terminal_error = MapCaptureHresult(hr);
+                terminal_error = (config_.target_process_id != 0)
+                    ? SystemAudioCaptureError::OutputUnavailable
+                    : MapCaptureHresult(hr);
                 break;
             }
 
@@ -477,13 +568,39 @@ private:
             }
 
             auto last_frame_time = std::chrono::steady_clock::now();
+            auto last_target_check = last_frame_time;
             bool need_reinit = false;
 
             while (!stop_requested_.load(std::memory_order_acquire)) {
-                HANDLE wait_handles[2] = {stop_event_, packet_event.handle};
-                const DWORD wait_rc = WaitForMultipleObjects(2, wait_handles, FALSE, kWaitTimeoutMs);
+                HANDLE wait_handles[3] = {
+                    stop_event_,
+                    packet_event.handle,
+                    target_process_handle.handle,
+                };
+                const DWORD handle_count = target_process_handle.handle ? 3u : 2u;
+                const DWORD wait_rc = WaitForMultipleObjects(handle_count, wait_handles, FALSE, kWaitTimeoutMs);
                 if (wait_rc == WAIT_OBJECT_0 || stop_requested_.load(std::memory_order_acquire)) {
                     break;
+                }
+                if (config_.target_process_id != 0) {
+                    bool target_exited = false;
+                    if (target_process_handle.handle) {
+                        target_exited = (wait_rc == WAIT_OBJECT_0 + 2) ||
+                            (WaitForSingleObject(target_process_handle.handle, 0) == WAIT_OBJECT_0);
+                    } else {
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now - last_target_check >= std::chrono::milliseconds(200)) {
+                            last_target_check = now;
+                            target_exited = !IsTargetProcessAlive(static_cast<DWORD>(config_.target_process_id));
+                        }
+                    }
+                    if (target_exited) {
+                        spdlog::info(
+                            "[SystemAudioWin] Target process pid={} exited; stopping targeted capture",
+                            config_.target_process_id);
+                        terminal_error = SystemAudioCaptureError::OutputUnavailable;
+                        break;
+                    }
                 }
 
                 UINT32 next_packet_frames = 0;
@@ -611,6 +728,11 @@ private:
             pending.clear();
 
             if (need_reinit && !stop_requested_.load(std::memory_order_acquire)) {
+                if (config_.target_process_id != 0 &&
+                    !IsTargetProcessAlive(static_cast<DWORD>(config_.target_process_id))) {
+                    terminal_error = SystemAudioCaptureError::OutputUnavailable;
+                    break;
+                }
                 ++reinit_attempts;
                 route_changes_.fetch_add(1, std::memory_order_relaxed);
                 WaitForSingleObject(stop_event_, 150);
@@ -629,6 +751,7 @@ private:
     }
 
     std::mutex lifecycle_mutex_;
+    SystemAudioCaptureConfig config_;
     FrameCallback frame_cb_;
     StatusCallback status_cb_;
     HANDLE stop_event_ = nullptr;
@@ -665,26 +788,28 @@ std::vector<SystemAudioOutput> EnumerateSystemAudioOutputs() {
 }
 
 SystemAudioCapabilities QuerySystemAudioCapabilities() {
+    const bool os_supports_target_process =
+        IsProcessLoopbackOsSupported() && ResolveActivateAudioInterfaceAsync() != nullptr;
     auto& cache = ProbeCache();
     {
         std::lock_guard lock(cache.mutex);
         if (cache.permanently_unavailable) {
-            return SystemAudioCapabilities{false, false};
+            return SystemAudioCapabilities{false, false, false};
         }
         if (cache.has_result && cache.cached_available) {
-            return SystemAudioCapabilities{true, false};
+            return SystemAudioCapabilities{true, false, os_supports_target_process};
         }
         if (cache.has_result && std::chrono::steady_clock::now() < cache.next_retry) {
-            return SystemAudioCapabilities{false, false};
+            return SystemAudioCapabilities{false, false, false};
         }
     }
 
-    if (!IsProcessLoopbackOsSupported() || !ResolveActivateAudioInterfaceAsync()) {
+    if (!os_supports_target_process) {
         std::lock_guard lock(cache.mutex);
         cache.permanently_unavailable = true;
         cache.has_result = true;
         cache.cached_available = false;
-        return SystemAudioCapabilities{false, false};
+        return SystemAudioCapabilities{false, false, false};
     }
 
     const bool probed_ok = RunProcessLoopbackCapabilityProbe();
@@ -696,7 +821,7 @@ SystemAudioCapabilities QuerySystemAudioCapabilities() {
             cache.next_retry = std::chrono::steady_clock::now() + kProbeFailureCooldown;
         }
     }
-    return SystemAudioCapabilities{probed_ok, false};
+    return SystemAudioCapabilities{probed_ok, false, probed_ok && os_supports_target_process};
 }
 
 bool SystemAudioSharingAvailable() {

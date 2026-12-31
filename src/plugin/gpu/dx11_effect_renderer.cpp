@@ -1446,7 +1446,7 @@ struct Dx11EffectRenderer::Impl {
                     DXGI_FORMAT_R8G8B8A8_UNORM,
                     out_hr)) {
                 has_semantic_mask = true;
-            } else if (IsDeviceLostHr(out_hr, device.Get())) {
+            } else {
                 return false;
             }
         }
@@ -1729,7 +1729,7 @@ struct Dx11EffectRenderer::Impl {
                 mask_ema_index = prev_idx;
                 mask_ema_valid = true;
                 has_mask = true;
-            } else if (IsDeviceLostHr(out_hr, device.Get())) {
+            } else {
                 return false;
             }
         } else if (!need_bg || params.virtual_bg_privacy_shield) {

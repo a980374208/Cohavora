@@ -17,6 +17,7 @@
 #include "h265_level_constraints.h"
 #include "retained_vp8_decoder.h"
 #include "telemetry/diagnostic_pipeline.h"
+#include "telemetry/diagnostic_audio_mixer.h"
 #include "telemetry/perf_probe_control.h"
 #include "telemetry/sdp_negotiation_trace.h"
 #include "telemetry/received_decode_diagnostic.h"
@@ -4037,6 +4038,10 @@ bool WebRTCManager::InitializeLocked() {
         pcf_deps.socket_factory = network_thread_->socketserver();
     }
     pcf_deps.adm = adm_;
+#if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
+    if (const auto factory = telemetry::diagnostic_audio_mixer_factory.load(std::memory_order_acquire))
+        pcf_deps.audio_mixer = factory();
+#endif
     pcf_deps.audio_encoder_factory = std::move(audio_encoder_factory);
     pcf_deps.audio_decoder_factory = std::move(audio_decoder_factory);
 #if !defined(_WIN32)

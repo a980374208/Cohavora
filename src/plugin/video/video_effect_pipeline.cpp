@@ -1302,6 +1302,7 @@ void VideoEffectPipeline::SetInferenceBackend(std::unique_ptr<IInferenceBackend>
         std::lock_guard<std::mutex> lock(backend_mutex_);
         old_holder = std::move(active_backend_holder_);
         injected_backend_ = std::move(backend);
+        model_epoch_.fetch_add(1, std::memory_order_acq_rel);
         loaded_pack_generation_ = 0;
         backend_kind_.store(InferenceBackendKind::Unknown, std::memory_order_release);
         hardware_accelerated_.store(false, std::memory_order_release);
@@ -1506,6 +1507,7 @@ void VideoEffectPipeline::Stop() noexcept {
             {
                 std::lock_guard<std::mutex> lock(backend_mutex_);
                 old_holder = std::move(active_backend_holder_);
+                model_epoch_.fetch_add(1, std::memory_order_acq_rel);
                 loaded_pack_generation_ = 0;
                 pack_download_in_flight_.store(false, std::memory_order_release);
                 segmentation_model_ready_.store(false, std::memory_order_release);
@@ -1549,11 +1551,9 @@ void VideoEffectPipeline::ReleaseAllStagingBuffersLocked() noexcept {
     std::lock_guard<std::mutex> rlock(result_mutex_);
     latest_seg_result_.reset();
     latest_seg_ts_us_ = -1;
-    latest_seg_revision_ = 0;
     latest_mesh_.reset();
     latest_mesh_ts_us_ = -1;
     latest_semantic_mask_.reset();
-    latest_semantic_mask_rev_ = 0;
 }
 
 void VideoEffectPipeline::ResetCircuitBreakerAtomic() const noexcept {
@@ -1647,6 +1647,7 @@ void VideoEffectPipeline::NotifySourceChanged() noexcept {
         {
             std::lock_guard<std::mutex> lock(mailbox_mutex_);
             source_generation_.fetch_add(1, std::memory_order_acq_rel);
+            model_epoch_.fetch_add(1, std::memory_order_acq_rel);
             worker_active = worker_running_;
             pending_slot_.has_frame = false;
             pending_slot_.ReleaseNativeLease();
@@ -1655,11 +1656,11 @@ void VideoEffectPipeline::NotifySourceChanged() noexcept {
             std::lock_guard<std::mutex> rlock(result_mutex_);
             latest_seg_result_.reset();
             latest_seg_ts_us_ = -1;
-            latest_seg_revision_ = 0;
+            // Keep both revisions monotonic. Upload and alpha caches can
+            // survive a same-size switch even after the temporal reset.
             latest_mesh_.reset();
             latest_mesh_ts_us_ = -1;
             latest_semantic_mask_.reset();
-            latest_semantic_mask_rev_ = 0;
         }
         {
             std::lock_guard<std::mutex> lock(cadence_mutex_);
@@ -1954,6 +1955,8 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
 
     const VideoEffectConfig cur_cfg = controller_ ? controller_->GetConfig() : VideoEffectConfig{};
     std::shared_ptr<ActiveBackendHolder> holder;
+    uint64_t seg_epoch = 0;
+    uint64_t landmark_epoch = 0;
     {
         std::lock_guard<std::mutex> lock(backend_mutex_);
         if (!active_backend_holder_) {
@@ -1983,6 +1986,7 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
                 (has_verified_pack && !active_backend_holder_->loaded_from_pack);
 
             if (need_init_or_reload) {
+                model_epoch_.fetch_add(1, std::memory_order_acq_rel);
                 const auto pre_info = active_backend_holder_->backend->Info();
                 active_backend_holder_->ShutdownAndCloseLeases();
 
@@ -2066,6 +2070,11 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
         if (active_backend_holder_ && active_backend_holder_->initialized &&
             active_backend_holder_->backend) {
             holder = active_backend_holder_;
+            if (activation_mode_.load(std::memory_order_acquire) == InferenceActivationMode::RealModel) {
+                const auto epoch = model_epoch_.load(std::memory_order_acquire);
+                if (segmentation_model_ready_.load(std::memory_order_acquire)) seg_epoch = epoch;
+                if (face_landmark_model_ready_.load(std::memory_order_acquire)) landmark_epoch = epoch;
+            }
         }
     }
 
@@ -2211,6 +2220,7 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
             lm_view_count = 1;
         }
 
+        if (lm_view_count == 0 || lm_res.used_fallback_heuristic) landmark_epoch = 0;
         mesh_solver_.SetMaxFaces(slot.max_faces);
         std::array<FaceLandmarkView, kMaxReshapeFaces> stab_views{};
         uint32_t stab_count = 0;
@@ -2255,12 +2265,14 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
         return;
     }
     if (ran_seg) {
+        seg_model_epoch_ = seg_snapshot->used_fallback_heuristic ? 0 : seg_epoch;
         latest_seg_result_ = std::move(seg_snapshot);
         latest_seg_ts_us_ = slot.timestamp_us;
         ++latest_seg_revision_;
     }
     if (ran_lm) {
         if (mesh_snapshot) {
+            mesh_model_epoch_ = landmark_epoch;
             latest_mesh_ = std::move(mesh_snapshot);
             latest_mesh_ts_us_ = slot.timestamp_us;
         } else if (!lm_res.detected && lm_res.face_count == 0) {
@@ -2268,6 +2280,7 @@ void VideoEffectPipeline::RunSingleInferenceStep(PendingInferenceSlot& slot) {
             latest_mesh_ts_us_ = -1;
         }
         if (has_sem && sem_snapshot && sem_snapshot->valid) {
+            semantic_model_epoch_ = landmark_epoch;
             latest_semantic_mask_ = std::move(sem_snapshot);
             ++latest_semantic_mask_rev_;
         } else if (!lm_res.detected && lm_res.face_count == 0) {
@@ -2599,7 +2612,7 @@ void VideoEffectPipeline::SubmitNativeInferenceFrame(const lk_native_frame_descr
     mailbox_cv_.notify_one();
 }
 
-void VideoEffectPipeline::PopulateRenderInput(
+VideoEffectPipeline::RenderModelUse VideoEffectPipeline::PopulateRenderInput(
     const VideoEffectConfig& cfg,
     uint32_t rotation_degrees,
     int64_t timestamp_us,
@@ -2610,6 +2623,7 @@ void VideoEffectPipeline::PopulateRenderInput(
     std::shared_ptr<const SegmentationResult>& seg_ref,
     std::shared_ptr<const std::vector<uint8_t>>& bg_copy,
     std::shared_ptr<const std::vector<uint8_t>>& lut_copy) {
+    RenderModelUse usage;
     out_input = {};
     out_input.config = cfg;
     out_input.rotation_degrees = rotation_degrees;
@@ -2686,6 +2700,20 @@ void VideoEffectPipeline::PopulateRenderInput(
             };
         }
 
+        if (!out_input.virtual_bg_privacy_shield && !is_broken) {
+            if (cfg.RequiresPortraitSegmentation() && seg_ref) {
+                usage.segmentation = seg_model_epoch_;
+            }
+            if (out_input.tracking_confidence_fade > 0.0f) {
+                if (!cfg.reshape.IsIdentity() && mesh_ref && mesh_ref->has_any_deformation) {
+                    usage.landmarks = mesh_model_epoch_;
+                }
+                if (cfg.beauty.RequiresSpatialFaceLandmarks() && sem_ref) {
+                    usage.landmarks = std::max(usage.landmarks, semantic_model_epoch_);
+                }
+            }
+        }
+
         if (bg_image_rgba_ && !bg_image_rgba_->empty()) {
             bg_copy = bg_image_rgba_;
             out_input.background_image = {
@@ -2743,6 +2771,7 @@ void VideoEffectPipeline::PopulateRenderInput(
             };
         }
     }
+    return usage;
 }
 
 bool VideoEffectPipeline::EnsureExternalPluginLocked(const VideoEffectConfig& cfg) {
@@ -3324,6 +3353,13 @@ bool VideoEffectPipeline::ApplyBuiltinCpuEffects(const cohavora_video_cpu_frame_
             const bool uniform_bg = !has_bg || (bg.width == 1u && bg.height == 1u);
             if (has_bg && !uniform_bg) {
                 cpu_effect_cache_->EnsurePreparedBackground(bg, w, h, COHAVORA_VIDEO_EFFECT_CAP_CPU_RGBA);
+            } else if (!is_image_mode) {
+                const auto radius = 2u + static_cast<uint32_t>(
+                    std::lround(cfg.virtual_background.blur_strength * 8.0f));
+                cpu_temp_storage_.resize(total);
+                cpu_mask_upsampled_.resize(total);
+                BoxBlurRgba2D(in_frame.planes[0].data, in_frame.planes[0].stride_bytes,
+                    cpu_mask_upsampled_.data(), stride, cpu_temp_storage_.data(), w, h, radius);
             }
             const uint8_t const_r = (has_bg && uniform_bg) ? bg.rgba_data[0] : 28u;
             const uint8_t const_g = (has_bg && uniform_bg) ? bg.rgba_data[1] : 34u;
@@ -3354,26 +3390,15 @@ bool VideoEffectPipeline::ApplyBuiltinCpuEffects(const cohavora_video_cpu_frame_
                         }
                     }
                 } else {
-                    const uint32_t sy0 = (y >= 4u) ? (y - 4u) : 0u;
-                    const uint32_t sy1 = std::min(h - 1u, y + 4u);
-                    const uint8_t* in_r0 = in_frame.planes[0].data + size_t{sy0} * in_frame.planes[0].stride_bytes;
-                    const uint8_t* in_r1 = in_frame.planes[0].data + size_t{sy1} * in_frame.planes[0].stride_bytes;
+                    const auto* blurred = cpu_mask_upsampled_.data() + size_t{y} * stride;
                     for (uint32_t x = 0; x < w; ++x) {
                         const uint8_t alpha = a_row[x];
                         if (alpha == 255u) continue;
-                        const uint32_t sx0 = (x >= 4u) ? (x - 4u) : 0u;
-                        const uint32_t sx1 = std::min(w - 1u, x + 4u);
-                        const uint8_t* tl = in_r0 + size_t{sx0} * 4u;
-                        const uint8_t* tr = in_r0 + size_t{sx1} * 4u;
-                        const uint8_t* bl = in_r1 + size_t{sx0} * 4u;
-                        const uint8_t* br = in_r1 + size_t{sx1} * 4u;
-                        const uint8_t b_r = static_cast<uint8_t>((int{tl[0]} + tr[0] + bl[0] + br[0]) >> 2);
-                        const uint8_t b_g = static_cast<uint8_t>((int{tl[1]} + tr[1] + bl[1] + br[1]) >> 2);
-                        const uint8_t b_b = static_cast<uint8_t>((int{tl[2]} + tr[2] + bl[2] + br[2]) >> 2);
-                        uint8_t* p = dst_row + size_t{x} * 4u;
-                        p[0] = BlendPixelScalar(p[0], b_r, alpha);
-                        p[1] = BlendPixelScalar(p[1], b_g, alpha);
-                        p[2] = BlendPixelScalar(p[2], b_b, alpha);
+                        const auto offset = size_t{x} * 4u;
+                        for (size_t channel = 0; channel < 3; ++channel) {
+                            const auto i = offset + channel;
+                            dst_row[i] = BlendPixelScalar(dst_row[i], blurred[i], alpha);
+                        }
                     }
                 }
             }
@@ -3402,8 +3427,19 @@ bool VideoEffectPipeline::ApplyBuiltinCpuEffects(const cohavora_video_cpu_frame_
     return false;
 }
 
+namespace {
+// Publish only when the frame finishes. A rejected or passthrough frame
+// invalidates previous use even if the model is still loaded.
+struct RenderModelCompletion {
+    std::atomic<uint64_t>& destination;
+    uint64_t epoch = 0;
+    ~RenderModelCompletion() { destination.store(epoch, std::memory_order_release); }
+};
+}  // namespace
+
 bool VideoEffectPipeline::ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_frame,
                                           cohavora_video_cpu_frame_v1& out_frame) {
+    RenderModelCompletion completion{rendered_model_epoch_};
     frames_processed_.fetch_add(1, std::memory_order_relaxed);
     if (!controller_ || !ValidateCpuFrameInput(in_frame)) {
         frames_passed_through_.fetch_add(1, std::memory_order_relaxed);
@@ -3468,7 +3504,7 @@ bool VideoEffectPipeline::ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_
     std::shared_ptr<const SegmentationResult> seg_ref;
     std::shared_ptr<const std::vector<uint8_t>> bg_copy;
     std::shared_ptr<const std::vector<uint8_t>> lut_copy;
-    PopulateRenderInput(
+    const auto usage = PopulateRenderInput(
         cfg, in_frame.rotation_degrees, in_frame.timestamp_us,
         /*request_async_sample=*/false,
         render_input, mesh_ref, sem_ref, seg_ref, bg_copy, lut_copy);
@@ -3491,7 +3527,8 @@ bool VideoEffectPipeline::ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_
                     }
                 }
                 if (!circuit_broken_.load(std::memory_order_acquire) ||
-                    render_input.virtual_bg_privacy_shield) {
+                    cfg.RequiresPortraitSegmentation()) {
+                    completion.epoch = std::max(usage.segmentation, usage.landmarks);
                     frames_effect_rendered_.fetch_add(1, std::memory_order_relaxed);
                     return true;
                 }
@@ -3501,7 +3538,9 @@ bool VideoEffectPipeline::ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_
         }
     }
 
-    if (!options_.enable_cpu_fallback && !render_input.virtual_bg_privacy_shield) {
+    // A failed GPU upload must not expose the camera while the user has
+    // requested background protection, even when a valid mask was ready.
+    if (!options_.enable_cpu_fallback && !cfg.RequiresPortraitSegmentation()) {
         frames_passed_through_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -3514,7 +3553,8 @@ bool VideoEffectPipeline::ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_
             RecordSuccess(elapsed_us, false);
         }
         if (!circuit_broken_.load(std::memory_order_acquire) ||
-            render_input.virtual_bg_privacy_shield) {
+            cfg.RequiresPortraitSegmentation()) {
+            completion.epoch = usage.segmentation;
             frames_effect_rendered_.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
@@ -3526,6 +3566,7 @@ bool VideoEffectPipeline::ProcessCpuFrame(const cohavora_video_cpu_frame_v1& in_
 
 bool VideoEffectPipeline::ProcessCpuToNativeFrame(const cohavora_video_cpu_frame_v1& in_frame,
                                                   lk_native_frame_descriptor& out_frame) {
+    RenderModelCompletion completion{rendered_model_epoch_};
     frames_processed_.fetch_add(1, std::memory_order_relaxed);
     if (!controller_ || !ValidateCpuFrameInput(in_frame)) {
         frames_passed_through_.fetch_add(1, std::memory_order_relaxed);
@@ -3584,7 +3625,7 @@ bool VideoEffectPipeline::ProcessCpuToNativeFrame(const cohavora_video_cpu_frame
     std::shared_ptr<const SegmentationResult> seg_ref;
     std::shared_ptr<const std::vector<uint8_t>> bg_copy;
     std::shared_ptr<const std::vector<uint8_t>> lut_copy;
-    PopulateRenderInput(
+    const auto usage = PopulateRenderInput(
         cfg, in_frame.rotation_degrees, in_frame.timestamp_us,
         /*request_async_sample=*/false,
         render_input, mesh_ref, sem_ref, seg_ref, bg_copy, lut_copy);
@@ -3632,12 +3673,14 @@ bool VideoEffectPipeline::ProcessCpuToNativeFrame(const cohavora_video_cpu_frame
         return false;
     }
 
+    completion.epoch = std::max(usage.segmentation, usage.landmarks);
     frames_effect_rendered_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
 bool VideoEffectPipeline::ProcessNativeFrame(const lk_native_frame_descriptor& in_frame,
                                              lk_native_frame_descriptor& out_frame) {
+    RenderModelCompletion completion{rendered_model_epoch_};
     frames_processed_.fetch_add(1, std::memory_order_relaxed);
     if (!controller_ || in_frame.struct_size != sizeof(lk_native_frame_descriptor) ||
         in_frame.width == 0 || in_frame.height == 0) {
@@ -3718,7 +3761,7 @@ bool VideoEffectPipeline::ProcessNativeFrame(const lk_native_frame_descriptor& i
     std::shared_ptr<const SegmentationResult> seg_ref;
     std::shared_ptr<const std::vector<uint8_t>> bg_copy;
     std::shared_ptr<const std::vector<uint8_t>> lut_copy;
-    PopulateRenderInput(
+    const auto usage = PopulateRenderInput(
         cfg, in_frame.rotation_degrees, in_frame.timestamp_us,
         request_async_sample,
         render_input, mesh_ref, sem_ref, seg_ref, bg_copy, lut_copy);
@@ -3770,6 +3813,7 @@ bool VideoEffectPipeline::ProcessNativeFrame(const lk_native_frame_descriptor& i
         PollRendererAsyncInference(renderer.get(), cfg);
     }
 
+    completion.epoch = std::max(usage.segmentation, usage.landmarks);
     frames_effect_rendered_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -3845,7 +3889,10 @@ VideoEffectPipelineDiagnostics VideoEffectPipeline::GetDiagnostics() const {
     d.activation_mode = activation_mode_.load(std::memory_order_acquire);
     d.hardware_accelerated = hardware_accelerated_.load(std::memory_order_acquire);
     d.pack_downloading = pack_download_in_flight_.load(std::memory_order_acquire);
-    d.real_model_active = (d.activation_mode == InferenceActivationMode::RealModel);
+    d.real_model_active = !d.circuit_broken &&
+        d.activation_mode == InferenceActivationMode::RealModel &&
+        rendered_model_epoch_.load(std::memory_order_acquire) ==
+            model_epoch_.load(std::memory_order_acquire);
     d.segmentation_model_ready = segmentation_model_ready_.load(std::memory_order_acquire);
     d.face_detector_model_ready = face_detector_model_ready_.load(std::memory_order_acquire);
     d.face_landmark_model_ready = face_landmark_model_ready_.load(std::memory_order_acquire);

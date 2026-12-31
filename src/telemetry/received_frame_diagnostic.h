@@ -6,6 +6,7 @@
 
 #if COHAVORA_ENABLE_MEDIA_DIAGNOSTICS
 
+#include "received_packet_diagnostic.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -50,10 +51,16 @@ public:
     explicit ReceivedFrameDiagnostic(std::shared_ptr<const std::atomic<bool>> binding_active)
         : binding_active_(std::move(binding_active)) {}
 
+    // A replacement can reuse both the camera and the active owner. Pin the
+    // exact hook's retirement token before the next post-baseline assembly.
+    std::shared_ptr<ReceivedPacketDiagnostic> SelectPackets(std::uint32_t camera) const {
+        return ReceivedPacketDiagnostic::Select(camera, binding_active_, retired_);
+    }
+
     // Admission may complete concurrently with retirement, just like a native
     // sink callback. Every later admission is rejected; forwarding is unaffected.
     bool Observe(const webrtc::TransformableVideoFrameInterface& frame) noexcept {
-        if (retired_.load(std::memory_order_acquire) ||
+        if (retired_->load(std::memory_order_acquire) ||
             !binding_active_ || !binding_active_->load(std::memory_order_acquire)) return false;
         ReceivedFrameDiagnosticRecord record;
         record.steady_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -113,6 +120,10 @@ public:
             records_[(head_ + size_) % kCapacity] = record;
             ++size_;
             ++since_snapshot_;
+            const auto received = frame.ReceiveTime();
+            ReceivedPacketDiagnostic::Assembled(binding_active_, retired_,
+                record.ssrc, record.rtp_timestamp, record.sequence,
+                received && received->IsFinite() ? received->ms() : -1);
         } catch (...) {
             contention_.fetch_add(1, std::memory_order_relaxed);
             if (!admitted) admit();
@@ -122,7 +133,7 @@ public:
 
     void Forwarded() noexcept { forwarded_.fetch_add(1, std::memory_order_relaxed); }
     void NoCallback() noexcept { no_callback_.fetch_add(1, std::memory_order_relaxed); }
-    void Retire() noexcept { retired_.store(true, std::memory_order_release); }
+    void Retire() noexcept { retired_->store(true, std::memory_order_release); }
 
     // Fixture/owner thread only. Preserve the latest tail across status writes:
     // an observer may not read every status. Readers deduplicate by sequence.
@@ -142,14 +153,16 @@ public:
             result.overwritten = overwritten_.load(std::memory_order_relaxed);
             result.contention = contention_.load(std::memory_order_relaxed);
             result.last_assembled_ns = last_assembled_ns_.load(std::memory_order_relaxed);
-            result.retired = retired_.load(std::memory_order_acquire);
+            result.retired = retired_->load(std::memory_order_acquire);
         }
         return result;
     }
 
 private:
     const std::shared_ptr<const std::atomic<bool>> binding_active_;
-    std::atomic<bool> retired_{false};
+    // The selected decoder observes this exact hook's retirement, including
+    // a replacement while the underlying media binding is still active.
+    const std::shared_ptr<std::atomic<bool>> retired_ = std::make_shared<std::atomic<bool>>(false);
     std::atomic<uint64_t> assembled_{0}, keyframes_{0}, forwarded_{0}, no_callback_{0};
     std::atomic<uint64_t> overwritten_{0}, contention_{0};
     std::atomic<int64_t> last_assembled_ns_{0};

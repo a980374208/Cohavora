@@ -263,6 +263,14 @@ public:
         E2eMediaProbeTimes times);
     [[nodiscard]] E2eActionResult AcceptMediaProbe(
         const E2eMessage& announcement);
+    // Receive time is from the responder's monotonic clock, the same domain
+    // as its decode and render timestamps. Never use the sender's clock here.
+    [[nodiscard]] E2eActionResult AcceptMediaProbe(
+        const E2eMessage& announcement, std::int64_t local_receive_us);
+    // Allocate strictly increasing render tokens per track in this session,
+    // including after cancellation or resubscription. Different tracks may
+    // share a token. With more than 2 * maximum_pending_media_probes tracks,
+    // use one session-wide counter: evicted tracks share a conservative floor.
     [[nodiscard]] E2eActionResult ObserveDecodedMediaMarker(
         std::string_view track_id,
         const E2eMediaMarker& marker,
@@ -278,6 +286,12 @@ public:
     [[nodiscard]] E2eActionResult AcceptMediaAck(
         const E2eMessage& acknowledgement,
         std::int64_t local_receive_us);
+    // The serialized owner can sweep during idle periods or impose a shorter
+    // budget. Media operations also sweep before using or allocating a slot.
+    static constexpr std::int64_t kMaximumMediaProbeAgeUs = 30'000'000;
+    [[nodiscard]] std::size_t ExpireMediaProbes(
+        std::int64_t now_local_us,
+        std::int64_t maximum_age_us = kMaximumMediaProbeAgeUs);
     void CancelMediaTrack(std::string_view track_id);
 
     [[nodiscard]] ClockMapping clock_mapping(
@@ -305,6 +319,7 @@ private:
         std::string track_id;
         std::string nonce;
         std::uint64_t sequence = 0;
+        std::int64_t local_receive_us = 0;
         bool decoded = false;
         std::int64_t remote_decode_us = 0;
         std::uint64_t render_token = 0;
@@ -315,6 +330,10 @@ private:
         E2eMessageKind expected_kind) const;
     [[nodiscard]] bool ClockReady() const noexcept;
     [[nodiscard]] bool MediaReady() const noexcept;
+    void RememberIncomingProbe(std::uint64_t id);
+    [[nodiscard]] bool ClaimRenderToken(const std::string& track_id, std::uint64_t token);
+    template <typename Predicate>
+    std::size_t RetireMediaProbes(Predicate matches);
     void ClearMediaState();
 
     E2eMeasurementSessionConfig config_;
@@ -327,6 +346,8 @@ private:
     std::unordered_set<std::uint64_t> completed_outgoing_media_probe_set_;
     std::deque<std::uint64_t> completed_incoming_media_probes_;
     std::unordered_set<std::uint64_t> completed_incoming_media_probe_set_;
+    std::unordered_map<std::string, std::uint64_t> last_render_token_by_track_;
+    std::uint64_t evicted_render_token_floor_ = 0;
     bool retired_ = false;
 };
 

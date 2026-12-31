@@ -149,6 +149,11 @@ public:
     std::shared_ptr<Subscription> subscribe(FrameSink sink);
 
 private:
+    friend class CameraCaptureProfile;
+    friend class EncodedVideoSource;
+    bool CaptureAndDeliver(const VideoFrame& frame, const VideoCaptureOptions& options,
+                           bool preserve_access_unit);
+
     std::atomic<std::uint64_t> dimensions_{0};
     std::atomic<std::uint64_t> captured_frame_count_{0};
     std::atomic<bool> has_interceptor_{false};

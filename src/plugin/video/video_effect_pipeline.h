@@ -214,6 +214,8 @@ struct VideoEffectPipelineDiagnostics {
     InferenceActivationMode activation_mode = InferenceActivationMode::Inactive;
     bool hardware_accelerated = false;
     bool pack_downloading = false;
+    // A current model supplied a non-fallback input to the last successful
+    // effect frame. Readiness alone is exposed by the separate flags below.
     bool real_model_active = false;
     bool segmentation_model_ready = false;
     bool face_detector_model_ready = false;
@@ -394,7 +396,11 @@ private:
     bool TryOpenVisionPackAssetsLocked(InferenceBackendKind kind,
                                        std::array<PackAssetLeaseHandle*, 3>& out_leases,
                                        InferenceModelAssets& out_assets);
-    void PopulateRenderInput(const VideoEffectConfig& cfg,
+    struct RenderModelUse {
+        uint64_t segmentation = 0;
+        uint64_t landmarks = 0;
+    };
+    RenderModelUse PopulateRenderInput(const VideoEffectConfig& cfg,
                              uint32_t rotation_degrees,
                              int64_t timestamp_us,
                              bool request_async_sample,
@@ -486,6 +492,13 @@ private:
     std::vector<InferencePoint2f> solver_points_tmp_;
 
     std::atomic<uint64_t> source_generation_{0};
+    // Invalidate both queued results and late render completions on a model
+    // or camera change. Zero always means no real model contribution.
+    std::atomic<uint64_t> model_epoch_{1};
+    std::atomic<uint64_t> rendered_model_epoch_{0};
+    uint64_t seg_model_epoch_ = 0;  // result_mutex_, paired with each snapshot
+    uint64_t mesh_model_epoch_ = 0;
+    uint64_t semantic_model_epoch_ = 0;
     mutable std::mutex result_mutex_;
     std::shared_ptr<const SegmentationResult> latest_seg_result_;
     int64_t latest_seg_ts_us_ = -1;

@@ -9,6 +9,7 @@
 
 #include "stats.h"
 #include "codec_sender_witness.h"
+#include "video_layer_stats.h"
 #include "diagnostic_event.h"
 #include "render/canvas_render_timing.h"
 
@@ -495,6 +496,25 @@ struct ProcessResourceSample {
     std::int64_t capture_duration_us = -1;
 };
 
+// A receive-side stats window independent of whether the application wants
+// playout. It cannot establish audible output, first PCM or recovery.
+struct RtcInboundAudioWindow {
+    std::chrono::steady_clock::time_point received_at{};
+    Availability concealment = Availability::Unknown;
+    Availability jitter_buffer = Availability::Unknown;
+    bool concealment_partial = false;
+    bool jitter_buffer_partial = false;
+    std::uint64_t samples = 0;
+    std::uint64_t concealed_samples = 0;
+    std::uint64_t silent_concealed_samples = 0;
+    std::uint64_t concealment_events = 0;
+    double concealed_ratio = -1.0;
+    double non_silent_concealed_ratio = -1.0;
+    double delay_ms = -1.0;
+    double target_delay_ms = -1.0;
+    double minimum_delay_ms = -1.0;
+};
+
 struct Snapshot {
     using Clock = std::chrono::steady_clock;
 
@@ -806,6 +826,13 @@ struct Snapshot {
     std::string media_bandwidth_reason = "not_sampled";
     double media_available_outgoing_bitrate_bps = -1.0;
     double media_available_incoming_bitrate_bps = -1.0;
+    // One receiving transport only. A raw ICE estimate can stay constant while bytes advance.
+    struct ReceivePath {
+        std::uint32_t selected = 0;
+        double incoming_bitrate_bps = -1.0;
+        std::int64_t received_bytes_delta = -1;
+        int changed = -1;
+    } receive_path;
 
     Availability transport_traffic_availability = Availability::Unknown;
     std::string transport_traffic_reason = "not_sampled";
@@ -858,11 +885,13 @@ struct Snapshot {
     // Proven positive deltas only; unbased/new streams do not add to this bound.
     std::uint64_t inbound_video_active_decode_streams_lower_bound = 0;
     std::uint64_t inbound_video_frames_dropped = 0;
+    bool inbound_video_frames_dropped_available = false;
     std::uint64_t outbound_video_frames_encoded = 0;
     std::uint64_t outbound_video_frames_sent = 0;
     std::uint64_t window_inbound_video_frames_received = 0;
     std::uint64_t window_inbound_video_frames_decoded = 0;
     std::uint64_t window_inbound_video_frames_dropped = 0;
+    bool window_inbound_video_frames_dropped_available = false;
     std::uint64_t window_outbound_video_frames_encoded = 0;
     std::uint64_t window_outbound_video_frames_sent = 0;
     double inbound_video_frame_drop_ratio = -1.0;
@@ -880,6 +909,7 @@ struct Snapshot {
     std::string decoder_power_efficiency;
     std::string encoder_power_efficiency;
     std::string outbound_video_layers;
+    std::vector<VideoLayerStats> video_layers;
 
     Availability video_publish_plan_availability = Availability::Unknown;
     std::string video_publish_plan_reason = "no_local_video_publication";
@@ -906,8 +936,11 @@ struct Snapshot {
     double video_decode_ms_per_frame = -1.0;
     double video_encode_ms_per_frame = -1.0;
     double video_send_queue_ms_per_packet = -1.0;
+    bool video_send_queue_ms_per_packet_stale = false;
     double video_assembly_ms_per_frame = -1.0;
+    bool video_assembly_ms_per_frame_stale = false;
     double video_jitter_buffer_ms_per_frame = -1.0;
+    bool video_jitter_buffer_ms_per_frame_stale = false;
 
     Availability local_device_continuity_availability = Availability::Unknown;
     std::string local_device_continuity_reason = "no_local_publication";
@@ -1003,6 +1036,7 @@ struct Snapshot {
     std::uint32_t last_audio_sample_rate = 0;
     std::uint32_t last_audio_channels = 0;
 
+    RtcInboundAudioWindow rtc_inbound_audio;
     Availability audio_quality_availability = Availability::Unknown;
     std::string audio_quality_reason = "not_sampled";
     std::string audio_quality_measurement_point = "rtc_inbound_audio_stats";
@@ -1639,6 +1673,7 @@ private:
     struct TransportBaseline {
         std::string selected_pair_id;
         std::uint32_t selected_pair_changes = 0;
+        std::optional<std::uint64_t> selected_received_bytes;
         std::uint64_t bytes_sent = 0;
         std::uint64_t bytes_received = 0;
         std::uint64_t packets_sent = 0;
@@ -1742,6 +1777,7 @@ private:
         const Event& event);
     void UpdateFirstFrameAvailabilityOnStrand();
     void UpdateAudioFirstFrameAvailabilityOnStrand();
+    void ResetRtcInboundAudioOnStrand();
     void ReconcileAudioQualityExpectationOnStrand(bool reset_window);
     void UpdateRenderAvailabilityOnStrand(Clock::time_point now);
     void UpdateLocalPublishAvailabilityOnStrand(Clock::time_point now);
@@ -1823,12 +1859,14 @@ private:
     std::map<std::string, AudioStatsBaseline> audio_stats_baselines_;
     std::map<std::string, NetworkStatsBaseline> inbound_network_baselines_;
     std::map<std::string, NetworkStatsBaseline> outbound_network_baselines_;
+    VideoLayerWindow video_layer_window_;
     std::map<std::string, RemoteRtcpBaseline> remote_rtcp_baselines_;
     std::map<std::string, DataChannelBaseline> data_channel_baselines_;
     std::map<std::string, RemoteRtcpBaseline> remote_outbound_rtcp_baselines_;
     std::map<std::string, VideoQualityBaseline> video_quality_baselines_;
     std::map<std::string, VideoStatsBaseline> video_stats_baselines_;
     std::map<std::string, TransportBaseline> transport_baselines_;
+    Clock::time_point receive_path_at_{};
     std::uint64_t retired_device_format_changes_ = 0;
     std::uint64_t retired_device_clock_resets_ = 0;
     std::chrono::nanoseconds retired_device_interruption_{0};
@@ -1846,6 +1884,7 @@ private:
     bool stats_started_ = false;
     Clock::time_point pipeline_enabled_at_{};
     bool stats_in_flight_ = false;
+    bool rtc_audio_request_invalidated_ = false;
     ResourceProvider resource_provider_;
     UiProbeDispatcher ui_probe_dispatcher_;
     asio::steady_timer runtime_timer_;

@@ -1307,6 +1307,9 @@ struct MetalEffectRenderer::Impl {
                     params.semantic_face_mask.revision,
                     MTLPixelFormatRGBA8Unorm)) {
                 has_semantic_mask = true;
+            } else {
+                if (out_error) *out_error = "Failed to upload Metal semantic mask";
+                return false;
             }
         }
 
@@ -1510,6 +1513,9 @@ struct MetalEffectRenderer::Impl {
                 mask_ema_index = prev_idx;
                 mask_ema_valid = true;
                 has_mask = true;
+            } else {
+                if (out_error) *out_error = "Failed to upload Metal segmentation mask";
+                return false;
             }
         } else if (!need_bg) {
             mask_ema_valid = false;
@@ -1556,13 +1562,16 @@ struct MetalEffectRenderer::Impl {
                 u2.frame_info[0] = static_cast<float>(height) / static_cast<float>(width);
                 u2.frame_info[1] = has_mask ? 1.0f : 0.0f;
 
+                // The second mesh touches only the inner rings. Preserve the
+                // first pass outside that region in both color and mask.
+                const auto load = index_count == kReshapeMeshIndexCount ? MTLLoadActionDontCare : MTLLoadActionLoad;
                 MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
                 rpd.colorAttachments[0].texture = rt_pass2_color.texture;
-                rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rpd.colorAttachments[0].loadAction = load;
                 rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
                 if (has_mask) {
                     rpd.colorAttachments[1].texture = rt_pass2_mask.texture;
-                    rpd.colorAttachments[1].loadAction = MTLLoadActionDontCare;
+                    rpd.colorAttachments[1].loadAction = load;
                     rpd.colorAttachments[1].storeAction = MTLStoreActionStore;
                 }
 

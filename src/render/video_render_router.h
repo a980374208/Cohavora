@@ -53,6 +53,10 @@ public:
     bool SubmitPreview(const std::string&, uint64_t, VideoRenderFrame::Ptr);
     bool SubmitLazyPreview(const std::string&, uint64_t, PreviewProducer);
     VideoRenderFrame::Ptr TakePreview(const std::string&, uint64_t, PreviewTarget);
+    // Signals a capture producer to submit a one-shot preview frame even for
+    // static repeat frames (e.g. after canvas startup or tab return).
+    void RequestPreviewRefresh(uint64_t generation) noexcept;
+    bool ConsumePreviewRefreshRequest(uint64_t generation) noexcept;
     // Bound submissions are used by VideoRenderSession. Registering a new
     // binding atomically invalidates frames from a replaced Track with the
     // same SID, including callbacks already in flight during a reconnect.
@@ -117,6 +121,7 @@ private:
     const uint64_t configured_generation_;
     const size_t max_active_tracks_;
     std::atomic<uint64_t> active_generation_;
+    std::atomic<bool> preview_refresh_requested_{false};
 
     mutable std::mutex tracks_mutex_;
     std::unordered_map<std::string, std::shared_ptr<LatestFrameSlot>> tracks_;

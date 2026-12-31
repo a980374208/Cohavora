@@ -7,6 +7,11 @@ if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     message(FATAL_ERROR "The Ubuntu package profile currently supports amd64 only")
 endif()
 
+# Keep the resolved build input private to this build tree, including defaults.
+get_filename_component(cohavora_linux_webrtc_root "${WEBRTC_ROOT}" ABSOLUTE BASE_DIR "${PROJECT_SOURCE_DIR}")
+set(COHAVORA_LINUX_PACKAGE_WEBRTC_ROOT "${cohavora_linux_webrtc_root}" CACHE INTERNAL
+    "WebRTC input used by Linux packaging")
+
 set(cohavora_linux_payload "lib/cohavora")
 install(TARGETS cohavora_app RUNTIME DESTINATION "${cohavora_linux_payload}")
 if(COHAVORA_STAGE_EXTERNAL_TRANSLATIONS AND TARGET cohavora_ui_translations)
@@ -58,7 +63,7 @@ if(COHAVORA_WEBRTC_HAS_LINUX_VAAPI)
         set(cohavora_vaapi_readme_text "# Isolated VAAPI runtime\n\nThe runtime in ../../../../../lib/cohavora/ is paired with the SDK profile in metadata/package.json. Its corresponding FFmpeg archive, exact patch and runtime sources are in source/vaapi/.\n\nLicenses are in licenses/vaapi/. Rebuild/relink instructions and the linkable objects are in relink/vaapi/README.md and relink/vaapi/relink.py. Keep this directory layout when copying those materials. Rebuilding does not validate GPU encoding or resource retirement.\n")
     else()
         set(cohavora_vaapi_source_mode "companion_archive")
-        set(cohavora_vaapi_readme_text "# Isolated VAAPI runtime\n\nThe runtime in ../../../../../lib/cohavora/ is paired with the SDK profile in metadata/package.json. Licenses are in licenses/vaapi/.\n\nPer LGPLv2.1 section 6, the corresponding FFmpeg source archive, exact patches, rebuild/relink instructions, and linkable objects (source/vaapi/ and relink/vaapi/) are distributed alongside this release as the companion archive '${cohavora_vaapi_companion_archive}' (verified by '${cohavora_vaapi_companion_archive}.sha256'). Extract that archive at the release document root to restore source/vaapi/ and relink/vaapi/ with the identical layout.\n")
+        set(cohavora_vaapi_readme_text "# Isolated VAAPI runtime\n\nThe runtime in ../../../../../lib/cohavora/ is paired with the SDK profile in metadata/package.json. Licenses are in licenses/vaapi/.\n\nPer LGPLv2.1 section 6, the corresponding FFmpeg source archive, exact patches, rebuild/relink instructions, and linkable objects (source/vaapi/ and relink/vaapi/) are distributed alongside this release as the companion archive '${cohavora_vaapi_companion_archive}' (verified by '${cohavora_vaapi_companion_archive}-sha256sums.txt'). Extract that archive at the release document root to restore source/vaapi/ and relink/vaapi/ with the identical layout.\n")
     endif()
     file(WRITE "${CMAKE_BINARY_DIR}/packaging/linux/vaapi-delivery.json"
         "{\n  \"schema\": 1,\n  \"sdk_profile_sha256\": \"${cohavora_vaapi_profile_sha256}\",\n  \"runtime_file\": \"${cohavora_vaapi_runtime_name}\",\n  \"source_delivery_mode\": \"${cohavora_vaapi_source_mode}\",\n  \"companion_archive\": \"${cohavora_vaapi_companion_archive}\",\n  \"hardware_validation\": \"NOT_RUN\"\n}\n")

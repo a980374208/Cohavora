@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "telemetry/perf_calibration_probe.h"
+#include "telemetry/perf_calibration_workers.h"
 
 #include "api/environment/environment_factory.h"
 #include "api/video/encoded_image.h"
@@ -33,6 +34,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -87,6 +89,7 @@ struct IntCryptoBench {
     std::vector<std::uint8_t> buf;
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx{nullptr, EVP_MD_CTX_free};
     std::array<unsigned char, 32> digest{};
+    bool Succeeded() const noexcept { return ctx != nullptr; }
     std::uint64_t state = 0x9e3779b97f4a7c15ULL;
 
     void Allocate() {
@@ -103,6 +106,7 @@ struct IntCryptoBench {
         if (EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1 ||
             EVP_DigestUpdate(ctx.get(), buf.data(), buf.size()) != 1 ||
             EVP_DigestFinal_ex(ctx.get(), digest.data(), &out_len) != 1) {
+            ctx.reset();
             return 0;
         }
         std::uint64_t x = state;
@@ -259,7 +263,11 @@ double RunSingleCoreOpsPerSec(
     if (should_abort && should_abort()) return 0.0;
     detail::ScopedPerfCorePreference pcore_guard;
     BenchT buf;
-    buf.Allocate();
+    try {
+        buf.Allocate();
+    } catch (const std::bad_alloc&) {
+        return 0.0;
+    }
     const auto warmup_end = Clock::now() + std::chrono::milliseconds(20);
     std::uint64_t sink = 0;
     while (Clock::now() < warmup_end) {
@@ -269,6 +277,7 @@ double RunSingleCoreOpsPerSec(
             return 0.0;
         }
         sink += buf.RunOneOp();
+        if (!detail::CalibrationOperationSucceeded(buf)) return 0.0;
     }
     const auto t0 = Clock::now();
     const auto end = t0 + std::chrono::milliseconds((std::max)(std::uint32_t{40}, measure_ms));
@@ -276,6 +285,7 @@ double RunSingleCoreOpsPerSec(
     while (Clock::now() < end) {
         if (should_abort && should_abort()) break;
         sink += buf.RunOneOp();
+        if (!detail::CalibrationOperationSucceeded(buf)) return 0.0;
         ++ops;
     }
     const double elapsed_s = std::chrono::duration<double>(Clock::now() - t0).count();
@@ -290,57 +300,7 @@ double RunMultiCoreOpsPerSec(
     std::uint32_t logical_cores,
     std::uint32_t measure_ms,
     const std::function<bool()>& should_abort) {
-    if (should_abort && should_abort()) return 0.0;
-    const std::uint32_t workers_count = std::clamp(logical_cores, std::uint32_t{1}, std::uint32_t{64});
-    const auto dur_ms = (std::max)(std::uint32_t{40}, measure_ms);
-    std::atomic<std::uint32_t> ready{0};
-    std::atomic<bool> go{false};
-    std::atomic<bool> stop{false};
-    std::atomic<std::uint64_t> total_ops{0};
-    std::vector<std::thread> threads;
-    threads.reserve(workers_count);
-    for (std::uint32_t i = 0; i < workers_count; ++i) {
-        threads.emplace_back([&] {
-            BenchT buf;
-            buf.Allocate();
-            // Warm up each thread before synchronized start.
-            std::uint64_t sink = buf.RunOneOp();
-            ready.fetch_add(1, std::memory_order_release);
-            while (!go.load(std::memory_order_acquire)) {
-                std::this_thread::yield();
-            }
-            std::uint64_t ops = 0;
-            while (!stop.load(std::memory_order_acquire)) {
-                sink += buf.RunOneOp();
-                ++ops;
-            }
-            total_ops.fetch_add(ops, std::memory_order_relaxed);
-            g_dce_sink.fetch_add(sink, std::memory_order_relaxed);
-            buf.Release();
-        });
-    }
-    while (ready.load(std::memory_order_acquire) < workers_count) {
-        std::this_thread::yield();
-    }
-    const auto t0 = Clock::now();
-    const auto deadline = t0 + std::chrono::milliseconds(dur_ms);
-    go.store(true, std::memory_order_release);
-    while (Clock::now() < deadline) {
-        if (should_abort && should_abort()) break;
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - Clock::now());
-        if (remaining.count() <= 0) break;
-        std::this_thread::sleep_for(
-            (std::min)(remaining, std::chrono::milliseconds{10}));
-    }
-    stop.store(true, std::memory_order_release);
-    const double elapsed_s = std::chrono::duration<double>(Clock::now() - t0).count();
-    for (auto& t : threads) {
-        if (t.joinable()) t.join();
-    }
-    if (should_abort && should_abort()) return 0.0;
-    const auto ops = total_ops.load(std::memory_order_relaxed);
-    return (elapsed_s > 1e-6 && ops > 0) ? (static_cast<double>(ops) / elapsed_s) : 0.0;
+    return detail::MeasureCalibrationWorkers<BenchT>(logical_cores, measure_ms, should_abort, g_dce_sink);
 }
 
 class CalibrationEncodedCollector final : public webrtc::EncodedImageCallback {
@@ -737,7 +697,9 @@ PerfCalibrationReceipt RunPerfCalibrationProbe(const PerfCalibrationOptions& opt
         } else {
             partial = true;
         }
-        if (receipt.cpu_int_sc_ops_per_sec <= 1e-6 || receipt.cpu_fp_sc_gflops <= 1e-6) {
+        if (receipt.cpu_int_sc_ops_per_sec <= 1e-6 || receipt.cpu_fp_sc_gflops <= 1e-6 ||
+            receipt.cpu_mc_ops_per_sec <= 1e-6 || receipt.cpu_int_mc_ops_per_sec <= 1e-6 ||
+            receipt.cpu_fp_mc_gflops <= 1e-6) {
             partial = true;
         }
     }
@@ -765,7 +727,8 @@ PerfCalibrationReceipt RunPerfCalibrationProbe(const PerfCalibrationOptions& opt
         if (should_abort()) return make_aborted_receipt();
         RunMediaBench(receipt, options.media_frame_count, should_abort);
         if (should_abort()) return make_aborted_receipt();
-        if (receipt.hw_encode_max_fps_1080p <= 0.0) partial = true;
+        if (!detail::CompleteMediaCalibration(receipt.hw_encode_max_fps_1080p,
+                                              receipt.hw_decode_max_fps_1080p)) partial = true;
     }
 
     if (should_abort()) return make_aborted_receipt();

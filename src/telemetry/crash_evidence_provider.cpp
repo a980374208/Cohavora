@@ -227,12 +227,52 @@ bool PruneOwnedEvidence(const std::filesystem::path& root) {
 }
 
 #if defined(_WIN32)
+#if COHAVORA_ENABLE_MINIDUMP
+// Claim the remaining allowance at installation, never enumerate the
+// directory in the crash handler. Concurrent processes still get metadata.
+// Never remove existing dumps to make room for a new one.
+struct DumpAllowance {
+    HANDLE lease = INVALID_HANDLE_VALUE;
+    std::uint64_t bytes = 0;
+
+    DumpAllowance() = default;
+    DumpAllowance(const DumpAllowance&) = delete;
+    DumpAllowance& operator=(const DumpAllowance&) = delete;
+    ~DumpAllowance() {
+        if (lease != INVALID_HANDLE_VALUE) CloseHandle(lease);
+    }
+
+    void Reserve(const std::filesystem::path& root) {
+        lease = CreateFileW((root / L"minidump-quota-v1.lock").c_str(),
+            GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (lease == INVALID_HANDLE_VALUE) return;
+        auto remaining = detail::kMaximumCrashDumpBytes;
+        std::error_code error;
+        for (std::filesystem::directory_iterator it(root, error), end;
+             !error && it != end; it.increment(error)) {
+            const auto name = it->path().filename().native();
+            if (name.size() != kPrefix.size() + 32 + 4 ||
+                !name.starts_with(L"crash-v1-") || !name.ends_with(L".dmp")) continue;
+            const auto id = std::wstring_view(name).substr(kPrefix.size(), 32);
+            if (id.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring_view::npos) continue;
+            if (it->is_symlink(error) || error || !it->is_regular_file(error) || error) return;
+            const auto size = it->file_size(error);
+            if (error || size >= remaining) return;
+            remaining -= size;
+        }
+        if (!error) bytes = remaining;
+    }
+};
+#endif
+
 struct HandlerState {
     HANDLE file = INVALID_HANDLE_VALUE;
     std::filesystem::path path;
     std::filesystem::path plugin_rva_path;
 #if COHAVORA_ENABLE_MINIDUMP
     std::filesystem::path dump_path;
+    DumpAllowance allowance;
 #endif
     CrashRecord record;
     std::atomic<bool> captured{false};
@@ -291,7 +331,7 @@ void Capture(HandlerState* state, std::uint32_t code,
     WriteFile(state->file, &record, sizeof(record), &written, nullptr);
 #if COHAVORA_ENABLE_MINIDUMP
     // Paths are prepared at startup. A failed dump must not lose metadata.
-    if (!livekit::ApplicationMemoryDumpAllowed()) return;
+    if (!state->allowance.bytes || !livekit::ApplicationMemoryDumpAllowed()) return;
     const auto dump = CreateFileW(state->dump_path.c_str(), GENERIC_WRITE, 0,
         nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (dump == INVALID_HANDLE_VALUE) return;
@@ -304,7 +344,7 @@ void Capture(HandlerState* state, std::uint32_t code,
         pointers = &synthetic;
     }
     MINIDUMP_EXCEPTION_INFORMATION info{GetCurrentThreadId(), pointers, FALSE};
-    detail::CrashDumpWriter writer(dump);
+    detail::CrashDumpWriter writer(dump, state->allowance.bytes);
     auto callbacks = writer.callbacks();
     const bool captured = MiniDumpWriteDump(GetCurrentProcess(),
         GetCurrentProcessId(), dump, MiniDumpNormal, &info, nullptr, &callbacks) && writer.complete();
@@ -490,6 +530,7 @@ std::unique_ptr<CrashEvidenceProvider> CrashEvidenceProvider::Install(
         std::string(kPluginRvaSuffix));
 #if COHAVORA_ENABLE_MINIDUMP
     state.dump_path = root / (std::string(kPrefix) + process_run_id + ".dmp");
+    state.allowance.Reserve(root);
 #endif
     state.file = CreateFileW(state.path.c_str(), GENERIC_WRITE, 0,
         nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -524,7 +565,8 @@ std::unique_ptr<CrashEvidenceProvider> CrashEvidenceProvider::Install(
     state.previous_terminate = std::set_terminate(&OnTerminate);
     provider->impl_ = std::move(impl);
 #if COHAVORA_ENABLE_MINIDUMP
-    provider->reason_ = "installed_metadata_and_minidump";
+    provider->reason_ = state.allowance.bytes
+        ? "installed_metadata_and_minidump" : "installed_metadata_only";
 #else
     provider->reason_ = "installed_metadata_only";
 #endif

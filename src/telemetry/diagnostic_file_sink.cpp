@@ -777,7 +777,8 @@ void DiagnosticFileSink::UnlockQuota() noexcept {
 #endif
 }
 
-std::string DiagnosticFileSink::Serialize(const Event& event) const {
+std::string DiagnosticFileSink::Serialize(
+        const Event& event, std::uint64_t write_sequence) const {
     using nlohmann::json;
     json value = {
         {"schema_version", 1},
@@ -788,6 +789,7 @@ std::string DiagnosticFileSink::Serialize(const Event& event) const {
         {"monotonic_us", event.monotonic_us},
         {"source_monotonic_us", event.source_monotonic_us},
         {"event_sequence", event.event_sequence},
+        {"sink_write_sequence", write_sequence},
         {"process_run_id", event.process_run_id.data()},
         {"pid", event.process_id},
         {"thread_role", ThreadRoleName(event.thread_role)},
@@ -1143,7 +1145,7 @@ std::size_t DiagnosticFileSink::WriteBatch(std::span<const Event> events) noexce
                 failure_reason_ = FailureReason::WriteFailed;
                 return 0;
             }
-            auto line = Serialize(event);
+            auto line = Serialize(event, write_sequence_ + lines.size() + 1);
             if (line.size() > kMaximumEventBytes) {
                 failure_reason_ = FailureReason::WriteFailed;
                 return 0;
@@ -1175,6 +1177,9 @@ std::size_t DiagnosticFileSink::WriteBatch(std::span<const Event> events) noexce
                 quota_checked_segment_ = true;
             } // Never hold the root mutex across data writes or flushes.
             if (Stopped()) return committed;
+            // A failed write may have emitted full records. Never reuse
+            // those ordinals when a later batch retries the same events.
+            write_sequence_ += end - committed;
 #if defined(_WIN32)
             std::size_t offset = 0;
             while (offset < payload.size()) {

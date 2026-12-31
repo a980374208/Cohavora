@@ -266,6 +266,7 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
             if (item.track_identifier_available) item.track_identifier = *inbound.track_identifier;
             if (item.mid_available) item.mid = *inbound.mid;
             if (inbound.ssrc.has_value()) item.ssrc = std::to_string(*inbound.ssrc);
+            item.key_frames_decoded = inbound.key_frames_decoded;
             if (inbound.bytes_received.has_value()) item.bytes_received = *inbound.bytes_received;
             if (inbound.packets_received.has_value()) item.packets_received = *inbound.packets_received;
             if (item.fec_packets_received_available) {
@@ -390,6 +391,7 @@ StatsReport ParseRtcStatsReport(const webrtc::RTCStatsReport& report) {
             if (item.bytes_sent_available) item.bytes_sent = *outbound.bytes_sent;
             if (item.packets_sent_available) item.packets_sent = *outbound.packets_sent;
             if (item.frames_encoded_available) item.frames_encoded = *outbound.frames_encoded;
+            item.key_frames_encoded = outbound.key_frames_encoded;
             if (item.media_source_id_available) {
                 item.media_source_id = *outbound.media_source_id;
             }

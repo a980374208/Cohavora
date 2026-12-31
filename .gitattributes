@@ -6,3 +6,11 @@
 *.bat text eol=crlf
 *.py text eol=lf
 /build/vcpkg/overlay-ports/openssl/unix/configure text eol=lf
+
+# Normalize cross-platform source and config files to LF.
+*.ts text eol=lf
+*.xml text eol=lf
+*.kt text eol=lf
+*.ets text eol=lf
+*.json text eol=lf
+*.json5 text eol=lf

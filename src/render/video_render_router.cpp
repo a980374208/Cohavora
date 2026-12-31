@@ -532,6 +532,20 @@ VideoRenderFrame::Ptr VideoRenderRouter::TakePreview(const std::string& track_id
     return ready.render ? std::move(ready.render) : VideoRenderFrame::FromI420(std::move(ready.i420));
 }
 
+void VideoRenderRouter::RequestPreviewRefresh(uint64_t generation) noexcept {
+    if (active_generation_.load(std::memory_order_acquire) != generation) {
+        return;
+    }
+    preview_refresh_requested_.store(true, std::memory_order_release);
+}
+
+bool VideoRenderRouter::ConsumePreviewRefreshRequest(uint64_t generation) noexcept {
+    if (active_generation_.load(std::memory_order_acquire) != generation) {
+        return false;
+    }
+    return preview_refresh_requested_.exchange(false, std::memory_order_acq_rel);
+}
+
 VideoRenderRouter::ReadyFrame VideoRenderRouter::TakeReady(const std::string& track_id, uint64_t generation,
                                                          PreviewTarget target) {
     if (active_generation_.load(std::memory_order_acquire) != generation) {
@@ -635,6 +649,7 @@ void VideoRenderRouter::Deactivate(uint64_t generation) {
         }
         return;
     }
+    preview_refresh_requested_.store(false, std::memory_order_release);
 
     std::function<void()> retired_cb;
     {

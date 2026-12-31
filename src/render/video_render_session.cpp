@@ -4,6 +4,7 @@
 #include "video_render_session.h"
 
 #if defined(_WIN32)
+#include "api/video/video_frame.h"
 #include "platform/win/shared_d3d11_device_manager.h"
 #include "render/native_screen_preview_win.h"
 #endif
@@ -17,20 +18,62 @@
 
 namespace livekit::render {
 
+#if defined(_WIN32)
+namespace {
+// Called only by the preparation worker. Even the adapter lookup may take a
+// device-manager lock. A mismatched or unavailable adapter requires pixels.
+bool CanPreviewOnDx11(const webrtc::VideoFrameBuffer* buffer) {
+    const auto* native = D3d11Nv12FrameBuffer::FromVideoFrameBuffer(buffer);
+    if (!native) return false;
+    const auto luid = native->adapter_luid();
+    LUID render{};
+    return (luid.LowPart || luid.HighPart) &&
+        win::SharedD3d11DeviceManager::Instance().GetDefaultAdapterLuid(&render) &&
+        render.LowPart == luid.LowPart && render.HighPart == luid.HighPart;
+}
+} // namespace
+#endif
+
+VideoRenderFrame::Ptr LocalVideoRenderInput::PrepareNativeCapture(
+        const VideoFrame& frame, const VideoCaptureOptions& options,
+        [[maybe_unused]] NativePreviewMailbox::Target target) {
+#if defined(_WIN32)
+    if (target == NativePreviewMailbox::Target::Dx11 && CanPreviewOnDx11(frame.videoFrameBuffer().get())) {
+        const auto angle = static_cast<int>(options.rotation);
+        if (angle != 0 && angle != 90 && angle != 180 && angle != 270) return {};
+        const auto rtc = webrtc::VideoFrame::Builder()
+            .set_video_frame_buffer(frame.videoFrameBuffer())
+            .set_rotation(static_cast<webrtc::VideoRotation>(angle))
+            .set_timestamp_us(options.timestamp_us)
+            .build();
+        if (auto native = NativeScreenPreview::CreateFromRtcFrame(rtc, {})) return native;
+    }
+#endif
+    return VideoRenderFrame::FromCapture(frame, options);
+}
+
 struct VideoRenderSession::CpuConversionQueue {
+    // Only the current slot owns its epoch. In-flight conversions and drained
+    // batches must not keep an old destination alive across a key reuse.
+    struct Epoch {
+        std::string track_id;
+        uint64_t binding_generation;
+        bool local;
+    };
+
     struct Slot {
         std::string key;
-        uint64_t epoch = 1;
+        std::shared_ptr<const Epoch> epoch;
         VideoRenderFrame::Ptr pending;
         QSize pending_hint;
         bool has_completed = false;
         QImage completed_image;
         VideoRenderFrame::Ptr completed_frame;
-        uint64_t completed_epoch = 0;
     };
 
     struct CompletedItem {
         std::string key;
+        std::weak_ptr<const Epoch> epoch;
         QImage image;
         VideoRenderFrame::Ptr frame;
     };
@@ -44,20 +87,19 @@ struct VideoRenderSession::CpuConversionQueue {
         Shutdown();
     }
 
-    void Enqueue(const std::string& key, VideoRenderFrame::Ptr frame, QSize hint) {
+    void Enqueue(const std::string& key, VideoRenderFrame::Ptr frame, QSize hint,
+                 const std::string& track_id, uint64_t binding_generation, bool local) {
         if (key.empty() || !frame) return;
         std::unique_lock<std::mutex> lock(mutex_);
         if (stopping_ || !cpu_active_) return;
         Slot* slot = FindSlotLocked(key);
         if (!slot) {
             if (slots_.size() < max_slots_) {
-                slots_.push_back(Slot{key});
+                slots_.emplace_back();
                 slot = &slots_.back();
             } else {
                 for (auto& candidate : slots_) {
                     if (!candidate.pending && !candidate.has_completed) {
-                        candidate.key = key;
-                        ++candidate.epoch;
                         slot = &candidate;
                         break;
                     }
@@ -65,6 +107,10 @@ struct VideoRenderSession::CpuConversionQueue {
             }
         }
         if (!slot) return;
+        if (!slot->epoch || slot->key != key || slot->epoch->track_id != track_id ||
+            slot->epoch->binding_generation != binding_generation || slot->epoch->local != local) {
+            *slot = Slot{key, std::make_shared<const Epoch>(Epoch{track_id, binding_generation, local})};
+        }
         slot->pending = std::move(frame);
         slot->pending_hint = hint;
         if (!worker_.joinable()) {
@@ -79,8 +125,8 @@ struct VideoRenderSession::CpuConversionQueue {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!cpu_active_) return;
         for (auto& slot : slots_) {
-            if (slot.has_completed && slot.completed_epoch == slot.epoch) {
-                out.push_back({slot.key, std::move(slot.completed_image), std::move(slot.completed_frame)});
+            if (slot.has_completed && slot.epoch) {
+                out.push_back({slot.key, slot.epoch, std::move(slot.completed_image), std::move(slot.completed_frame)});
                 slot.has_completed = false;
                 slot.completed_image = {};
                 slot.completed_frame.reset();
@@ -92,11 +138,7 @@ struct VideoRenderSession::CpuConversionQueue {
         if (key.empty()) return;
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto* slot = FindSlotLocked(key)) {
-            ++slot->epoch;
-            slot->pending.reset();
-            slot->has_completed = false;
-            slot->completed_image = {};
-            slot->completed_frame.reset();
+            *slot = Slot{key};
         }
     }
 
@@ -104,13 +146,6 @@ struct VideoRenderSession::CpuConversionQueue {
         std::unique_lock<std::mutex> lock(mutex_);
         cpu_active_ = false;
         trim_scratch_ = true;
-        for (auto& slot : slots_) {
-            ++slot.epoch;
-            slot.pending.reset();
-            slot.has_completed = false;
-            slot.completed_image = {};
-            slot.completed_frame.reset();
-        }
         slots_.clear();
         rr_cursor_ = 0;
         const bool wake = worker_.joinable();
@@ -161,7 +196,7 @@ private:
         std::vector<uint8_t> scale_scratch;
         for (;;) {
             std::string key;
-            uint64_t epoch = 0;
+            std::weak_ptr<const Epoch> epoch;
             VideoRenderFrame::Ptr frame;
             QSize hint;
             {
@@ -207,11 +242,10 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!stopping_ && cpu_active_) {
-                    if (auto* slot = FindSlotLocked(key); slot && slot->epoch == epoch) {
+                    if (auto* slot = FindSlotLocked(key); slot && slot->epoch && slot->epoch == epoch.lock()) {
                         if (!image.isNull()) {
                             slot->completed_image = std::move(image);
                             slot->completed_frame = std::move(frame);
-                            slot->completed_epoch = epoch;
                             slot->has_completed = true;
                             should_notify = true;
                         } else {
@@ -243,7 +277,8 @@ VideoRenderSession::VideoRenderSession(FrameReadyCallback frame_ready_callback,
                                        size_t max_active_tracks)
     : state_(std::make_shared<State>(NextGeneration(), max_active_tracks)),
       max_active_tracks_(max_active_tracks),
-      frame_ready_callback_(std::move(frame_ready_callback)) {
+      frame_ready_callback_(frame_ready_callback
+          ? std::make_shared<const FrameReadyCallback>(std::move(frame_ready_callback)) : nullptr) {
     std::weak_ptr<State> weak_state = state_;
     auto notify = [weak_state]() {
         if (auto state = weak_state.lock()) {
@@ -378,6 +413,8 @@ VideoRenderSession::AttachResult VideoRenderSession::AttachSelection(
         }
         const std::string old_render_key = existing->second.render_key;
         state->router->RemoveTrack(track_id, state->generation);
+        if (existing->second.native_mailbox) existing->second.native_mailbox->Retire();
+        ++state->render_revision;
         tracks_.erase(existing);
         InvalidateCpuKey(old_render_key);
     } else if (tracks_.size() >= max_active_tracks_) {
@@ -418,47 +455,39 @@ VideoRenderSession::AttachResult VideoRenderSession::AttachSelection(
             });
         }
     }
-    auto native_gpu_mailbox = std::make_shared<NativeFrameMailbox>();
+    std::shared_ptr<NativePreviewMailbox> native_mailbox;
     Track::NativeVideoFrameSink native_gpu_sink;
 #if defined(_WIN32)
-    native_gpu_sink = [weak_state, admission, validates_lease, track_key, track_ticket,
-                       media_binding_key, media_binding_ticket,
-                       mailbox = native_gpu_mailbox](
+    native_mailbox = std::make_shared<NativePreviewMailbox>(target_);
+    native_mailbox->SetReadyCallback([weak_state] {
+        if (const auto state = weak_state.lock()) state->NotifyFrameReady();
+    });
+    native_gpu_sink = [weak_state, admission, lease = std::make_shared<decltype(valid)>(valid),
+                       weak_mailbox = std::weak_ptr<NativePreviewMailbox>(native_mailbox)](
                           const webrtc::VideoFrame& rtc_frame,
                           const RenderFrameMetadata& metadata) -> bool {
+        const auto input = rtc_frame.video_frame_buffer();
+        if (!input || input->type() != webrtc::VideoFrameBuffer::Type::kNative) return false;
+        // Declining a native frame here makes Track map it synchronously.
+        // A retired or saturated render recipient must consume its own drop.
         const auto state = weak_state.lock();
-        if (!state || !state->active.load(std::memory_order_acquire) ||
-            !state->gpu_backend_active.load(std::memory_order_acquire) ||
-            !state->gpu_accepts_dx11_native.load(std::memory_order_acquire) ||
-            !admission->active()) {
-            return false;
+        const auto mailbox = weak_mailbox.lock();
+        if (!state || !mailbox || !admission->active() || !(*lease)()) return true;
+        if (mailbox->Submit([rtc_frame, metadata, lease, admission](NativePreviewMailbox::Target target)
+                                -> VideoRenderFrame::Ptr {
+                if (!admission->active() || !(*lease)()) return {};
+                VideoRenderFrame::Ptr frame;
+                if (target == NativePreviewMailbox::Target::Dx11 &&
+                    CanPreviewOnDx11(rtc_frame.video_frame_buffer().get())) {
+                    frame = NativeScreenPreview::CreateFromRtcFrame(rtc_frame, metadata);
+                }
+                if (!frame && admission->active() && (*lease)()) {
+                    frame = VideoRenderFrame::FromI420(OwnedI420Frame::CopyFrom(rtc_frame, metadata));
+                }
+                return admission->active() && (*lease)() ? frame : nullptr;
+            }, metadata.frame_token)) {
+            state->track_frames_received.fetch_add(1, std::memory_order_relaxed);
         }
-        const auto rtc_buf = rtc_frame.video_frame_buffer();
-        const auto* native_buf = D3d11Nv12FrameBuffer::FromVideoFrameBuffer(rtc_buf.get());
-        if (!native_buf) {
-            return false;
-        }
-        const LUID frame_luid = native_buf->adapter_luid();
-        LUID render_luid{0, 0};
-        if ((frame_luid.LowPart == 0 && frame_luid.HighPart == 0) ||
-            !win::SharedD3d11DeviceManager::Instance().GetDefaultAdapterLuid(&render_luid) ||
-            frame_luid.LowPart != render_luid.LowPart ||
-            frame_luid.HighPart != render_luid.HighPart) {
-            return false;
-        }
-        auto native_frame = NativeScreenPreview::CreateFromRtcFrame(rtc_frame, metadata);
-        if (!native_frame) {
-            return false;
-        }
-        state->track_frames_received.fetch_add(1, std::memory_order_relaxed);
-        if (validates_lease &&
-            (!IsTrackTicketActive(track_ticket, track_key) ||
-             !IsMediaBindingTicketActive(media_binding_ticket, media_binding_key))) {
-            state->lease_rejected_frames.fetch_add(1, std::memory_order_relaxed);
-            return true;
-        }
-        mailbox->Store(std::move(native_frame), metadata.frame_token);
-        state->NotifyFrameReady();
         return true;
     };
 #endif
@@ -487,11 +516,12 @@ VideoRenderSession::AttachResult VideoRenderSession::AttachSelection(
         return AttachResult::InvalidTrack;
     }
 
+    ++state->render_revision;
     tracks_.emplace(track_id, TrackBinding{identity, render_key.empty() ? identity : render_key,
         track, selection.key, selection.ticket, selection.media_binding_key,
         selection.media_binding_ticket, validates_lease, binding_generation,
         std::move(subscription), std::move(admission), std::move(native_consumer), native_endpoint,
-        std::move(native_gpu_mailbox)});
+        std::move(native_mailbox)});
     return AttachResult::Attached;
 }
 
@@ -503,6 +533,8 @@ void VideoRenderSession::RemoveTrack(const std::string& track_id) {
     state->router->RemoveTrack(track_id, state->generation);
     if (const auto it = tracks_.find(track_id); it != tracks_.end()) {
         const std::string removed_key = it->second.render_key;
+        if (it->second.native_mailbox) it->second.native_mailbox->Retire();
+        ++state->render_revision;
         tracks_.erase(it);
         InvalidateCpuKey(removed_key);
     }
@@ -526,22 +558,27 @@ void VideoRenderSession::RenderLatestFrames() {
     if (!state || !state->active.load(std::memory_order_acquire)) {
         return;
     }
-    if (backend_ == Backend::QtCpu && cpu_queue_) {
+    if (backend() == Backend::QtCpu && cpu_queue_) {
         DrainCompletedCpuFrames();
+        if (!state->active.load(std::memory_order_acquire)) return;
     }
 
+    // A synchronous renderer can unbind the current track or destroy the
+    // session. Check only the retained state before advancing the iterator.
+    const auto revision = state->render_revision;
+    const auto current = [&] {
+        return state->active.load(std::memory_order_acquire) && revision == state->render_revision;
+    };
     for (auto& [track_id, binding] : tracks_) {
         if (!BindingLeaseActive(binding)) {
             if (binding.native_consumer) binding.native_consumer->Retire();
+            if (binding.native_mailbox) binding.native_mailbox->Retire();
             continue;
         }
         auto frame = state->router->TakeLatest(track_id, state->generation);
         const auto track = binding.track.lock();
-        VideoRenderFrame::Ptr native_gpu_frame;
-        uint64_t native_gpu_token = 0;
-        if (track && !track->muted() && binding.native_gpu_mailbox) {
-            native_gpu_frame = binding.native_gpu_mailbox->Take(&native_gpu_token);
-        }
+        uint64_t prepared_token = 0;
+        auto prepared = binding.native_mailbox ? binding.native_mailbox->Take(&prepared_token) : nullptr;
         if (track && !track->muted() && binding.native_consumer) {
             if (auto native = binding.native_consumer->Take()) {
                 state->track_frames_received.fetch_add(1, std::memory_order_relaxed);
@@ -549,21 +586,16 @@ void VideoRenderSession::RenderLatestFrames() {
                     frame = std::move(native);
             }
         }
-        if (!track || track->muted()) {
+        if (!track || track->muted() || !BindingLeaseActive(binding)) {
             continue;
         }
-        if (native_gpu_frame &&
-            (!frame || native_gpu_token >= frame->render_metadata().frame_token)) {
-            if (backend_ == Backend::Gpu) {
-                if (native_gpu_token && native_gpu_token <= binding.last_frame_token) continue;
-                binding.last_frame_token = native_gpu_token;
-                RenderFrame(binding.render_key, std::move(native_gpu_frame));
-                continue;
-            }
-            // Never invoke synchronous GPU readback (ReadPixels) on the UI thread
-            // after switching to QtCpu; drop any raced native GPU frame so its
-            // threadpool deleter retires it asynchronously off the UI thread.
-            native_gpu_frame.reset();
+        if (prepared && (!frame || prepared_token >= frame->render_metadata().frame_token)) {
+            if (prepared_token && prepared_token <= binding.last_frame_token) continue;
+            binding.last_frame_token = prepared_token;
+            RenderFrameFromSource(binding.render_key, std::move(prepared),
+                                  track_id, binding.binding_generation, false);
+            if (!current()) return;
+            continue;
         }
         if (!frame) {
             continue;
@@ -571,11 +603,16 @@ void VideoRenderSession::RenderLatestFrames() {
         const auto token = frame->render_metadata().frame_token;
         if (token && token <= binding.last_frame_token) continue;
         binding.last_frame_token = token;
-        RenderFrame(binding.render_key, VideoRenderFrame::FromI420(std::move(frame)));
+        RenderFrameFromSource(binding.render_key, VideoRenderFrame::FromI420(std::move(frame)),
+                              track_id, binding.binding_generation, false);
+        if (!current()) return;
     }
-    if (auto local = local_input_.TakeLatest()) RenderFrame(local_render_key_, std::move(local));
+    if (auto local = local_input_.TakeLatest()) {
+        RenderFrameFromSource(local_render_key_, std::move(local), {}, 0, true);
+        if (!current()) return;
+    }
 
-    if (backend_ == Backend::QtCpu && cpu_queue_) {
+    if (backend() == Backend::QtCpu && cpu_queue_) {
         DrainCompletedCpuFrames();
     }
 }
@@ -594,19 +631,38 @@ bool VideoRenderSession::UseAsyncCpuConversion() const noexcept {
 void VideoRenderSession::DrainCompletedCpuFrames() {
     const auto state = state_;
     if (!state || !state->active.load(std::memory_order_acquire) || !cpu_queue_ ||
-        backend_ != Backend::QtCpu || !frame_ready_callback_) {
+        backend() != Backend::QtCpu || !frame_ready_callback_) {
         return;
     }
     std::vector<CpuConversionQueue::CompletedItem> completed;
     cpu_queue_->DrainCompleted(completed);
+    const auto callback = frame_ready_callback_;
     for (auto& item : completed) {
-        if (!state->active.load(std::memory_order_acquire) || backend_ != Backend::QtCpu) {
+        if (!state->active.load(std::memory_order_acquire) || backend() != Backend::QtCpu) {
             break;
         }
-        if (!item.image.isNull()) {
-            frame_ready_callback_(item.key, item.image, std::move(item.frame));
-            state->delivered_to_qt_cpu.fetch_add(1, std::memory_order_relaxed);
+        if (item.image.isNull()) continue;
+        // An earlier callback in this very batch can switch backends, replace
+        // a source, or revoke the next track. Never call out under the queue lock.
+        {
+            const auto epoch = item.epoch.lock();
+            if (!epoch) continue;
+            if (!epoch->track_id.empty()) {
+                const auto it = tracks_.find(epoch->track_id);
+                if (it == tracks_.end() || it->second.binding_generation != epoch->binding_generation ||
+                    it->second.render_key != item.key) continue;
+                const auto track = it->second.track.lock();
+                if (!track || track->muted()) continue;
+                if (!BindingLeaseActive(it->second)) {
+                    state->lease_rejected_frames.fetch_add(1, std::memory_order_relaxed);
+                    continue;
+                }
+            } else if (epoch->local && (local_render_key_ != item.key || local_source_.expired())) {
+                continue;
+            }
         }
+        (*callback)(item.key, item.image, std::move(item.frame));
+        state->delivered_to_qt_cpu.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -626,6 +682,7 @@ void VideoRenderSession::AttachLocalSource(const std::shared_ptr<VideoSource>& s
     const bool same_source = (local_source_.lock() == source);
     const bool same_key = (local_render_key_ == key);
     if (!same_key || !same_source) {
+        ++state_->render_revision;
         if (!local_render_key_.empty()) InvalidateCpuKey(local_render_key_);
         InvalidateCpuKey(key);
     }
@@ -636,6 +693,7 @@ void VideoRenderSession::AttachLocalSource(const std::shared_ptr<VideoSource>& s
 }
 
 void VideoRenderSession::DetachLocalSource() {
+    if (state_ && !local_render_key_.empty()) ++state_->render_revision;
     local_input_.Detach();
     if (!local_render_key_.empty()) {
         InvalidateCpuKey(local_render_key_);
@@ -645,30 +703,45 @@ void VideoRenderSession::DetachLocalSource() {
 }
 
 void VideoRenderSession::RenderFrame(const std::string& key, VideoRenderFrame::Ptr frame) {
+    RenderFrameFromSource(key, std::move(frame), {}, 0, false);
+}
+
+void VideoRenderSession::RenderFrameFromSource(const std::string& key, VideoRenderFrame::Ptr frame,
+                                              const std::string& track_id, uint64_t binding_generation, bool local) {
     const auto state = state_;
     if (!state || !state->active.load(std::memory_order_acquire) || !frame || key.empty()) return;
-    if (backend_ == Backend::Gpu) {
-        if (gpu_frame_ready_callback_) {
-            gpu_frame_ready_callback_(key, std::move(frame));
+    if (backend() == Backend::Gpu) {
+        if (const auto callback = gpu_frame_ready_callback_) {
+            const auto target_key = key;
+            (*callback)(target_key, std::move(frame));
             state->delivered_to_gpu.fetch_add(1, std::memory_order_relaxed);
         }
-    } else if (frame_ready_callback_) {
+    } else if (const auto callback = frame_ready_callback_) {
         const QSize hint = LookupTargetSizeHint(key);
         if (UseAsyncCpuConversion()) {
             if (!cpu_queue_) {
                 cpu_queue_ = std::make_unique<CpuConversionQueue>(state, max_active_tracks_ + 4u);
             }
-            cpu_queue_->Enqueue(key, std::move(frame), hint);
+            cpu_queue_->Enqueue(key, std::move(frame), hint, track_id, binding_generation, local);
             return;
         }
+        const auto revision = state->render_revision;
+        const auto target_key = key;
         const auto convert_started_at = std::chrono::steady_clock::now();
         const auto image = cpu_renderer_.Convert(*frame, hint);
         frame->NotifyRenderStage(
             "qt_cpu_convert",
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - convert_started_at));
+        if (!state->active.load(std::memory_order_acquire) || revision != state->render_revision) return;
         if (!image.isNull()) {
-            frame_ready_callback_(key, image, std::move(frame));
+            if (!track_id.empty()) {
+                const auto it = tracks_.find(track_id);
+                if (it == tracks_.end() || it->second.binding_generation != binding_generation) return;
+                const auto track = it->second.track.lock();
+                if (!track || track->muted() || !BindingLeaseActive(it->second)) return;
+            }
+            (*callback)(target_key, image, std::move(frame));
             state->delivered_to_qt_cpu.fetch_add(1, std::memory_order_relaxed);
         } else {
             state->qt_cpu_conversion_failures.fetch_add(1, std::memory_order_relaxed);
@@ -707,6 +780,15 @@ void VideoRenderSession::ClearTargetSizeHints() {
     target_size_hints_.clear();
 }
 
+void VideoRenderSession::SetPreviewTarget(NativePreviewMailbox::Target target) {
+    if (target_ != target) ++state_->render_revision;
+    target_ = target;
+    local_input_.SetTarget(target);
+    for (auto& [track_id, binding] : tracks_) {
+        if (binding.native_mailbox) binding.native_mailbox->SetTarget(target);
+    }
+}
+
 void VideoRenderSession::UseGpuBackend(GpuFrameReadyCallback frame_ready_callback,
                                        bool accepts_dx11_native_frames) {
     if (!state_ || !state_->active.load(std::memory_order_acquire) || !frame_ready_callback) {
@@ -715,31 +797,16 @@ void VideoRenderSession::UseGpuBackend(GpuFrameReadyCallback frame_ready_callbac
     if (cpu_queue_) {
         cpu_queue_->PurgeAndPauseForGpu();
     }
-    if (!accepts_dx11_native_frames) {
-        for (auto& [track_id, binding] : tracks_) {
-            if (binding.native_gpu_mailbox) {
-                (void)binding.native_gpu_mailbox->Take();
-            }
-        }
-    }
-    gpu_frame_ready_callback_ = std::move(frame_ready_callback);
-    backend_ = Backend::Gpu;
-    state_->gpu_accepts_dx11_native.store(accepts_dx11_native_frames, std::memory_order_release);
-    state_->gpu_backend_active.store(true, std::memory_order_release);
+    gpu_frame_ready_callback_ = std::make_shared<const GpuFrameReadyCallback>(std::move(frame_ready_callback));
+    SetPreviewTarget(accepts_dx11_native_frames
+        ? NativePreviewMailbox::Target::Dx11 : NativePreviewMailbox::Target::GpuPixels);
 }
 
 void VideoRenderSession::UseQtCpuBackend() {
     if (!state_ || !state_->active.load(std::memory_order_acquire)) {
         return;
     }
-    state_->gpu_accepts_dx11_native.store(false, std::memory_order_release);
-    state_->gpu_backend_active.store(false, std::memory_order_release);
-    for (auto& [track_id, binding] : tracks_) {
-        if (binding.native_gpu_mailbox) {
-            (void)binding.native_gpu_mailbox->Take();
-        }
-    }
-    backend_ = Backend::QtCpu;
+    SetPreviewTarget(NativePreviewMailbox::Target::Cpu);
     gpu_frame_ready_callback_ = {};
     if (cpu_queue_) {
         cpu_queue_->ResumeForCpu();
@@ -750,14 +817,10 @@ void VideoRenderSession::Deactivate() {
     DetachLocalSource();
     auto state = std::move(state_);
     if (state) {
-        state->gpu_accepts_dx11_native.store(false, std::memory_order_release);
-        state->gpu_backend_active.store(false, std::memory_order_release);
         state->active.store(false, std::memory_order_release);
     }
     for (auto& [track_id, binding] : tracks_) {
-        if (binding.native_gpu_mailbox) {
-            (void)binding.native_gpu_mailbox->Take();
-        }
+        if (binding.native_mailbox) binding.native_mailbox->Retire();
     }
     if (cpu_queue_) {
         cpu_queue_->Shutdown();
@@ -806,7 +869,7 @@ VideoRenderSession::Statistics VideoRenderSession::statistics() const noexcept {
         state->track_frames_received.load(std::memory_order_relaxed),
         state->lease_rejected_frames.load(std::memory_order_relaxed),
         tracks_.size(),
-        backend_,
+        backend(),
     };
 }
 

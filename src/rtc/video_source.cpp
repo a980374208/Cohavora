@@ -327,6 +327,11 @@ void VideoSource::SwapOnStop() noexcept {
 }
 
 void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOptions& options) {
+    CaptureAndDeliver(frame, options, false);
+}
+
+bool VideoSource::CaptureAndDeliver(const VideoFrame& frame, const VideoCaptureOptions& options,
+                                    bool preserve_access_unit) {
     if (telemetry::PerfProbeControl::Global().enabled()) {
         telemetry::EnsureCurrentThreadRoleRegistered(telemetry::ThreadRole::Capture);
     }
@@ -371,6 +376,13 @@ void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOption
     const VideoFrame& effective_frame = use_intercepted ? intercepted_frame : *input_frame;
     const VideoCaptureOptions& effective_options = use_intercepted ? intercepted_options : *input_options;
 
+    // A pixel interceptor cannot replace a compressed access unit. Do not
+    // silently publish either the original or a different reference chain.
+    if (preserve_access_unit &&
+        (effective_frame.videoFrameBuffer().get() != frame.videoFrameBuffer().get() ||
+         (effective_options.metadata && effective_options.metadata->user_data &&
+          effective_options.metadata->user_data->size() > VideoFrameMetadata::kMaxUserDataBytes)))
+        return false;
     if (effective_frame.width() > 0 && effective_frame.height() > 0) {
         dimensions_.store((uint64_t(uint32_t(effective_frame.width())) << 32) |
                               uint32_t(effective_frame.height()),
@@ -393,6 +405,7 @@ void VideoSource::captureFrame(const VideoFrame& frame, const VideoCaptureOption
     for (const auto& subscription : subscriptions) {
         subscription->deliver(effective_frame, effective_options);
     }
+    return true;
 }
 
 void VideoSource::captureFrame(const VideoFrame& frame, std::int64_t timestamp_us, VideoRotation rotation) {

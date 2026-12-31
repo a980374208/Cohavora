@@ -114,6 +114,7 @@ struct InboundRtpStreamStats {
     bool audio_level_available{false};
     // Native cumulative time remains seconds; this is not a precision upgrade.
     std::uint32_t decode_resolution_us = 0;
+    std::optional<std::uint32_t> key_frames_decoded;
 };
 
 struct AudioPlayoutStats {
@@ -187,6 +188,7 @@ struct OutboundRtpStreamStats {
     std::string rid;
     bool mid_available{false};
     bool rid_available{false};
+    std::optional<std::uint32_t> key_frames_encoded;
 };
 
 /// @brief RTCP feedback statistics from remote receiver (Remote Inbound RTP)

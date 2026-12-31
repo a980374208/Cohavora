@@ -124,6 +124,13 @@ class Recorder {
         static constexpr std::size_t kMask = kSlots - 1;
         std::mutex mutex_;
         std::array<RxSpan, kSlots> slots_{};
+        struct Trailer {
+            std::uint64_t key = 0;
+            std::int64_t us = 0;
+            std::uint32_t token = 0;
+        };
+        std::array<Trailer, 64> trailers_{};
+        std::size_t next_trailer_ = 0;
         std::uint64_t evictions_ = 0;
 
         static std::size_t Index(std::uint32_t ssrc, std::uint32_t rtp_ts) noexcept {
@@ -168,8 +175,28 @@ class Recorder {
             }
         }
 
-        bool Consume(std::uint32_t ssrc, std::uint32_t rtp_ts, RxSpan& out) noexcept {
+        // A timestamp can be reused across SSRCs. Two recent trailers on the same
+        // stream with the same timestamp do not prove which token reached Decode.
+        std::uint32_t DecodeToken(std::uint32_t ssrc, std::uint32_t rtp,
+                                  std::int64_t now_us) noexcept {
+            const auto key = PackSsrcRtp(ssrc, rtp);
             std::lock_guard<std::mutex> lock(mutex_);
+            std::uint32_t token = 0;
+            for (const auto& trailer : trailers_) {
+                if (trailer.key != key || now_us < trailer.us || now_us - trailer.us >= 3'000'000) {
+                    continue;
+                }
+                if (token != 0) return 0;
+                token = trailer.token;
+            }
+            return token;
+        }
+
+        bool Consume(std::uint32_t ssrc, std::uint32_t rtp_ts, std::uint32_t token,
+                     std::int64_t us, RxSpan& out) noexcept {
+            std::lock_guard<std::mutex> lock(mutex_);
+            trailers_[next_trailer_] = {PackSsrcRtp(ssrc, rtp_ts), us, token};
+            next_trailer_ = (next_trailer_ + 1) % trailers_.size();
             auto& s = slots_[Index(ssrc, rtp_ts)];
             if (!s.valid || s.ssrc != ssrc || s.rtp_ts != rtp_ts) {
                 return false;
@@ -422,6 +449,27 @@ public:
         pin->TryPush(MakeEvent(point, key, aux, stream, us, pin.epoch(), layer));
     }
 
+    // Check the full epoch after pinning. Stop cannot replace the recorder
+    // between the check and the write. A full ring still counts as an attempt
+    // against the sampling budget and is reported by Dropped().
+    bool WriteCaptureIfCurrent(std::uint64_t epoch, std::uint32_t key,
+                               std::int64_t arrival_us, bool overwritten = false) noexcept {
+        Pin pin(*this);
+        if (!pin || Epoch() != epoch) return false;
+        const auto reason = overwritten ? static_cast<std::uint32_t>(DropReason::CaptureOverwritten) : 0u;
+        pin->TryPush(MakeEvent(overwritten ? Point::Drop : Point::Capture, key, reason,
+                               0, arrival_us, pin.epoch(), kNoLayer));
+        return true;
+    }
+
+    void MarkSendReadyIfCurrent(std::uint64_t epoch, std::int64_t capture_ts_us,
+                                std::uint32_t key) noexcept {
+        Pin pin(*this);
+        if (!pin || Epoch() != epoch) return;
+        pin->send_capture_ms.Insert(static_cast<std::uint64_t>(capture_ts_us / 1000));
+        pin->TryPush(MakeEvent(Point::Ready, key, 0, 0, 0, pin.epoch(), kNoLayer));
+    }
+
     void MarkSendSampled(std::int64_t capture_ts_us) noexcept {
         Pin pin(*this);
         if (!pin) {
@@ -476,7 +524,7 @@ public:
         }
         const auto trailer_us = Now();
         RxSpan span;
-        if (pin->rx_spans.Consume(ssrc, rtp_ts, span)) {
+        if (pin->rx_spans.Consume(ssrc, rtp_ts, token, trailer_us, span)) {
             if (!span.truncated) {
                 for (std::uint16_t i = 0; i < span.count; ++i) {
                     const auto pkt_us = span.base_us + static_cast<std::int64_t>(span.delta_us[i]);
@@ -495,21 +543,75 @@ public:
         pin->rx_wire_rtp.Insert(rtp_ts);
     }
 
-    void OnDecodeInput(std::uint32_t rtp_ts, std::uint8_t layer = kNoLayer) noexcept {
-        Pin pin(*this);
-        if (!pin || !pin->rx_wire_rtp.Contains(rtp_ts)) {
-            return;
-        }
-        pin->TryPush(MakeEvent(Point::Decode, rtp_ts, 0, 0, 0, pin.epoch(), layer));
-    }
+    // One history per decoder instance. Raw output callbacks can run on another
+    // thread and carry only an RTP timestamp. Keep retired timestamps in the
+    // short window so a late callback cannot consume a replacement's sample.
+    class DecoderHistory {
+        struct Input {
+            std::uint64_t epoch = 0;
+            std::uint32_t timestamp = 0;
+            std::uint32_t ssrc = 0;
+            std::uint32_t token = 0;
+        };
 
-    void OnDecodeOutput(std::uint32_t rtp_ts) noexcept {
-        Pin pin(*this);
-        if (!pin || !pin->rx_wire_rtp.Contains(rtp_ts)) {
-            return;
+        std::mutex mutex_;
+        std::array<Input, 64> history_{};
+        std::size_t head_ = 0;
+
+        template<class PacketInfos>
+        static std::uint32_t Source(const PacketInfos& packets, std::uint32_t timestamp) noexcept {
+            if (packets.empty() || packets.size() > 4096) return 0;
+            const auto ssrc = packets[0].ssrc();
+            for (std::size_t i = 0; i < packets.size(); ++i) {
+                if (packets[i].ssrc() != ssrc || packets[i].rtp_timestamp() != timestamp) {
+                    return 0;
+                }
+            }
+            return ssrc;
         }
-        pin->TryPush(MakeEvent(Point::Decoded, rtp_ts, 0, 0, 0, pin.epoch(), kNoLayer));
-    }
+
+    public:
+        template<class PacketInfos>
+        void OnDecodeInput(Recorder& owner, std::uint32_t timestamp, const PacketInfos& packets,
+                           std::uint8_t layer = kNoLayer) noexcept {
+            Pin pin(owner);
+            if (!pin || !pin->rx_wire_rtp.Contains(timestamp)) return;
+            const auto now = Now();
+            const auto ssrc = Source(packets, timestamp);
+            const auto token = ssrc ? pin->rx_spans.DecodeToken(ssrc, timestamp, now) : 0u;
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto& entry = history_[head_];
+            head_ = (head_ + 1) % history_.size();
+            entry = {owner.Epoch(), timestamp, ssrc, token};
+            if (token && !pin->TryPush(MakeEvent(
+                    Point::Decode, timestamp, token, ssrc, now, pin.epoch(), layer))) {
+                entry.token = 0;
+            }
+        }
+
+        void OnDecodeOutput(Recorder& owner, std::uint32_t timestamp) noexcept {
+            Pin pin(owner);
+            if (!pin || !pin->rx_wire_rtp.Contains(timestamp)) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            Input* match = nullptr;
+            for (auto& entry : history_) {
+                if (entry.epoch == 0 || entry.timestamp != timestamp) continue;
+                if (match) return;
+                match = &entry;
+            }
+            if (!match || !match->token || match->epoch != owner.Epoch()) return;
+            pin->TryPush(MakeEvent(Point::Decoded, timestamp, match->token, match->ssrc,
+                                   0, pin.epoch(), kNoLayer));
+            match->token = 0;
+        }
+
+        void Invalidate(std::optional<std::uint32_t> timestamp = std::nullopt) noexcept {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto& entry : history_) {
+                if (!timestamp || entry.timestamp == *timestamp) entry.token = 0;
+            }
+        }
+    };
 };
 
 inline Recorder recorder;

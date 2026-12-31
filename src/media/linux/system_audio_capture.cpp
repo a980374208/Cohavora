@@ -6,9 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -21,14 +25,101 @@ using namespace std::chrono_literals;
 constexpr std::size_t kSamples = 960; // 480 stereo frames, exactly 10 ms.
 constexpr std::size_t kQueueSamples = kSamples * 10;
 constexpr std::size_t kMaxStreams = 32;
-bool IsOtherProcess(const pa_sink_input_info& info) {
+
+enum class TargetProcessState {
+    SystemWide,
+    TargetAlive,
+    TargetUnavailable,
+};
+
+TargetProcessState InspectTargetProcess(std::uint32_t requested_pid) {
+    if (requested_pid == 0) {
+        return TargetProcessState::SystemWide;
+    }
+    const auto self_pid = static_cast<unsigned long>(getpid());
+    const auto target_pid = static_cast<unsigned long>(requested_pid);
+    if (target_pid == self_pid) {
+        return TargetProcessState::TargetUnavailable;
+    }
+    if (::kill(static_cast<pid_t>(target_pid), 0) != 0 && errno == ESRCH) {
+        return TargetProcessState::TargetUnavailable;
+    }
+    return TargetProcessState::TargetAlive;
+}
+
+bool ReadLinuxParentPid(unsigned long pid, unsigned long& out_ppid) {
+    char path[64]{};
+    std::snprintf(path, sizeof(path), "/proc/%lu/stat", pid);
+    FILE* f = std::fopen(path, "r");
+    if (!f) {
+        return false;
+    }
+    char buf[512]{};
+    const std::size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+    std::fclose(f);
+    if (n == 0) {
+        return false;
+    }
+    const char* close_paren = std::strrchr(buf, ')');
+    if (!close_paren || close_paren[1] != ' ' || close_paren[2] == '\0' || close_paren[3] != ' ') {
+        return false;
+    }
+    const char* ppid_start = close_paren + 4;
+    const char* ppid_end = ppid_start;
+    while (*ppid_end >= '0' && *ppid_end <= '9') {
+        ++ppid_end;
+    }
+    if (ppid_end == ppid_start) {
+        return false;
+    }
+    unsigned long ppid = 0;
+    const auto res = std::from_chars(ppid_start, ppid_end, ppid);
+    if (res.ec != std::errc() || res.ptr != ppid_end) {
+        return false;
+    }
+    out_ppid = ppid;
+    return true;
+}
+
+bool IsProcessInTargetTree(
+    unsigned long candidate_pid,
+    unsigned long target_pid,
+    unsigned long self_pid) {
+    if (candidate_pid == target_pid) {
+        return true;
+    }
+    unsigned long cur = candidate_pid;
+    for (int depth = 0; depth < 8; ++depth) {
+        unsigned long ppid = 0;
+        if (!ReadLinuxParentPid(cur, ppid) || ppid <= 1 || ppid == cur || ppid == self_pid) {
+            break;
+        }
+        if (ppid == target_pid) {
+            return true;
+        }
+        cur = ppid;
+    }
+    return false;
+}
+
+bool IsEligibleProcess(const pa_sink_input_info& info, std::uint32_t requested_target_pid) {
     const auto* pid = pa_proplist_gets(info.proplist, PA_PROP_APPLICATION_PROCESS_ID);
     unsigned long process = 0;
     if (!pid) return false;
     const auto end = pid + std::char_traits<char>::length(pid);
     auto result = std::from_chars(pid, end, process);
-    return result.ec == std::errc() && result.ptr == end && process > 0 &&
-           process != static_cast<unsigned long>(getpid());
+    const auto self_pid = static_cast<unsigned long>(getpid());
+    if (result.ec != std::errc() || result.ptr != end || process == 0 || process == self_pid) {
+        return false;
+    }
+    if (requested_target_pid != 0) {
+        const auto target_pid = static_cast<unsigned long>(requested_target_pid);
+        if (target_pid == self_pid) {
+            return false;
+        }
+        return IsProcessInTargetTree(process, target_pid, self_pid);
+    }
+    return true;
 }
 
 struct PulseOwner {
@@ -109,6 +200,7 @@ class PulseSystemAudioCapture final : public ISystemAudioCapture {
     struct RouteQuery {
         std::string sink_name, monitor_name;
         uint32_t sink = PA_INVALID_INDEX;
+        std::uint32_t requested_target_pid = 0;
         std::vector<Input> inputs;
         bool done = false, failed = false;
     };
@@ -217,7 +309,8 @@ private:
         { std::lock_guard lock(self.mutex_);
           tracked = std::any_of(self.feeds_.begin(), self.feeds_.end(), [&](const auto& f) { return f->input_index == info->index; });
         }
-        const bool eligible = info->sink == self.sink_index_ && !info->corked && IsOtherProcess(*info);
+        const bool eligible = info->sink == self.sink_index_ && !info->corked &&
+                              IsEligibleProcess(*info, self.config_.target_process_id);
         // Ordinary volume/proplist changes do not disturb PCM or recreate
         // monitor streams. Identity/routing changes revoke before refresh.
         if (tracked && !eligible) self.Invalidate();
@@ -261,8 +354,8 @@ private:
         auto& q = *static_cast<RouteQuery*>(data);
         if (eol) { q.done = true; if (eol < 0) q.failed = true; return; }
         if (!info || info->sink != q.sink || info->corked) return;
-        // Positive inclusion: unidentified streams never enter a record stream.
-        q.inputs.push_back({info->index, info->sink, !IsOtherProcess(*info)});
+        // Positive inclusion: unidentified streams and Cohavora's own PID never enter a record stream.
+        q.inputs.push_back({info->index, info->sink, !IsEligibleProcess(*info, q.requested_target_pid)});
     }
     bool Query(PulseOwner& owner, pa_operation* op, RouteQuery& query) {
         if (!op) return false;
@@ -275,8 +368,13 @@ private:
     }
     bool Refresh(PulseOwner& owner) {
         dirty_ = false;
+        if (InspectTargetProcess(config_.target_process_id) == TargetProcessState::TargetUnavailable) {
+            Fail(SystemAudioCaptureError::OutputUnavailable);
+            return false;
+        }
         RouteQuery query;
         query.sink_name = config_.output_id;
+        query.requested_target_pid = config_.target_process_id;
         if (query.sink_name.empty() && !Query(owner,
             pa_context_get_server_info(owner.context, DefaultSink, &query), query)) return false;
         if (!Query(owner, pa_context_get_sink_info_by_name(owner.context, query.sink_name.c_str(), Sink, &query), query) ||
@@ -367,9 +465,20 @@ private:
         bool announced = false;
         auto ready_deadline = std::chrono::steady_clock::now() + 3s;
         auto stable_since = std::chrono::steady_clock::now();
+        auto last_target_check = stable_since;
         while (!stop_.load()) {
             if (!owner.Iterate() || pa_context_get_state(owner.context) != PA_CONTEXT_READY) {
                 Fail(SystemAudioCaptureError::Connect); break;
+            }
+            if (config_.target_process_id != 0) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now - last_target_check >= 200ms) {
+                    last_target_check = now;
+                    if (InspectTargetProcess(config_.target_process_id) == TargetProcessState::TargetUnavailable) {
+                        Fail(SystemAudioCaptureError::OutputUnavailable);
+                        break;
+                    }
+                }
             }
             if (dirty_) {
                 if (!Refresh(owner)) {
@@ -452,10 +561,11 @@ std::vector<SystemAudioOutput> EnumerateSystemAudioOutputs() {
     return query.outputs;
 }
 SystemAudioCapabilities QuerySystemAudioCapabilities() {
-    return SystemAudioCapabilities{
-        SystemAudioSharingAvailable(),
-        true,
-    };
+    const bool avail = SystemAudioSharingAvailable();
+    if (!avail) {
+        return SystemAudioCapabilities{false, false, false};
+    }
+    return SystemAudioCapabilities{true, true, true};
 }
 bool SystemAudioSharingAvailable() {
 #if defined(COHAVORA_LINUX_SYSTEM_AUDIO_VERIFIED)
