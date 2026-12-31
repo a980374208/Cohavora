@@ -1137,6 +1137,46 @@ Cân bằng giữa độ rõ nét và mức dùng tài nguyên. Lớp được c
         <translation>Truy cập khách</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>Đang bắt đầu phiên khách...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>Không thể bắt đầu phiên khách. Vui lòng kiểm tra kết nối máy chủ.</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>Chế độ khách ngoại tuyến yêu cầu URL máy chủ LiveKit và Token LiveKit tùy chỉnh, hoặc kết nối lại khi máy chủ doanh nghiệp khả dụng.</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>Người dùng hiện tại: %1 (Khách ngoại tuyến dùng Token trực tiếp)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>Máy chủ doanh nghiệp ngoại tuyến</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>Không thể kết nối máy chủ doanh nghiệp khi vào chế độ khách. Kết nối lại từ Chuyển tài khoản / Đăng nhập để tạo Cuộc họp nhanh, hoặc dùng Tham gia cuộc họp &gt; Kết nối LiveKit nâng cao kèm token.</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>Phiên khách không thể thay đổi mật khẩu tài khoản.</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>Yêu cầu tài khoản</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>Phiên khách có thể tham gia cuộc họp hoặc bắt đầu Cuộc họp nhanh. Đăng nhập bằng tài khoản để lên lịch họp.</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>Lịch sử lịch họp yêu cầu tài khoản đã đăng nhập.</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ Cài đặt máy chủ ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Lời nhắn: "%2"</translation></message>
     <message><source>Audio playback test failed unexpectedly.</source><translation>Kiểm tra phát âm thanh thất bại ngoài ý muốn.</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>Không thể khởi chạy luồng kiểm tra loa.</translation></message>
     <message><source>Screen Sharing Display</source><translation>Hiển thị chia sẻ màn hình</translation></message>
+    <message><source>Application Workspace Mode</source><translation>Chế độ không gian làm việc ứng dụng</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>Chọn giữa cuộc họp truyền thống theo lịch/tức thì và máy chủ cộng đồng thường trực có kênh thoại tham gia ngay.</translation></message>
+    <message><source>Meeting Mode</source><translation>Chế độ Cuộc họp</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>Chế độ cuộc họp truyền thống: tham gia bằng ID cuộc họp, lịch họp đã lên lịch và phòng họp toàn màn hình.</translation></message>
+    <message><source>Channel Mode</source><translation>Chế độ Kênh</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>Chế độ kênh cộng đồng: máy chủ thường trực, kênh thoại ra vào tự do, trò chuyện văn bản và chia sẻ màn hình.</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>Đã chuyển chế độ không gian làm việc sang %1. Khởi động lại Cohavora để chuyển giao diện chính.</translation></message>
+    <message><source>Restart Now</source><translation>Khởi động lại ngay</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>Khởi động lại Cohavora ngay bây giờ để áp dụng chế độ không gian làm việc đã chọn.</translation></message>
     <message><source>Display Mode</source><translation>Chế độ hiển thị</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>Chế độ Thông minh chỉ thu nhỏ cửa sổ cuộc họp khi chia sẻ màn hình chứa cửa sổ đó; chia sẻ màn hình kép vẫn giữ cửa sổ chính hiển thị.</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>Thông minh (Thu nhỏ trên màn hình đang chia sẻ)</translation></message>
@@ -8490,7 +8539,9 @@ Lời nhắn: "%2"</translation></message>
     <message><source>Send to:</source><translation>Gửi đến:</translation></message>
     <message><source>Everyone</source><translation>Mọi người</translation></message>
     <message><source>Private: %1</source><translation>Riêng tư: %1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>Người nhận riêng tư đã rời cuộc họp. Đã chuyển sang Mọi người.</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>Người nhận tin nhắn riêng không còn khả dụng. Hãy chọn người nhận trước khi gửi.</translation></message>
+    <message><source>Expanded</source><translation>Đã mở rộng</translation></message>
+    <message><source>Collapsed</source><translation>Đã thu gọn</translation></message>
     <message><source>Export Chat History</source><translation>Xuất lịch sử trò chuyện</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Tệp Markdown (*.md);;Tất cả tệp (*.*)</translation></message>
     <message><source>Export Failed</source><translation>Xuất thất bại</translation></message>
@@ -9486,6 +9537,482 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>Cho phép đọc lịch &amp; danh bạ trong đoạn chat này</translation></message>
     <message><source>In-Meeting</source><translation>Trong cuộc họp</translation></message>
     <message><source>Hands raised</source><translation>Đang giơ tay</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>Không tìm thấy máy chủ hoặc máy chủ không còn tồn tại.</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>Mã mời không hợp lệ hoặc đã hết hạn.</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>Bạn không có quyền thực hiện thao tác này trên máy chủ này.</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>Không tìm thấy kênh hoặc kênh đã bị xóa.</translation></message>
+    <message><source>This voice channel is full.</source><translation>Kênh thoại này đã đầy.</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>Người dùng này không nhận tin nhắn trực tiếp từ bạn.</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>Chủ sở hữu máy chủ không thể rời khỏi máy chủ.</translation></message>
+    <message><source>Member Profile</source><translation>Hồ sơ thành viên</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>Âm lượng nghe cục bộ: %1%</translation></message>
+    <message><source>Direct Message</source><translation>Tin nhắn trực tiếp</translation></message>
+    <message><source>1v1 Voice</source><translation>Thoại 1-1</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>Bắt đầu cuộc gọi thoại 1-1</translation></message>
+    <message><source>1v1 Video</source><translation>Video 1-1</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>Bắt đầu cuộc gọi video 1-1</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>Bạn có chắc muốn rời khỏi máy chủ "%1" không? Bạn sẽ cần mã mời để tham gia lại.</translation></message>
+    <message><source>Leave Server</source><translation>Rời máy chủ</translation></message>
+    <message><source>For 15 minutes</source><translation>Trong 15 phút</translation></message>
+    <message><source>For 1 hour</source><translation>Trong 1 giờ</translation></message>
+    <message><source>For 8 hours</source><translation>Trong 8 giờ</translation></message>
+    <message><source>For 24 hours</source><translation>Trong 24 giờ</translation></message>
+    <message><source>Until I turn it off</source><translation>Cho đến khi tôi tắt</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>Tắt chế độ Không làm phiền</translation></message>
+    <message><source>Unpin Message</source><translation>Bỏ ghim tin nhắn</translation></message>
+    <message><source>Pin Message</source><translation>Ghim tin nhắn</translation></message>
+    <message><source>Copy Message Text</source><translation>Sao chép nội dung tin nhắn</translation></message>
+    <message><source>Delete Message</source><translation>Xóa tin nhắn</translation></message>
+    <message><source>Invite People</source><translation>Mời mọi người</translation></message>
+    <message><source>Create New Channel</source><translation>Tạo kênh mới</translation></message>
+    <message><source>Create New Category</source><translation>Tạo danh mục mới</translation></message>
+    <message><source>Notification Settings</source><translation>Cài đặt thông báo</translation></message>
+    <message><source>Privacy Settings</source><translation>Cài đặt quyền riêng tư</translation></message>
+    <message><source>My Server Nickname</source><translation>Biệt danh máy chủ của tôi</translation></message>
+    <message><source>Hide Muted Channels</source><translation>Ẩn các kênh đã tắt tiếng</translation></message>
+    <message><source>Mark as Read</source><translation>Đánh dấu là đã đọc</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>Không làm phiền (Đang bật)</translation></message>
+    <message><source>Do Not Disturb</source><translation>Không làm phiền</translation></message>
+    <message><source>Collapse All Folders</source><translation>Thu gọn tất cả thư mục</translation></message>
+    <message><source>Expand All Folders</source><translation>Mở rộng tất cả thư mục</translation></message>
+    <message><source>Copy Server Name</source><translation>Sao chép tên máy chủ</translation></message>
+    <message><source>Join Voice Channel</source><translation>Tham gia kênh thoại</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>Không làm phiền kênh (Đang bật)</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>Không làm phiền kênh</translation></message>
+    <message><source>Invite Friends</source><translation>Mời bạn bè</translation></message>
+    <message><source>Follow Channel</source><translation>Theo dõi kênh</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>Thu gọn kênh thoại này</translation></message>
+    <message><source>Collapse All Categories</source><translation>Thu gọn tất cả danh mục</translation></message>
+    <message><source>Locate My Channel</source><translation>Định vị kênh của tôi</translation></message>
+    <message><source>Edit Channel</source><translation>Chỉnh sửa kênh</translation></message>
+    <message><source>Copy Channel ID</source><translation>Sao chép ID kênh</translation></message>
+    <message><source>Delete Channel</source><translation>Xóa kênh</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>Bạn có chắc muốn xóa vĩnh viễn kênh "%1" không? Thao tác này không thể hoàn tác.</translation></message>
+    <message><source>View Profile</source><translation>Xem hồ sơ</translation></message>
+    <message><source>@Mention %1</source><translation>Nhắc đến @%1</translation></message>
+    <message><source>User Volume</source><translation>Âm lượng người dùng</translation></message>
+    <message><source>Local receive volume for %1</source><translation>Âm lượng nghe cục bộ cho %1</translation></message>
+    <message><source>Mute User Locally</source><translation>Tắt tiếng cục bộ người dùng này</translation></message>
+    <message><source>Manage Roles</source><translation>Quản lý vai trò</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>Ngắt kết nối khỏi kênh thoại</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Lớp phủ người nói trong game Cohavora</translation></message>
+    <message><source>Not in Voice</source><translation>Không ở trong kênh thoại</translation></message>
+    <message><source>Voice Channel</source><translation>Kênh thoại</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Thoại Cohavora đang chờ</translation></message>
+    <message><source>User Busy</source><translation>Người dùng đang bận</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>Đối phương hiện đang trong cuộc gọi hoặc cuộc họp.</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>Đối phương đã từ chối lời mời gọi của bạn.</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>Đối phương không trả lời kịp thời.</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>Chuyển sang kênh thoại</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>Bạn hiện đang trong cuộc gọi hoặc lời mời 1-1. Kết thúc cuộc gọi 1-1 hiện tại và tham gia kênh thoại này?</translation></message>
+    <message><source>End Call &amp; Join</source><translation>Kết thúc gọi &amp; Tham gia</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>Hộp thư đến (%1 tin nhắn chưa đọc hoặc lời mời kết bạn)</translation></message>
+    <message><source>Inbox</source><translation>Hộp thư đến</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>Cài đặt (Đang chờ khởi động lại để chuyển sang Chế độ Cuộc họp)</translation></message>
+    <message><source>Screen Share</source><translation>Chia sẻ màn hình</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>Nhấp đúp để tham gia một kênh thoại trước khi bắt đầu chia sẻ màn hình.</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>Không phát hiện màn hình hoặc cửa sổ nào có thể chia sẻ.</translation></message>
+    <message><source>Copy Account ID</source><translation>Sao chép ID tài khoản</translation></message>
+    <message><source>Profile...</source><translation>Hồ sơ…</translation></message>
+    <message><source>Settings...</source><translation>Cài đặt…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>Thanh bên AI Copilot</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>Bật/tắt thanh bên AI Copilot</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>Thanh điều hướng máy chủ và tin nhắn trực tiếp</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>Thanh bên kênh và bảng điều khiển thoại</translation></message>
+    <message><source>Channel Main Workspace</source><translation>Không gian làm việc chính của kênh</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>Chuyển sang Chế độ Cuộc họp</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>Rời kênh thoại hiện tại và khởi động lại ngay để chuyển sang Chế độ Cuộc họp?</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>Rời &amp; Khởi động lại</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>Bạn hiện đang kết nối trong kênh thoại. Bạn có chắc muốn thoát %1 không?</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>Phiên đăng nhập chưa được thiết lập. Vui lòng đăng nhập lại.</translation></message>
+    <message><source>Signed In on Another Device</source><translation>Đã đăng nhập trên thiết bị khác</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>Tài khoản của bạn đã đăng nhập trên thiết bị khác và ứng dụng này đã được đăng xuất.</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>Mật khẩu tài khoản của bạn đã thay đổi. Vui lòng đăng nhập bằng mật khẩu mới.</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>Phiên đăng nhập trên thiết bị này đã bị thu hồi. Vui lòng đăng nhập lại.</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora đã được thu nhỏ vào khay hệ thống và sẽ tiếp tục duy trì kết nối kênh thoại và thông báo.</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [Tin nhắn này đã bị xóa]</translation></message>
+    <message><source>Today</source><translation>Hôm nay</translation></message>
+    <message><source>[This message was deleted]</source><translation>[Tin nhắn này đã bị xóa]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>Lời mời kênh thoại / trực tiếp · Nhấp để tham gia</translation></message>
+    <message><source>Join Now</source><translation>Tham gia ngay</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>Bảng biểu cảm phản ứng nhanh</translation></message>
+    <message><source>Replying to %1: %2</source><translation>Đang trả lời %1: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>Chèn biểu tượng cảm xúc</translation></message>
+    <message><source>Chat Message Input</source><translation>Ô nhập tin nhắn trò chuyện</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>Gửi thẻ mời kênh thoại hiện tại</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>Gửi thẻ mời thoại</translation></message>
+    <message><source>Send Message</source><translation>Gửi tin nhắn</translation></message>
+    <message><source>Cancel Reply</source><translation>Hủy trả lời</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>Quyền cơ bản để duyệt, nhắn tin và trò chuyện thoại</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>Toàn quyền quản trị máy chủ (kênh, vai trò, điều phối thoại, ghim, lời mời)</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>Quản lý kênh văn bản, ghim thông báo, xóa tin nhắn và tạo lời mời</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>Quản lý giới hạn/tốc độ bit kênh thoại và ngắt kết nối thành viên thoại</translation></message>
+    <message><source>Friend Request</source><translation>Lời mời kết bạn</translation></message>
+    <message><source>Create Channel</source><translation>Tạo kênh</translation></message>
+    <message><source>Channel Type</source><translation>Loại kênh</translation></message>
+    <message><source># Text Channel</source><translation># Kênh văn bản</translation></message>
+    <message><source>Channel Name</source><translation>Tên kênh</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>vd: chung / thoại-nhóm</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>Chủ đề kênh (Tùy chọn)</translation></message>
+    <message><source>Channel Topic</source><translation>Chủ đề kênh</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>Giới hạn người dùng (0 = không giới hạn)</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>Giới hạn người dùng kênh thoại</translation></message>
+    <message><source>Audio Bitrate</source><translation>Tốc độ bit âm thanh</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>Tốc độ bit âm thanh kênh thoại</translation></message>
+    <message><source>Please enter a channel name.</source><translation>Vui lòng nhập tên kênh.</translation></message>
+    <message><source>Failed to save changes</source><translation>Không thể lưu thay đổi</translation></message>
+    <message><source>Failed to create channel</source><translation>Không thể tạo kênh</translation></message>
+    <message><source>Server</source><translation>Máy chủ</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>Mời bạn bè vào "%1"</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>Mời bạn bè vào "%1 · %2"</translation></message>
+    <message><source>Server Invite Code</source><translation>Mã mời máy chủ</translation></message>
+    <message><source>Copy Invite Code</source><translation>Sao chép mã mời</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>Mời nhanh bạn bè qua tin nhắn</translation></message>
+    <message><source>Invitable Friends List</source><translation>Danh sách bạn bè có thể mời</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>Đã mời bạn tham gia máy chủ "%1". Mã mời: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>Cài đặt máy chủ · %1</translation></message>
+    <message><source>View Roles</source><translation>Xem vai trò</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>Tắt cảnh báo @everyone và thông báo toàn bộ</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>Cho phép tin nhắn trực tiếp từ thành viên máy chủ</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>Danh sách vai trò và quyền hạn máy chủ</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>Chọn màn hình hoặc cửa sổ để chia sẻ</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>Ghi hình màn hình hoặc cửa sổ ứng dụng:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>Nguồn ghi hình chia sẻ màn hình</translation></message>
+    <message><source>Display</source><translation>Màn hình</translation></message>
+    <message><source>Share Resolution</source><translation>Độ phân giải chia sẻ</translation></message>
+    <message><source>Frame Rate</source><translation>Tốc độ khung hình</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>Chia sẻ cả âm thanh hệ thống/game (tự động loại trừ giọng nói Cohavora)</translation></message>
+    <message><source>System Audio Output Device</source><translation>Thiết bị đầu ra âm thanh hệ thống</translation></message>
+    <message><source>System Default Output Device</source><translation>Thiết bị đầu ra mặc định của hệ thống</translation></message>
+    <message><source>Stop Current Share</source><translation>Dừng chia sẻ hiện tại</translation></message>
+    <message><source>Start Screen Share</source><translation>Bắt đầu chia sẻ màn hình</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>Bảng thông báo hộp thư đến</translation></message>
+    <message><source>Sent you a friend request</source><translation>Đã gửi lời mời kết bạn cho bạn</translation></message>
+    <message><source>Sent a new direct message</source><translation>Đã gửi một tin nhắn trực tiếp mới</translation></message>
+    <message><source>Inbox (%1)</source><translation>Hộp thư đến (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>Đã cập nhật tất cả! Không có tin nhắn chưa đọc hay lời mời kết bạn đang chờ.</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>Danh sách tin nhắn trực tiếp chưa đọc và lời mời kết bạn đang chờ</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>Đặt phím tắt Nhấn để nói (PTT)</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>Nhấn phím bàn phím hoặc nút bên chuột bất kỳ (vd: V, F4, Chuột 4):</translation></message>
+    <message><source>Save Hotkey</source><translation>Lưu phím tắt</translation></message>
+    <message><source>Mouse 4</source><translation>Chuột 4</translation></message>
+    <message><source>Mouse 5</source><translation>Chuột 5</translation></message>
+    <message><source>Mouse 3</source><translation>Chuột 3</translation></message>
+    <message><source>Speaking...</source><translation>Đang nói…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>Nhấn để nói (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>Kích hoạt giọng nói</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>Cấp quyền Giám sát đầu vào trong Cài đặt hệ thống &gt; Quyền riêng tư &amp; Bảo mật cho phím Nhấn để nói toàn cục.</translation></message>
+    <message><source>Connecting</source><translation>Đang kết nối</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · Tự lưu trữ  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · Tự lưu trữ  Chờ</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>Bảng chất lượng kết nối RTC trực tiếp</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>Chất lượng kết nối RTC trực tiếp</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>Kênh: %1
+Độ trễ khứ hồi (RTT): %2 ms
+Mất gói tải lên: %3%   Mất gói tải xuống: %4%
+Codec: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>Hiện đang rảnh (không có kết nối âm thanh/video).
+Nhấp đúp vào bất kỳ kênh thoại nào để kết nối ngay với nút LiveKit.</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>Bảng điều khiển thoại và thiết bị ba tầng</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>Xem độ trễ nút RTC, tỷ lệ mất gói và chi tiết codec</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>Chi tiết nút RTC và độ trễ</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>Bật/tắt khử nhiễu AI</translation></message>
+    <message><source>AI Noise Suppression</source><translation>Khử nhiễu AI</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>Lớp phủ xuyên chuột trong game chưa được hỗ trợ trên Wayland</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>Lớp phủ xuyên chuột trong game không được hỗ trợ trong môi trường hiển thị này</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>Bật/tắt lớp phủ người nói trong game (hỗ trợ cửa sổ và toàn màn hình không viền)</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>Bật/tắt lớp phủ người nói trong game</translation></message>
+    <message><source>Game Overlay Window</source><translation>Cửa sổ lớp phủ game</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>Trình theo dõi tài nguyên và đo từ xa âm thanh/video</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>Trình theo dõi tài nguyên và đo từ xa</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>Quay lại kênh thoại và sân khấu chia sẻ màn hình</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>Quay lại sân khấu kênh thoại đang hoạt động</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>Ngắt kết nối kênh thoại</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>Bật hoặc tắt camera</translation></message>
+    <message><source>Toggle Camera</source><translation>Bật/tắt camera</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>Bắt đầu hoặc dừng ghi âm thoại cục bộ</translation></message>
+    <message><source>Toggle Local Recording</source><translation>Bật/tắt ghi cục bộ</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>Cài đặt chia sẻ màn hình và âm thanh tiến trình</translation></message>
+    <message><source>Screen Share Settings</source><translation>Cài đặt chia sẻ màn hình</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>Nhấp để chuyển Kích hoạt giọng nói / Nhấn để nói; nhấp phải để gán lại phím tắt</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>Chuyển chế độ đầu vào giọng nói</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>Đổi phím tắt Nhấn để nói</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>Mở cài đặt âm thanh và thiết bị</translation></message>
+    <message><source>Audio Settings</source><translation>Cài đặt âm thanh</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>Tắt tiếng / Bật tiếng micrô</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>Bật/tắt tắt tiếng micrô</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>Tắt âm thanh tai nghe (cũng tắt tiếng micrô)</translation></message>
+    <message><source>Toggle Deafen</source><translation>Bật/tắt tắt tai nghe</translation></message>
+    <message><source>Choose Server Template</source><translation>Chọn mẫu máy chủ</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>Máy chủ là không gian thường trực nơi bạn và bạn bè có thể ghé vào bất cứ lúc nào để trò chuyện thoại, chia sẻ màn hình và nhắn tin.</translation></message>
+    <message><source>Create from Scratch</source><translation>Tạo từ đầu</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>Hoặc chọn một mẫu có sẵn</translation></message>
+    <message><source>Gaming with Friends</source><translation>Chơi game cùng bạn bè</translation></message>
+    <message><source>Clan / Guild</source><translation>Bang hội / Đội nhóm</translation></message>
+    <message><source>Grow a Community</source><translation>Phát triển cộng đồng</translation></message>
+    <message><source>Fan Club</source><translation>Câu lạc bộ người hâm mộ</translation></message>
+    <message><source>Study Hub</source><translation>Nhóm học tập</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>Đã có mã mời hoặc ID máy chủ? Tham gia ngay ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>Tham gia máy chủ hiện có bằng mã mời hoặc ID</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>Xem trước kênh và vai trò của mẫu máy chủ đã chọn</translation></message>
+    <message><source>Next</source><translation>Tiếp theo</translation></message>
+    <message><source>Choose This Server Template</source><translation>Chọn mẫu máy chủ này</translation></message>
+    <message><source>Server Name</source><translation>Tên máy chủ</translation></message>
+    <message><source>Node Label (Optional)</source><translation>Nhãn nút (Tùy chọn)</translation></message>
+    <message><source>Self-Hosted Node</source><translation>Nút tự lưu trữ</translation></message>
+    <message><source>Server Node Label</source><translation>Nhãn nút máy chủ</translation></message>
+    <message><source>← Back to Templates</source><translation>← Quay lại danh sách mẫu</translation></message>
+    <message><source>Back to Templates</source><translation>Quay lại danh sách mẫu</translation></message>
+    <message><source>Create Now</source><translation>Tạo ngay</translation></message>
+    <message><source>Create Server Now</source><translation>Tạo máy chủ ngay</translation></message>
+    <message><source>Join Existing Server</source><translation>Tham gia máy chủ hiện có</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>Nhập mã mời máy chủ hoặc ID máy chủ do bạn bè chia sẻ:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>Mã mời hoặc ID máy chủ</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>vd: INV-893201 hoặc ID máy chủ</translation></message>
+    <message><source>Join Server</source><translation>Tham gia máy chủ</translation></message>
+    <message><source>Confirm Join Server</source><translation>Xác nhận tham gia máy chủ</translation></message>
+    <message><source>Template Channels</source><translation>Kênh mẫu</translation></message>
+    <message><source>Template Roles</source><translation>Vai trò mẫu</translation></message>
+    <message><source>Customize Your Server</source><translation>Tùy chỉnh máy chủ của bạn</translation></message>
+    <message><source>Create Server from "%1"</source><translation>Tạo máy chủ từ "%1"</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>Khởi tạo %1 kênh văn bản, %2 kênh thoại và đầy đủ quyền vai trò.</translation></message>
+    <message><source>%1 Server</source><translation>Máy chủ %1</translation></message>
+    <message><source>%1's %2</source><translation>%2 của %1</translation></message>
+    <message><source>Please enter a server name.</source><translation>Vui lòng nhập tên máy chủ.</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>Không thể tạo máy chủ. Vui lòng thử lại sau.</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>Vui lòng nhập mã mời hoặc ID máy chủ.</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>Mã mời không hợp lệ hoặc đã hết hạn.</translation></message>
+    <message><source>All</source><translation>Tất cả</translation></message>
+    <message><source>Close Friends</source><translation>Bạn thân</translation></message>
+    <message><source>Official</source><translation>Chính thức</translation></message>
+    <message><source>Click to start direct message</source><translation>Nhấp để bắt đầu tin nhắn trực tiếp</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>Thanh bên bộ lọc bạn bè và tin nhắn trực tiếp</translation></message>
+    <message><source>Friends</source><translation>Bạn bè</translation></message>
+    <message><source>Add Friend</source><translation>Thêm bạn bè</translation></message>
+    <message><source>Direct Messages</source><translation>Tin nhắn trực tiếp</translation></message>
+    <message><source>Start New Direct Message</source><translation>Bắt đầu tin nhắn trực tiếp mới</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>Chuyển nhanh (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>Danh sách lọc danh mục bạn bè</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>Danh sách cuộc trò chuyện trực tiếp</translation></message>
+    <message><source>Message</source><translation>Nhắn tin</translation></message>
+    <message><source>Voice</source><translation>Thoại</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>Đã chặn mọi tin nhắn trực tiếp và yêu cầu gọi từ người dùng này</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>Gửi lời mời kênh thoại</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>Hãy tham gia một kênh thoại máy chủ trước để gửi thẻ mời kênh thoại.</translation></message>
+    <message><source>Online Friends (%1)</source><translation>Bạn bè trực tuyến (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>Bạn thân (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>Tất cả bạn bè (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>Lời mời kết bạn (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>Đã chặn (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>ID tài khoản của bạn: %1#%2 (Bạn bè có thể nhập tài khoản hoặc ID người dùng của bạn để kết bạn)</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>Nhắn cho %1 — Nhấn Enter để gửi…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>Mời vào kênh thoại đang tham gia</translation></message>
+    <message><source>Remove Close Friend</source><translation>Bỏ đánh dấu bạn thân</translation></message>
+    <message><source>Mark as Close Friend</source><translation>Đánh dấu là bạn thân</translation></message>
+    <message><source>Block User</source><translation>Chặn người dùng</translation></message>
+    <message><source>Remove Friend</source><translation>Xóa bạn bè</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>Bạn có chắc muốn xóa bạn bè "%1" không?</translation></message>
+    <message><source>Remove</source><translation>Gỡ bỏ</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>Mời vào kênh thoại</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>Bạn hiện không ở trong kênh thoại nào. Hãy nhấp đúp để tham gia một kênh thoại trước khi mời bạn bè.</translation></message>
+    <message><source>Searching for user...</source><translation>Đang tìm người dùng…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>Không tìm thấy người dùng phù hợp. Vui lòng kiểm tra tài khoản hoặc ID người dùng.</translation></message>
+    <message><source>Failed to send friend request.</source><translation>Gửi lời mời kết bạn thất bại.</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>Bạn và "%1" đã trở thành bạn bè!</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>Đã gửi lời mời kết bạn đến "%1".</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>Không gian làm việc bạn bè và tin nhắn trực tiếp</translation></message>
+    <message><source>Search friends by name or account...</source><translation>Tìm bạn bè theo tên hoặc tài khoản…</translation></message>
+    <message><source>Search Friends</source><translation>Tìm kiếm bạn bè</translation></message>
+    <message><source>Friends Directory List</source><translation>Danh bạ bạn bè</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>Nhập tài khoản hoặc ID người dùng (vd: 10001)</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>Nhập tài khoản hoặc ID người dùng của bạn bè</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>Lời chào xác minh (tùy chọn)</translation></message>
+    <message><source>Friend Request Greeting</source><translation>Lời chào lời mời kết bạn</translation></message>
+    <message><source>Send Friend Request</source><translation>Gửi lời mời kết bạn</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>Danh sách lời mời kết bạn đang chờ</translation></message>
+    <message><source>Blocked Users List</source><translation>Danh sách người dùng đã chặn</translation></message>
+    <message><source> Voice Call</source><translation> Cuộc gọi thoại</translation></message>
+    <message><source> Video Call</source><translation> Cuộc gọi video</translation></message>
+    <message><source>Direct Message History</source><translation>Lịch sử tin nhắn trực tiếp</translation></message>
+    <message><source>No new messages</source><translation>Không có tin nhắn mới</translation></message>
+    <message><source>LIVE</source><translation>TRỰC TIẾP</translation></message>
+    <message><source>Muted Locally</source><translation>Đã tắt tiếng cục bộ</translation></message>
+    <message><source>ID Copied</source><translation>Đã sao chép ID</translation></message>
+    <message><source>No Server Selected</source><translation>Chưa chọn máy chủ</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>Thanh bên cây kênh máy chủ</translation></message>
+    <message><source>Server Menu</source><translation>Menu máy chủ</translation></message>
+    <message><source>Click to copy server ID</source><translation>Nhấp để sao chép ID máy chủ</translation></message>
+    <message><source>Copy Server ID</source><translation>Sao chép ID máy chủ</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>Cây kênh văn bản và kênh thoại</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · Nhấp để mở rộng/thu gọn thành viên · Nhấp đúp để vào thoại</translation></message>
+    <message><source>Text Channels</source><translation>Kênh văn bản</translation></message>
+    <message><source>Voice Channels</source><translation>Kênh thoại</translation></message>
+    <message><source>Online - %1</source><translation>Trực tuyến - %1</translation></message>
+    <message><source>Offline - %1</source><translation>Ngoại tuyến - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>Trong kênh thoại</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>Danh sách thành viên trực tuyến và ngoại tuyến của máy chủ</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> Mời bạn bè / Lập đội  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>Mời bạn bè tham gia máy chủ</translation></message>
+    <message><source>Server Members List</source><translation>Danh sách thành viên máy chủ</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>Tin nhắn trực tiếp &amp; Bạn bè</translation></message>
+    <message><source>Create or Join Server</source><translation>Tạo hoặc tham gia máy chủ</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1 (Không làm phiền)</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · Nhấp để đổi trạng thái trực tuyến và menu tài khoản</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>Thanh điều hướng bạn bè và máy chủ</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>Mục bạn bè và danh sách máy chủ đã tham gia</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>Trạng thái người dùng hiện tại và menu tài khoản</translation></message>
+    <message><source>Friend</source><translation>Bạn bè</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · Kênh thoại</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>Tìm bạn bè, tin nhắn trực tiếp, kênh văn bản, kênh thoại hoặc máy chủ</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>Nhập để tìm bạn bè, DM, kênh văn bản/thoại hoặc máy chủ…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>Kết quả tìm kiếm chuyển nhanh</translation></message>
+    <message><source>Text Channel</source><translation>Kênh văn bản</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>Nhắn tin vào #%1 — Enter để gửi (Shift+Enter xuống dòng)…</translation></message>
+    <message><source>%1 results</source><translation>%1 kết quả</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>Bảng tin nhắn đã ghim của kênh</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 Tin nhắn đã ghim</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>Danh sách tin nhắn đã ghim của kênh</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>Tin nhắn đã ghim (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>Không gian làm việc kênh văn bản</translation></message>
+    <message><source> Invite</source><translation> Mời</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>Mời bạn bè vào kênh</translation></message>
+    <message><source>Search messages in this channel...</source><translation>Tìm kiếm tin nhắn trong kênh này…</translation></message>
+    <message><source>Search Channel Messages</source><translation>Tìm tin nhắn kênh</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>Đóng thanh tìm kiếm kênh</translation></message>
+    <message><source>Text Channel Messages</source><translation>Tin nhắn kênh văn bản</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>Cài đặt nhanh Không làm phiền của kênh</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>Menu Không làm phiền kênh</translation></message>
+    <message><source>View Pinned Messages</source><translation>Xem tin nhắn đã ghim</translation></message>
+    <message><source>Pinned Messages</source><translation>Tin nhắn đã ghim</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>Hiện hoặc ẩn danh sách thành viên</translation></message>
+    <message><source>Toggle Member Roster</source><translation>Bật/tắt danh sách thành viên</translation></message>
+    <message><source>Toggle Channel Search</source><translation>Bật/tắt tìm kiếm kênh</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>Thẻ kép sân khấu chỉ thoại</translation></message>
+    <message><source>Waiting for Members</source><translation>Đang chờ thành viên</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>Mời bạn bè lập đội hoặc chia sẻ màn hình HD</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # Quay lại kênh văn bản</translation></message>
+    <message><source>HD Share</source><translation>Chia sẻ HD</translation></message>
+    <message><source>Camera Video</source><translation>Video camera</translation></message>
+    <message><source>Original · High FPS</source><translation>Bản gốc · FPS cao</translation></message>
+    <message><source>HD Video</source><translation>Video HD</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 Tất cả thành viên (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>Trò chuyện kênh thoại</translation></message>
+    <message><source>Message this voice channel...</source><translation>Nhắn tin vào kênh thoại này…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>Không gian kênh thoại và sân khấu chia sẻ màn hình</translation></message>
+    <message><source>Free Mode</source><translation>Chế độ tự do</translation></message>
+    <message><source>Share Focus</source><translation>Ưu tiên chia sẻ</translation></message>
+    <message><source>Share Focus Mode</source><translation>Chế độ ưu tiên chia sẻ</translation></message>
+    <message><source>Grid View Mode</source><translation>Chế độ lưới</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>Bắt đầu hoặc dừng chia sẻ màn hình</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>Nút nhanh chia sẻ màn hình</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>Hiện hoặc ẩn trò chuyện văn bản của kênh thoại</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>Bật/tắt trò chuyện kênh thoại</translation></message>
+    <message><source>App Audio</source><translation>Âm thanh ứng dụng</translation></message>
+    <message><source>Stream Receive Volume</source><translation>Âm lượng nhận luồng phát</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>Thẻ thành viên sân khấu thoại</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>Ngăn kéo tất cả thành viên kênh thoại</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>Quay lại kênh văn bản xem gần nhất (vẫn giữ kết nối thoại)</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>Quay lại kênh văn bản gần nhất</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>Bật/tắt ngăn kéo tất cả thành viên thoại đang hoạt động</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>Thu gọn trò chuyện kênh thoại</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>Đóng trò chuyện kênh thoại</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>Trò chuyện thời gian thực dành riêng cho kênh thoại này — chia sẻ liên kết mà không ngắt cuộc gọi.</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>Tin nhắn trò chuyện kênh thoại</translation></message>
+    <message><source>Mouse Button</source><translation>Nút chuột</translation></message>
+    <message><source>Push to Talk</source><translation>Nhấn để nói</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>Cài đặt (Đang chờ khởi động lại để chuyển sang Chế độ Kênh)</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>Chuyển sang Chế độ Kênh</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>Rời cuộc họp hiện tại và khởi động lại ngay để chuyển sang Chế độ Kênh?</translation></message>
+    <message><source>Edit Category</source><translation>Chỉnh sửa danh mục</translation></message>
+    <message><source>Type</source><translation>Loại</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 Kênh thoại</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 Danh mục kênh</translation></message>
+    <message><source>Category Name</source><translation>Tên danh mục</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>vd: Nhóm chơi game / Thông báo</translation></message>
+    <message><source>Create Category</source><translation>Tạo danh mục</translation></message>
+    <message><source>Please enter a category name.</source><translation>Vui lòng nhập tên danh mục.</translation></message>
+    <message><source>Failed to create</source><translation>Tạo thất bại</translation></message>
+    <message><source>Server Display Nickname</source><translation>Biệt danh hiển thị trên máy chủ</translation></message>
+    <message><source>Server Nickname</source><translation>Biệt danh máy chủ</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>Nhập biệt danh cho máy chủ này</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>Biệt danh này chỉ áp dụng trong máy chủ này. Để trống và lưu để khôi phục biệt danh mặc định.</translation></message>
+    <message><source>Failed to save nickname</source><translation>Lưu biệt danh thất bại</translation></message>
+    <message><source>Delete "%1"</source><translation>Xóa "%1"</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ Bạn có chắc muốn xóa %1 không? Mọi nội dung hiện có sẽ bị mất vĩnh viễn và không thể khôi phục!</translation></message>
+    <message><source>Enter Server Name</source><translation>Nhập tên máy chủ</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>Nhập "%1" để xác nhận xóa</translation></message>
+    <message><source>Delete Server</source><translation>Xóa máy chủ</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>Không thể xóa máy chủ. Hãy đảm bảo máy chủ đã được cập nhật và thử lại.</translation></message>
+    <message><source>Untitled Server</source><translation>Máy chủ chưa đặt tên</translation></message>
+    <message><source>Private Server</source><translation>Máy chủ riêng tư</translation></message>
+    <message><source>%1 Online</source><translation>%1 trực tuyến</translation></message>
+    <message><source>Text</source><translation>Văn bản</translation></message>
+    <message><source>Category</source><translation>Danh mục</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>Giới hạn %1 · %2 kbps</translation></message>
+    <message><source>Unlimited</source><translation>Không giới hạn</translation></message>
+    <message><source>Channel category group</source><translation>Nhóm danh mục kênh</translation></message>
+    <message><source>No channel topic yet</source><translation>Chưa có chủ đề kênh</translation></message>
+    <message><source>Kick</source><translation>Mời ra</translation></message>
+    <message><source>Roles</source><translation>Vai trò</translation></message>
+    <message><source>Owner</source><translation>Chủ sở hữu</translation></message>
+    <message><source>In Voice · %1</source><translation>Trong thoại · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>Trực tuyến · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>Ngoại tuyến · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>Vai trò &amp; Quyền hạn</translation></message>
+    <message><source>Management</source><translation>Quản lý</translation></message>
+    <message><source>Channels</source><translation>Kênh</translation></message>
+    <message><source>User Management</source><translation>Quản lý người dùng</translation></message>
+    <message><source>Members</source><translation>Thành viên</translation></message>
+    <message><source>Invites</source><translation>Lời mời</translation></message>
+    <message><source>Personal Preferences</source><translation>Tùy chọn cá nhân</translation></message>
+    <message><source>Server Settings Navigation</source><translation>Điều hướng cài đặt máy chủ</translation></message>
+    <message><source>Server Overview</source><translation>Tổng quan máy chủ</translation></message>
+    <message><source>Server Basic Info</source><translation>Thông tin cơ bản máy chủ</translation></message>
+    <message><source>Server Icon Text</source><translation>Chữ biểu tượng máy chủ</translation></message>
+    <message><source>1–2 characters</source><translation>1–2 ký tự</translation></message>
+    <message><source>Server Icon</source><translation>Biểu tượng máy chủ</translation></message>
+    <message><source>Server Description</source><translation>Mô tả máy chủ</translation></message>
+    <message><source>Briefly describe your server</source><translation>Mô tả ngắn gọn về máy chủ của bạn</translation></message>
+    <message><source>Edit Server Info</source><translation>Chỉnh sửa thông tin máy chủ</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>Màu chuyển sắc thẻ máy chủ</translation></message>
+    <message><source>Card Color %1</source><translation>Màu thẻ %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>Khu vực &amp; ID máy chủ</translation></message>
+    <message><source>Server Region</source><translation>Khu vực máy chủ</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>Nam Trung Quốc (Thâm Quyến)</translation></message>
+    <message><source>East China (Shanghai)</source><translation>Đông Trung Quốc (Thượng Hải)</translation></message>
+    <message><source>North China (Beijing)</source><translation>Bắc Trung Quốc (Bắc Kinh)</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>Tây Nam Trung Quốc (Thành Đô)</translation></message>
+    <message><source>Hong Kong, China</source><translation>Hồng Kông, Trung Quốc</translation></message>
+    <message><source>Singapore</source><translation>Singapore</translation></message>
+    <message><source>Server ID</source><translation>ID máy chủ</translation></message>
+    <message><source>Copy ID</source><translation>Sao chép ID</translation></message>
+    <message><source>+ Create Category</source><translation>+ Tạo danh mục</translation></message>
+    <message><source>+ Create Channel</source><translation>+ Tạo kênh</translation></message>
+    <message><source>Channel Management List</source><translation>Danh sách quản lý kênh</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>Bạn có chắc muốn xóa vĩnh viễn "%1" không? Thao tác này không thể hoàn tác.</translation></message>
+    <message><source>Confirm Delete</source><translation>Xác nhận xóa</translation></message>
+    <message><source>Search Server Members</source><translation>Tìm thành viên máy chủ</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>Tìm thành viên theo tên hoặc ID người dùng…</translation></message>
+    <message><source>Server Member Management List</source><translation>Danh sách quản lý thành viên máy chủ</translation></message>
+    <message><source>Remove from Server</source><translation>Xóa khỏi máy chủ</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>Bạn có chắc muốn xóa "%1" khỏi máy chủ này không?</translation></message>
+    <message><source>Confirm Remove</source><translation>Xác nhận xóa</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>Chia sẻ mã mời bên dưới hoặc ID máy chủ 8 chữ số để bạn bè tham gia trực tiếp.</translation></message>
+    <message><source>Generate New Invite Code</source><translation>Tạo mã mời mới</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>Không làm phiền máy chủ</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>Thời lượng Không làm phiền máy chủ</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>Ẩn các kênh đã tắt tiếng trong danh sách kênh</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>Để trống để dùng biệt danh mặc định của bạn</translation></message>
+    <message><source>Save Nickname</source><translation>Lưu biệt danh</translation></message>
+    <message><source>No description yet</source><translation>Chưa có mô tả</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>Tên máy chủ không được để trống.</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>Không thể cập nhật thông tin máy chủ. Hãy đảm bảo máy chủ đã được cập nhật.</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>Không thể lưu màu thẻ. Hãy đảm bảo máy chủ đã được cập nhật.</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>Không thể lưu khu vực máy chủ. Hãy đảm bảo máy chủ đã được cập nhật.</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

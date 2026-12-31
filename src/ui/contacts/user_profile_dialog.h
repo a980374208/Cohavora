@@ -36,6 +36,8 @@ public:
 private:
     void applyThemeStyles();
     void populateFromCatalog(bool overwriteInputs);
+    void handleChooseAvatar();
+    void handleResetAvatar();
     void handleSave();
     void handleChangePassword();
     void wipePasswordInputs();
@@ -43,6 +45,12 @@ private:
     OpenMeeting::ContactCatalogController &_catalog;
     OpenMeeting::SessionManager &_session;
     quint64 _expectedAuthGeneration = 0;
+
+    QWidget *_avatarPreviewWidget = nullptr;
+    QPushButton *_changeAvatarBtn = nullptr;
+    QPushButton *_resetAvatarBtn = nullptr;
+    QString _currentAvatarUrl;
+    bool _uploadingAvatar = false;
 
     QLabel *_accountValue = nullptr;
     QLabel *_employeeNoValue = nullptr;

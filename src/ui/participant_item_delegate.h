@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <QtCore/QPersistentModelIndex>
 #include <QtWidgets/QStyledItemDelegate>
 #include <QtGui/QPainter>
 #include <QtGui/QMouseEvent>
@@ -25,6 +26,9 @@ signals:
     void moreClicked(const QString &identity, const QPoint &globalPos);
 
 private:
+    enum class Control { None, Microphone, Camera, More };
+    QPersistentModelIndex _pressedRow;
+    Control _pressedControl = Control::None;
     QRect getMicRect(const QRect &itemRect) const;
     QRect getCameraRect(const QRect &itemRect) const;
     QRect getMoreRect(const QRect &itemRect) const;

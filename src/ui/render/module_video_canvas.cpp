@@ -14,6 +14,7 @@
 #include <QtGui/QResizeEvent>
 #include <QtGui/QShowEvent>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QPointer>
 #include <QtCore/QThread>
 #include <QtCore/QDebug>
 #include <QtWidgets/QApplication>
@@ -122,7 +123,9 @@ struct ModuleVideoCanvas::Worker {
     std::atomic<int64_t> busySince{0};
     std::atomic<uint64_t> presentedScene{0};
     const int64_t started = Now();
-    bool finished = false; // UI only; completion never references a canvas.
+    // UI only. Completion can precede retirement on a failed device.
+    bool finished = false;
+    QPointer<QWindow> retiredSurface;
 
     void run(uintptr_t hwnd, uint64_t generation, const std::shared_ptr<BackendModule>& module) {
         // Every native call, including device creation, queries and destruction,
@@ -519,7 +522,9 @@ protected:
     }
     bool event(QEvent* e) override {
         if (ForwardVideoSurfaceInput(host_, e)) {
-            setCursor(host_->cursor()); return true;
+            // Synchronous input delivery can shut down the host and retire us.
+            if (host_) setCursor(host_->cursor());
+            return true;
         }
         return QWindow::event(e);
     }
@@ -546,7 +551,12 @@ ModuleVideoCanvas::ModuleVideoCanvas(std::shared_ptr<BackendModule> module, QWid
     connect(watchdog_, &QTimer::timeout, this, &ModuleVideoCanvas::pollWorker);
     connect(this, &VideoCanvas::rendererUnavailable, this, [this] { releaseRenderer(); });
 }
-ModuleVideoCanvas::~ModuleVideoCanvas() { stopRendering(); releaseRenderer(); delete surface_; }
+ModuleVideoCanvas::~ModuleVideoCanvas() {
+    stopRendering();
+    // A never-started canvas may be destroyed after the event loop has stopped.
+    if (!worker_) delete std::exchange(surface_, nullptr);
+    releaseRenderer();
+}
 QString ModuleVideoCanvas::backendName() const { return QStringLiteral("DX11"); }
 QWindow* ModuleVideoCanvas::windowSurface() const { return surface_; }
 void ModuleVideoCanvas::drainRenderOwners(std::function<void(bool)> done) {
@@ -582,16 +592,15 @@ void ModuleVideoCanvas::startWorker() {
     const auto hwnd = uintptr_t(surface_->winId());
     worker_ = std::make_shared<Worker>();
     auto state = worker_;
-    auto* surface = surface_;
     auto* owner = QThread::create([state, hwnd, generation = target_.surface_generation, module = module_] {
         telemetry::ScopedThreadRoleRegistration role_guard(telemetry::ThreadRole::RenderOwner);
         state->run(hwnd, generation, module);
     });
     activeWorkers.fetch_add(1);
-    connect(owner, &QThread::finished, qApp, [owner, surface, state] {
+    connect(owner, &QThread::finished, qApp, [owner, state] {
         state->finished = true;
         activeWorkers.fetch_sub(1);
-        if (state->stop.load()) surface->deleteLater();
+        if (state->retiredSurface) state->retiredSurface->deleteLater();
         owner->deleteLater();
     });
     owner->start();
@@ -656,23 +665,28 @@ void ModuleVideoCanvas::fail(RenderGpuFailure failure) {
 void ModuleVideoCanvas::releaseRenderer() {
     failed_ = true; initialized_ = false;
     watchdog_->stop();
-    if (worker_) {
-        worker_->stop.store(true);
+    // Unpublish before hide/reparent can dispatch more window events. A
+    // quarantined startup has a surface but no owner to acknowledge its stop.
+    auto worker = std::move(worker_);
+    auto* surface = std::exchange(surface_, nullptr);
+    if (worker) {
+        worker->stop.store(true);
         std::shared_ptr<Scene> pending;
         std::vector<std::shared_ptr<Scene>> recycled;
         {
-            std::lock_guard lock(worker_->mutex);
-            pending = std::exchange(worker_->pending, {});
-            recycled = std::exchange(worker_->recycled, {});
+            std::lock_guard lock(worker->mutex);
+            pending = std::exchange(worker->pending, {});
+            recycled = std::exchange(worker->recycled, {});
         }
-        worker_->wake.notify_one();
-        surface_->retire();
-        if (worker_->finished) surface_->deleteLater();
-        surface_ = nullptr;
-        worker_.reset();
+        worker->wake.notify_one();
     }
     clearBackend();
     module_.reset();
+    if (surface) {
+        surface->retire();
+        if (worker && !worker->finished) worker->retiredSurface = surface;
+        else surface->deleteLater();
+    }
 }
 lk_render_resource_id ModuleVideoCanvas::NewId() { return {next_resource_++, target_.surface_generation}; }
 void ModuleVideoCanvas::submitFrame(const std::string& key, VideoRenderFrame::Ptr frame) {

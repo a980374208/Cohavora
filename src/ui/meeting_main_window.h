@@ -6,6 +6,7 @@
 
 #include "base/basic_types.h"
 #include "ui/widgets/rp_window.h"
+#include "src/ui/main_shell_window.h"
 #include "src/ui/action_card_widget.h"
 #include "src/ui/schedule_widget.h"
 #include "src/ui/meeting_entry_guard.h"
@@ -187,7 +188,7 @@ private:
 	bool _isDragging = false;
 };
 
-class MeetingMainWindow : public Ui::RpWidget {
+class MeetingMainWindow : public Ui::RpWidget, public MainShellWindowInterface {
     friend class MeetingEntryEncryptionInspectionAccess;
     friend class MeetingApp::AutomationHostBridge;
 public:
@@ -195,13 +196,15 @@ public:
 	~MeetingMainWindow() override;
 	void openCopilotSettings(QWidget *dialogParent = nullptr);
 	void openSettingsAtPage(int pageIndex, QWidget *dialogParent = nullptr, int copilotSubTab = -1);
-	void setQuitRequestedHandler(std::function<void()> handler);
-	void setSkipSpontaneousCloseConfirmation(bool skip);
-	void setSessionEndPending(bool pending);
+	void setQuitRequestedHandler(std::function<void()> handler) override;
+	void setRestartRequestedHandler(std::function<void()> handler) override;
+	void setSkipSpontaneousCloseConfirmation(bool skip) override;
+	void setSessionEndPending(bool pending) override;
 	void enableInstallerQuitBypass();
-	void prepareForQuit();
-	void restoreFromTray();
-	[[nodiscard]] bool isMinimizedToTray() const { return _minimizedToTray; }
+	void prepareForQuit() override;
+	void restoreFromTray() override;
+	[[nodiscard]] bool isMinimizedToTray() const override { return _minimizedToTray; }
+	[[nodiscard]] QWidget *asWidget() noexcept override { return this; }
 	[[nodiscard]] SystemTrayController *systemTrayController() const { return _trayController; }
 
 protected:
@@ -224,6 +227,8 @@ private:
 	void refreshThemeVisuals();
 	void syncHeaderDate();
 	void syncAccountBadge();
+	void syncSettingsRestartIndicator();
+	void requestWorkspaceModeRestart();
 	void syncGuestWorkspaceMode();
 	void syncJoinPresets();
 	void showAccountMenu();
@@ -379,8 +384,13 @@ private:
 	QPointer<IncomingCallWindow> _incomingCallWindow;
 	QPointer<OutgoingCallOverlay> _outgoingCallOverlay;
 	QPointer<OpenMeeting::MeetingCoordinator> _activeMeetingCoordinator;
+	struct MeetingCatalogBinding {
+		std::optional<OpenMeeting::MeetingRecord> active;
+	};
+	std::weak_ptr<MeetingCatalogBinding> _meetingCatalogBinding;
 	SystemTrayController *_trayController = nullptr;
 	std::function<void()> _quitRequestedHandler;
+	std::function<void()> _restartRequestedHandler;
 	bool _forceQuit = false;
 	bool _sessionEndPending = false;
 	bool _minimizedToTray = false;
@@ -391,6 +401,7 @@ private:
 	QPointer<SettingsDialog> _settingsDialog;
 	QPointer<MeetingRoomWindow> _settingsBoundRoom;
 	QPointer<QMessageBox> _closeConfirmBox;
+	QPointer<QMessageBox> _restartConfirmBox;
 	bool _closeConfirmed = false;
 	bool _skipSpontaneousCloseConfirmation = false;
 	bool _sessionInvalidationDialogActive = false;
@@ -409,6 +420,19 @@ private:
 	};
 	AvatarCacheKey _cachedAvatarKey;
 	QIcon _cachedAvatarIcon;
+	struct SettingsIconCacheKey {
+		int dprPercent = 0;
+		int effectiveTheme = -1;
+		bool restartPending = false;
+
+		bool operator==(const SettingsIconCacheKey &other) const {
+			return dprPercent == other.dprPercent &&
+				effectiveTheme == other.effectiveTheme &&
+				restartPending == other.restartPending;
+		}
+	};
+	SettingsIconCacheKey _cachedSettingsIconKey;
+	QIcon _cachedSettingsIcon;
 	MeetingEntryGuard _meetingEntryGuard;
 	std::unique_ptr<QObject> _pendingMeetingReservation;
 	QString _pendingMeetingId;

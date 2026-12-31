@@ -1137,6 +1137,46 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>ゲストアクセス</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>ゲストセッションを開始しています...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>ゲストセッションを開始できません。サーバー接続を確認してください。</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>オフラインゲストモードでは、LiveKit サーバー URL とカスタム LiveKit トークンを入力するか、業務サーバー復旧後に再接続してください。</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>現在のユーザー: %1（オフライン直接トークン・ゲスト）</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>業務サーバー未接続</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>ゲストモード開始時に業務サーバーへ接続できませんでした。クイックミーティングを開始するには「アカウント切り替え / サインイン」から再接続するか、「ミーティングに参加 &gt; 詳細 LiveKit 接続」でトークンを使用してください。</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>ゲストセッションではアカウントのパスワードを変更できません。</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>アカウントが必要です</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>ゲストセッションではミーティングへの参加やクイックミーティングの開始が可能です。ミーティングを予約するにはアカウントでサインインしてください。</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>ミーティングのスケジュール履歴を表示するにはアカウントでのサインインが必要です。</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ サーバー設定 ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Greeting: "%2"</source><translation>%1 に連絡先リクエストを送信し�
     <message><source>Audio playback test failed unexpectedly.</source><translation>音声再生テストが予期せず失敗しました。</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>スピーカーテストスレッドを開始できません。</translation></message>
     <message><source>Screen Sharing Display</source><translation>画面共有の表示</translation></message>
+    <message><source>Application Workspace Mode</source><translation>アプリワークスペースモード</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>従来の予約・即時ミーティングモードと、常駐コミュニティサーバー＆ボイスチャンネルモードを切り替えます。</translation></message>
+    <message><source>Meeting Mode</source><translation>ミーティングモード</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>従来のミーティングモード：ミーティング ID 参加、スケジュールカレンダー、フルスクリーン会議室。</translation></message>
+    <message><source>Channel Mode</source><translation>チャンネルモード</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>コミュニティチャンネルモード：常駐サーバー、気軽に参加できるボイスチャンネル、テキストチャット、画面共有。</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>ワークスペースモードを「%1」に変更しました。メインウィンドウを切り替えるには Cohavora を再起動してください。</translation></message>
+    <message><source>Restart Now</source><translation>今すぐ再起動</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>選択したワークスペースモードを適用するため、今すぐ Cohavora を再起動します。</translation></message>
     <message><source>Display Mode</source><translation>表示モード</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>スマートモードでは、メインウィンドウがある画面を共有する場合のみ最小化し、デュアルモニター共有時はメインウィンドウを表示したままにします。</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>スマート（共有中のモニター上にある場合のみ最小化）</translation></message>
@@ -8490,7 +8539,9 @@ Greeting: "%2"</source><translation>%1 に連絡先リクエストを送信し�
     <message><source>Send to:</source><translation>送信先：</translation></message>
     <message><source>Everyone</source><translation>全員</translation></message>
     <message><source>Private: %1</source><translation>プライベート：%1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>プライベートメッセージの相手が会議を退出しました。送信先を全員に切り替えました。</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>個人チャットの宛先が無効です。送信する前に宛先を選択してください。</translation></message>
+    <message><source>Expanded</source><translation>展開済み</translation></message>
+    <message><source>Collapsed</source><translation>折りたたみ済み</translation></message>
     <message><source>Export Chat History</source><translation>チャット履歴をエクスポート</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Markdown ファイル (*.md);;すべてのファイル (*.*)</translation></message>
     <message><source>Export Failed</source><translation>エクスポート失敗</translation></message>
@@ -9486,6 +9537,482 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>このチャットで予定表と連絡先の読み取りを許可</translation></message>
     <message><source>In-Meeting</source><translation>会議中</translation></message>
     <message><source>Hands raised</source><translation>挙手リスト</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>サーバーが見つからないか、すでに存在しません。</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>招待コードが無効または期限切れです。</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>このサーバーでこの操作を実行する権限がありません。</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>チャンネルが見つからないか、すでに削除されています。</translation></message>
+    <message><source>This voice channel is full.</source><translation>このボイスチャンネルは満員です。</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>このユーザーはあなたからのダイレクトメッセージを受け付けていません。</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>サーバーオーナーはサーバーから退出できません。</translation></message>
+    <message><source>Member Profile</source><translation>メンバープロフィール</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>ローカル受信音量: %1%</translation></message>
+    <message><source>Direct Message</source><translation>ダイレクトメッセージ</translation></message>
+    <message><source>1v1 Voice</source><translation>1対1音声</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>1対1音声通話を開始</translation></message>
+    <message><source>1v1 Video</source><translation>1対1ビデオ</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>1対1ビデオ通話を開始</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>サーバー「%1」から退出してもよろしいですか？再参加するには招待コードが必要です。</translation></message>
+    <message><source>Leave Server</source><translation>サーバーから退出</translation></message>
+    <message><source>For 15 minutes</source><translation>15分間</translation></message>
+    <message><source>For 1 hour</source><translation>1時間</translation></message>
+    <message><source>For 8 hours</source><translation>8時間</translation></message>
+    <message><source>For 24 hours</source><translation>24時間</translation></message>
+    <message><source>Until I turn it off</source><translation>自分で解除するまで</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>通知オフを解除</translation></message>
+    <message><source>Unpin Message</source><translation>ピン留めを解除</translation></message>
+    <message><source>Pin Message</source><translation>メッセージをピン留め</translation></message>
+    <message><source>Copy Message Text</source><translation>メッセージテキストをコピー</translation></message>
+    <message><source>Delete Message</source><translation>メッセージを削除</translation></message>
+    <message><source>Invite People</source><translation>メンバーを招待</translation></message>
+    <message><source>Create New Channel</source><translation>新しいチャンネルを作成</translation></message>
+    <message><source>Create New Category</source><translation>新しいカテゴリーを作成</translation></message>
+    <message><source>Notification Settings</source><translation>通知設定</translation></message>
+    <message><source>Privacy Settings</source><translation>プライバシー設定</translation></message>
+    <message><source>My Server Nickname</source><translation>サーバーニックネーム</translation></message>
+    <message><source>Hide Muted Channels</source><translation>ミュート済みチャンネルを非表示</translation></message>
+    <message><source>Mark as Read</source><translation>既読にする</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>通知オフ（オン）</translation></message>
+    <message><source>Do Not Disturb</source><translation>通知オフ</translation></message>
+    <message><source>Collapse All Folders</source><translation>すべてのフォルダーを折りたたむ</translation></message>
+    <message><source>Expand All Folders</source><translation>すべてのフォルダーを展開</translation></message>
+    <message><source>Copy Server Name</source><translation>サーバー名をコピー</translation></message>
+    <message><source>Join Voice Channel</source><translation>ボイスチャンネルに参加</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>チャンネル通知オフ（オン）</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>チャンネル通知オフ</translation></message>
+    <message><source>Invite Friends</source><translation>フレンドを招待</translation></message>
+    <message><source>Follow Channel</source><translation>チャンネルをフォロー</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>このボイスチャンネルを折りたたむ</translation></message>
+    <message><source>Collapse All Categories</source><translation>すべてのカテゴリーを折りたたむ</translation></message>
+    <message><source>Locate My Channel</source><translation>参加中のチャンネルへ移動</translation></message>
+    <message><source>Edit Channel</source><translation>チャンネルを編集</translation></message>
+    <message><source>Copy Channel ID</source><translation>チャンネル ID をコピー</translation></message>
+    <message><source>Delete Channel</source><translation>チャンネルを削除</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>チャンネル「%1」を完全に削除してもよろしいですか？この操作は取り消せません。</translation></message>
+    <message><source>View Profile</source><translation>プロフィールを表示</translation></message>
+    <message><source>@Mention %1</source><translation>@%1 にメンション</translation></message>
+    <message><source>User Volume</source><translation>ユーザー音量</translation></message>
+    <message><source>Local receive volume for %1</source><translation>%1 のローカル受信音量</translation></message>
+    <message><source>Mute User Locally</source><translation>このユーザーをローカルミュート</translation></message>
+    <message><source>Manage Roles</source><translation>ロールを管理</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>ボイスチャンネルから切断</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Cohavora ゲーム内ボイス発言オーバーレイ</translation></message>
+    <message><source>Not in Voice</source><translation>ボイス未参加</translation></message>
+    <message><source>Voice Channel</source><translation>ボイスチャンネル</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Cohavora ボイス待機中</translation></message>
+    <message><source>User Busy</source><translation>相手は取り込み中</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>相手は現在、通話またはミーティング中です。</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>相手が通話の招待を拒否しました。</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>相手が時間内に応答しませんでした。</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>ボイスチャンネルへ切り替え</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>現在 1対1通話中または呼び出し中です。現在の 1対1通話を終了してこのボイスチャンネルに参加しますか？</translation></message>
+    <message><source>End Call &amp; Join</source><translation>通話を終了して参加</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>受信トレイ（未読メッセージまたはフレンド申請 %1 件）</translation></message>
+    <message><source>Inbox</source><translation>受信トレイ</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>設定（ミーティングモード切替のため再起動待ち）</translation></message>
+    <message><source>Screen Share</source><translation>画面共有</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>画面共有を開始する前に、ダブルクリックしてボイスチャンネルに参加してください。</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>共有可能な画面またはウィンドウが検出されませんでした。</translation></message>
+    <message><source>Copy Account ID</source><translation>アカウント ID をコピー</translation></message>
+    <message><source>Profile...</source><translation>プロフィール…</translation></message>
+    <message><source>Settings...</source><translation>設定…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>AI Copilot サイドバー</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>AI Copilot サイドバーを切り替え</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>サーバー・ダイレクトメッセージナビゲーションバー</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>チャンネルサイドバーとボイスコンソール</translation></message>
+    <message><source>Channel Main Workspace</source><translation>チャンネルメインワークスペース</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>ミーティングモードに切り替え</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>現在のボイスチャンネルから退出して今すぐ再起動し、ミーティングモードに切り替えますか？</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>退出して再起動</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>現在ボイスチャンネルに接続中です。%1 を終了してもよろしいですか？</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>ログインセッションが確立されていません。再度サインインしてください。</translation></message>
+    <message><source>Signed In on Another Device</source><translation>別のデバイスでサインインされました</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>別のデバイスでアカウントにサインインされたため、このクライアントはサインアウトされました。</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>アカウントのパスワードが変更されました。新しいパスワードでサインインしてください。</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>このデバイスのログインセッションが無効になりました。再度サインインしてください。</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora はシステムトレイに最小化されました。ボイスチャンネル接続と通知は維持されます。</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [このメッセージは削除されました]</translation></message>
+    <message><source>Today</source><translation>今日</translation></message>
+    <message><source>[This message was deleted]</source><translation>[このメッセージは削除されました]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>ボイス / ライブチャンネル招待 · クリックして参加</translation></message>
+    <message><source>Join Now</source><translation>今すぐ参加</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>クイック絵文字リアクションポップオーバー</translation></message>
+    <message><source>Replying to %1: %2</source><translation>%1 への返信: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>絵文字を挿入</translation></message>
+    <message><source>Chat Message Input</source><translation>チャットメッセージ入力欄</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>現在のボイスチャンネル招待カードを送信</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>ボイス招待カードを送信</translation></message>
+    <message><source>Send Message</source><translation>メッセージを送信</translation></message>
+    <message><source>Cancel Reply</source><translation>返信をキャンセル</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>基本的な閲覧、メッセージ送信、ボイスチャットの権限</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>サーバーの完全な管理権限（チャンネル、ロール、ボイス管理、ピン留め、招待）</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>テキストチャンネルの管理、お知らせのピン留め、メッセージ削除、招待作成</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>ボイスチャンネルの人数上限・ビットレート管理およびメンバーの切断</translation></message>
+    <message><source>Friend Request</source><translation>フレンド申請</translation></message>
+    <message><source>Create Channel</source><translation>チャンネルを作成</translation></message>
+    <message><source>Channel Type</source><translation>チャンネルの種類</translation></message>
+    <message><source># Text Channel</source><translation># テキストチャンネル</translation></message>
+    <message><source>Channel Name</source><translation>チャンネル名</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>例: general / squad-voice</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>チャンネルトピック（任意）</translation></message>
+    <message><source>Channel Topic</source><translation>チャンネルトピック</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>人数上限（0 = 無制限）</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>ボイスチャンネル人数上限</translation></message>
+    <message><source>Audio Bitrate</source><translation>オーディオビットレート</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>ボイスチャンネルオーディオビットレート</translation></message>
+    <message><source>Please enter a channel name.</source><translation>チャンネル名を入力してください。</translation></message>
+    <message><source>Failed to save changes</source><translation>変更の保存に失敗しました</translation></message>
+    <message><source>Failed to create channel</source><translation>チャンネルの作成に失敗しました</translation></message>
+    <message><source>Server</source><translation>サーバー</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>「%1」にフレンドを招待</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>「%1 · %2」にフレンドを招待</translation></message>
+    <message><source>Server Invite Code</source><translation>サーバー招待コード</translation></message>
+    <message><source>Copy Invite Code</source><translation>招待コードをコピー</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>DM でフレンドをクイック招待</translation></message>
+    <message><source>Invitable Friends List</source><translation>招待可能なフレンド一覧</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>サーバー「%1」への招待が届きました。招待コード: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>サーバー設定 · %1</translation></message>
+    <message><source>View Roles</source><translation>ロールを表示</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>@everyone および全体通知を抑制</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>サーバーメンバーからのダイレクトメッセージを許可</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>サーバーロールと権限一覧</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>共有する画面またはウィンドウを選択</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>ディスプレイまたはアプリケーションウィンドウをキャプチャ:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>画面共有キャプチャソース</translation></message>
+    <message><source>Display</source><translation>ディスプレイ</translation></message>
+    <message><source>Share Resolution</source><translation>共有解像度</translation></message>
+    <message><source>Frame Rate</source><translation>フレームレート</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>システム / ゲーム音声も共有（Cohavora ボイスを自動除外）</translation></message>
+    <message><source>System Audio Output Device</source><translation>システム音声出力デバイス</translation></message>
+    <message><source>System Default Output Device</source><translation>システム既定の出力デバイス</translation></message>
+    <message><source>Stop Current Share</source><translation>現在の共有を停止</translation></message>
+    <message><source>Start Screen Share</source><translation>画面共有を開始</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>受信トレイ通知ポップオーバー</translation></message>
+    <message><source>Sent you a friend request</source><translation>フレンド申請を送信しました</translation></message>
+    <message><source>Sent a new direct message</source><translation>新しいダイレクトメッセージが届きました</translation></message>
+    <message><source>Inbox (%1)</source><translation>受信トレイ (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>すべて確認済みです！未読のダイレクトメッセージや保留中のフレンド申請はありません。</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>未読 DM および保留中フレンド申請一覧</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>プッシュトゥトーク (PTT) ホットキーを設定</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>任意のキーボードキーまたはマウスサイドボタン（例: V、F4、マウス 4）を押してください:</translation></message>
+    <message><source>Save Hotkey</source><translation>ホットキーを保存</translation></message>
+    <message><source>Mouse 4</source><translation>マウス 4</translation></message>
+    <message><source>Mouse 5</source><translation>マウス 5</translation></message>
+    <message><source>Mouse 3</source><translation>マウス 3</translation></message>
+    <message><source>Speaking...</source><translation>発言中…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>プッシュトゥトーク (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>音声検出</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>グローバルプッシュトゥトークを有効にするには、「システム設定 &gt; プライバシーとセキュリティ &gt; 入力監視」で権限を許可してください。</translation></message>
+    <message><source>Connecting</source><translation>接続中</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · セルフホスト  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · セルフホスト  待機中</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>RTC リアルタイム接続品質ポップオーバー</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>RTC リアルタイム接続品質</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>チャンネル: %1
+往復遅延 (RTT): %2 ms
+上りパケットロス: %3%   下りパケットロス: %4%
+コーデック: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>現在待機中（アクティブな音声/ビデオ接続なし）。
+任意のボイスチャンネルをダブルクリックして LiveKit ノードへ即座に接続できます。</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>3段式ボイス・デバイスコンソール</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>RTC ノードの遅延、パケットロス、コーデック詳細を表示</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>RTC ノードと遅延の詳細</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>AI ノイズ抑制を切り替え</translation></message>
+    <message><source>AI Noise Suppression</source><translation>AI ノイズ抑制</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>ゲーム内クリックスルーオーバーレイは Wayland では未対応です</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>この表示環境ではゲーム内クリックスルーオーバーレイは未対応です</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>ゲーム内発言オーバーレイを切り替え（ウィンドウ / ボーダーレス全画面対応）</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>ゲーム内発言オーバーレイを切り替え</translation></message>
+    <message><source>Game Overlay Window</source><translation>ゲームオーバーレイウィンドウ</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>リソースおよび音声・映像テレメトリモニター</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>リソース・テレメトリモニター</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>ボイスチャンネルおよび画面共有ステージに戻る</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>参加中のボイスチャンネルステージに戻る</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>ボイスチャンネルから切断</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>カメラをオン / オフ</translation></message>
+    <message><source>Toggle Camera</source><translation>カメラを切り替え</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>ローカル音声録音を開始 / 停止</translation></message>
+    <message><source>Toggle Local Recording</source><translation>ローカル録音を切り替え</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>画面共有およびプロセス音声設定</translation></message>
+    <message><source>Screen Share Settings</source><translation>画面共有設定</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>クリックで音声検出 / プッシュトゥトークを切替、右クリックでキー再設定</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>音声入力モードを切り替え</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>プッシュトゥトークのホットキーを変更</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>オーディオとデバイスの設定を開く</translation></message>
+    <message><source>Audio Settings</source><translation>オーディオ設定</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>マイクをミュート / ミュート解除</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>マイクのミュートを切り替え</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>スピーカーミュート（マイクも同時にミュート）</translation></message>
+    <message><source>Toggle Deafen</source><translation>スピーカーミュートを切り替え</translation></message>
+    <message><source>Choose Server Template</source><translation>サーバーテンプレートを選択</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>サーバーはフレンドといつでも集まってボイスチャット、画面共有、テキストチャットを楽しめる常駐スペースです。</translation></message>
+    <message><source>Create from Scratch</source><translation>ゼロから作成</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>またはプリセットテンプレートから選択</translation></message>
+    <message><source>Gaming with Friends</source><translation>フレンドとゲーム</translation></message>
+    <message><source>Clan / Guild</source><translation>クラン / ギルド</translation></message>
+    <message><source>Grow a Community</source><translation>コミュニティを育てる</translation></message>
+    <message><source>Fan Club</source><translation>ファンクラブ</translation></message>
+    <message><source>Study Hub</source><translation>自習・学習ハブ</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>招待コードまたはサーバー ID をお持ちですか？直接参加 ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>招待コードまたはサーバー ID で既存サーバーに参加</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>選択中のサーバーテンプレートのチャンネル・ロールプレビュー</translation></message>
+    <message><source>Next</source><translation>次へ</translation></message>
+    <message><source>Choose This Server Template</source><translation>このサーバーテンプレートを選択</translation></message>
+    <message><source>Server Name</source><translation>サーバー名</translation></message>
+    <message><source>Node Label (Optional)</source><translation>ノードラベル（任意）</translation></message>
+    <message><source>Self-Hosted Node</source><translation>セルフホストノード</translation></message>
+    <message><source>Server Node Label</source><translation>サーバーノードラベル</translation></message>
+    <message><source>← Back to Templates</source><translation>← テンプレートに戻る</translation></message>
+    <message><source>Back to Templates</source><translation>テンプレートに戻る</translation></message>
+    <message><source>Create Now</source><translation>今すぐ作成</translation></message>
+    <message><source>Create Server Now</source><translation>今すぐサーバーを作成</translation></message>
+    <message><source>Join Existing Server</source><translation>既存のサーバーに参加</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>フレンドから共有された招待コードまたはサーバー ID を入力してください:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>招待コードまたはサーバー ID</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>例: INV-893201 またはサーバー ID</translation></message>
+    <message><source>Join Server</source><translation>サーバーに参加</translation></message>
+    <message><source>Confirm Join Server</source><translation>サーバー参加を確認</translation></message>
+    <message><source>Template Channels</source><translation>テンプレートチャンネル</translation></message>
+    <message><source>Template Roles</source><translation>テンプレートロール</translation></message>
+    <message><source>Customize Your Server</source><translation>サーバーをカスタマイズ</translation></message>
+    <message><source>Create Server from "%1"</source><translation>「%1」からサーバーを作成</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>テキストチャンネル %1 個、ボイスチャンネル %2 個、および完全なロール権限を初期化します。</translation></message>
+    <message><source>%1 Server</source><translation>%1 サーバー</translation></message>
+    <message><source>%1's %2</source><translation>%1 の %2</translation></message>
+    <message><source>Please enter a server name.</source><translation>サーバー名を入力してください。</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>サーバーの作成に失敗しました。後ほど再試行してください。</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>招待コードまたはサーバー ID を入力してください。</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>招待コードが無効または期限切れです。</translation></message>
+    <message><source>All</source><translation>すべて</translation></message>
+    <message><source>Close Friends</source><translation>親しいフレンド</translation></message>
+    <message><source>Official</source><translation>公式</translation></message>
+    <message><source>Click to start direct message</source><translation>クリックしてダイレクトメッセージを開始</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>フレンドフィルターとダイレクトメッセージサイドバー</translation></message>
+    <message><source>Friends</source><translation>フレンド</translation></message>
+    <message><source>Add Friend</source><translation>フレンドを追加</translation></message>
+    <message><source>Direct Messages</source><translation>ダイレクトメッセージ</translation></message>
+    <message><source>Start New Direct Message</source><translation>新しいダイレクトメッセージを開始</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>クイックスイッチャー (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>フレンドカテゴリーフィルター一覧</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>ダイレクトメッセージ会話一覧</translation></message>
+    <message><source>Message</source><translation>メッセージ</translation></message>
+    <message><source>Voice</source><translation>ボイス</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>このユーザーからのすべての DM と通話リクエストをブロックしました</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>ボイスチャンネル招待を送信</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>ボイスチャンネル招待カードを送信するには、先にサーバーのボイスチャンネルに参加してください。</translation></message>
+    <message><source>Online Friends (%1)</source><translation>オンラインのフレンド (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>親しいフレンド (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>すべてのフレンド (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>フレンド申請 (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>ブロック済み (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>あなたのアカウント ID: %1#%2（フレンドはアカウントまたはユーザー ID を入力してあなたを追加できます）</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>%1 へメッセージを送信 — Enter で送信…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>参加中のボイスチャンネルへ招待</translation></message>
+    <message><source>Remove Close Friend</source><translation>親しいフレンドを解除</translation></message>
+    <message><source>Mark as Close Friend</source><translation>親しいフレンドに設定</translation></message>
+    <message><source>Block User</source><translation>ユーザーをブロック</translation></message>
+    <message><source>Remove Friend</source><translation>フレンドを削除</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>フレンド「%1」を削除してもよろしいですか？</translation></message>
+    <message><source>Remove</source><translation>削除</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>ボイスチャンネルに招待</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>現在ボイスチャンネルに参加していません。フレンドを招待する前に、サーバーのボイスチャンネルをダブルクリックして参加してください。</translation></message>
+    <message><source>Searching for user...</source><translation>ユーザーを検索中…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>一致するユーザーが見つかりません。アカウントまたはユーザー ID を確認してください。</translation></message>
+    <message><source>Failed to send friend request.</source><translation>フレンド申請の送信に失敗しました。</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>「%1」とフレンドになりました！</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>「%1」にフレンド申請を送信しました。</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>フレンドとダイレクトメッセージワークスペース</translation></message>
+    <message><source>Search friends by name or account...</source><translation>名前またはアカウントでフレンドを検索…</translation></message>
+    <message><source>Search Friends</source><translation>フレンドを検索</translation></message>
+    <message><source>Friends Directory List</source><translation>フレンドディレクトリ一覧</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>アカウントまたはユーザー ID を入力（例: 10001）</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>フレンドのアカウントまたはユーザー ID を入力</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>申請メッセージ（任意）</translation></message>
+    <message><source>Friend Request Greeting</source><translation>フレンド申請メッセージ</translation></message>
+    <message><source>Send Friend Request</source><translation>フレンド申請を送信</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>保留中のフレンド申請一覧</translation></message>
+    <message><source>Blocked Users List</source><translation>ブロック済みユーザー一覧</translation></message>
+    <message><source> Voice Call</source><translation> 音声通話</translation></message>
+    <message><source> Video Call</source><translation> ビデオ通話</translation></message>
+    <message><source>Direct Message History</source><translation>ダイレクトメッセージ履歴</translation></message>
+    <message><source>No new messages</source><translation>新しいメッセージはありません</translation></message>
+    <message><source>LIVE</source><translation>ライブ</translation></message>
+    <message><source>Muted Locally</source><translation>ローカルミュート中</translation></message>
+    <message><source>ID Copied</source><translation>ID をコピーしました</translation></message>
+    <message><source>No Server Selected</source><translation>サーバー未選択</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>サーバーチャンネルツリーサイドバー</translation></message>
+    <message><source>Server Menu</source><translation>サーバーメニュー</translation></message>
+    <message><source>Click to copy server ID</source><translation>クリックしてサーバー ID をコピー</translation></message>
+    <message><source>Copy Server ID</source><translation>サーバー ID をコピー</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>テキスト・ボイスチャンネルツリー</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · クリックでメンバーを展開/折りたたみ · ダブルクリックでボイス参加</translation></message>
+    <message><source>Text Channels</source><translation>テキストチャンネル</translation></message>
+    <message><source>Voice Channels</source><translation>ボイスチャンネル</translation></message>
+    <message><source>Online - %1</source><translation>オンライン - %1</translation></message>
+    <message><source>Offline - %1</source><translation>オフライン - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>ボイスチャンネル参加中</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>サーバーのオンライン / オフラインメンバー一覧</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> フレンドを招待 / パーティ結成  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>サーバーにフレンドを招待</translation></message>
+    <message><source>Server Members List</source><translation>サーバーメンバー一覧</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>ダイレクトメッセージとフレンド</translation></message>
+    <message><source>Create or Join Server</source><translation>サーバーを作成または参加</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1（通知オフ）</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · クリックしてオンライン状態とアカウントメニューを切り替え</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>フレンドとサーバーナビゲーションバー</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>フレンド入口と参加済みサーバー一覧</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>現在のユーザーステータスとアカウントメニュー</translation></message>
+    <message><source>Friend</source><translation>フレンド</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · ボイスチャンネル</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>フレンド、ダイレクトメッセージ、テキスト/ボイスチャンネル、サーバーを検索</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>フレンド、DM、テキスト/ボイスチャンネル、サーバーを検索…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>クイックスイッチャー検索結果</translation></message>
+    <message><source>Text Channel</source><translation>テキストチャンネル</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>#%1 へメッセージを送信 — Enter で送信（Shift+Enter で改行）…</translation></message>
+    <message><source>%1 results</source><translation>%1 件の結果</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>チャンネルピン留めメッセージポップオーバー</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 ピン留めメッセージ</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>チャンネルピン留めメッセージ一覧</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>ピン留めメッセージ (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>テキストチャンネルワークスペース</translation></message>
+    <message><source> Invite</source><translation> 招待</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>チャンネルにフレンドを招待</translation></message>
+    <message><source>Search messages in this channel...</source><translation>このチャンネルのメッセージを検索…</translation></message>
+    <message><source>Search Channel Messages</source><translation>チャンネルメッセージを検索</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>チャンネル検索バーを閉じる</translation></message>
+    <message><source>Text Channel Messages</source><translation>テキストチャンネルメッセージ</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>チャンネル通知オフクイック設定</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>チャンネル通知オフメニュー</translation></message>
+    <message><source>View Pinned Messages</source><translation>ピン留めメッセージを表示</translation></message>
+    <message><source>Pinned Messages</source><translation>ピン留めメッセージ</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>メンバー一覧を表示 / 非表示</translation></message>
+    <message><source>Toggle Member Roster</source><translation>メンバー一覧を切り替え</translation></message>
+    <message><source>Toggle Channel Search</source><translation>チャンネル検索を切り替え</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>ボイスステージ デュアルヒーローカード</translation></message>
+    <message><source>Waiting for Members</source><translation>メンバーを待機中</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>フレンドを誘って通話したり、HD 画面共有を始めましょう</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # テキストチャンネルに戻る</translation></message>
+    <message><source>HD Share</source><translation>HD 共有</translation></message>
+    <message><source>Camera Video</source><translation>カメラ映像</translation></message>
+    <message><source>Original · High FPS</source><translation>オリジナル · 高フレームレート</translation></message>
+    <message><source>HD Video</source><translation>HD ビデオ</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 すべてのメンバー (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>ボイスチャンネルチャット</translation></message>
+    <message><source>Message this voice channel...</source><translation>このボイスチャンネルにメッセージを送信…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>ボイスチャンネル・画面共有ステージワークスペース</translation></message>
+    <message><source>Free Mode</source><translation>フリーモード</translation></message>
+    <message><source>Share Focus</source><translation>共有優先</translation></message>
+    <message><source>Share Focus Mode</source><translation>共有優先モード</translation></message>
+    <message><source>Grid View Mode</source><translation>グリッド表示モード</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>画面共有を開始または停止</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>画面共有クイックボタン</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>ボイスチャンネルのテキストチャットを表示 / 非表示</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>ボイスチャンネルチャットを切り替え</translation></message>
+    <message><source>App Audio</source><translation>アプリ音声</translation></message>
+    <message><source>Stream Receive Volume</source><translation>ストリーム受信音量</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>ボイスステージメンバーカード</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>ボイスチャンネル全メンバードロワー</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>直前に閲覧したテキストチャンネルに戻る（ボイス接続を維持）</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>直前のテキストチャンネルに戻る</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>参加中ボイス全メンバードロワーを切り替え</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>ボイスチャンネルチャットを折りたたむ</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>ボイスチャンネルチャットを閉じる</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>このボイスチャンネル専用のリアルタイムチャット — 通話を妨げずにリンクなどを共有できます。</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>ボイスチャンネルチャットメッセージ</translation></message>
+    <message><source>Mouse Button</source><translation>マウスボタン</translation></message>
+    <message><source>Push to Talk</source><translation>プッシュトゥトーク</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>設定（チャンネルモード切替のため再起動待ち）</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>チャンネルモードに切り替え</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>現在のミーティングを退出して今すぐ再起動し、チャンネルモードに切り替えますか？</translation></message>
+    <message><source>Edit Category</source><translation>カテゴリーを編集</translation></message>
+    <message><source>Type</source><translation>種類</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 ボイスチャンネル</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 チャンネルカテゴリー</translation></message>
+    <message><source>Category Name</source><translation>カテゴリー名</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>例: ゲーム隊 / お知らせ</translation></message>
+    <message><source>Create Category</source><translation>カテゴリーを作成</translation></message>
+    <message><source>Please enter a category name.</source><translation>カテゴリー名を入力してください。</translation></message>
+    <message><source>Failed to create</source><translation>作成に失敗しました</translation></message>
+    <message><source>Server Display Nickname</source><translation>サーバー内表示ニックネーム</translation></message>
+    <message><source>Server Nickname</source><translation>サーバーニックネーム</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>このサーバー用のニックネームを入力</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>このニックネームはこのサーバー内でのみ適用されます。空欄にして保存すると既定のプロフィール名に戻ります。</translation></message>
+    <message><source>Failed to save nickname</source><translation>ニックネームの保存に失敗しました</translation></message>
+    <message><source>Delete "%1"</source><translation>「%1」を削除</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ %1 を削除してもよろしいですか？既存のすべてのコンテンツが完全に失われ、元に戻せません！</translation></message>
+    <message><source>Enter Server Name</source><translation>サーバー名を入力</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>削除を確認するため「%1」と入力してください</translation></message>
+    <message><source>Delete Server</source><translation>サーバーを削除</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>サーバーの削除に失敗しました。サーバーが最新であることを確認し、再試行してください。</translation></message>
+    <message><source>Untitled Server</source><translation>名称未設定サーバー</translation></message>
+    <message><source>Private Server</source><translation>プライベートサーバー</translation></message>
+    <message><source>%1 Online</source><translation>%1 オンライン</translation></message>
+    <message><source>Text</source><translation>テキスト</translation></message>
+    <message><source>Category</source><translation>カテゴリー</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>上限 %1 · %2 kbps</translation></message>
+    <message><source>Unlimited</source><translation>無制限</translation></message>
+    <message><source>Channel category group</source><translation>チャンネルカテゴリーグループ</translation></message>
+    <message><source>No channel topic yet</source><translation>チャンネルトピック未設定</translation></message>
+    <message><source>Kick</source><translation>退出させる</translation></message>
+    <message><source>Roles</source><translation>ロール</translation></message>
+    <message><source>Owner</source><translation>オーナー</translation></message>
+    <message><source>In Voice · %1</source><translation>ボイス中 · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>オンライン · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>オフライン · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>ロールと権限</translation></message>
+    <message><source>Management</source><translation>管理</translation></message>
+    <message><source>Channels</source><translation>チャンネル</translation></message>
+    <message><source>User Management</source><translation>ユーザー管理</translation></message>
+    <message><source>Members</source><translation>メンバー</translation></message>
+    <message><source>Invites</source><translation>招待</translation></message>
+    <message><source>Personal Preferences</source><translation>個人設定</translation></message>
+    <message><source>Server Settings Navigation</source><translation>サーバー設定ナビゲーション</translation></message>
+    <message><source>Server Overview</source><translation>サーバー概要</translation></message>
+    <message><source>Server Basic Info</source><translation>サーバー基本情報</translation></message>
+    <message><source>Server Icon Text</source><translation>サーバーアイコン文字</translation></message>
+    <message><source>1–2 characters</source><translation>1～2文字</translation></message>
+    <message><source>Server Icon</source><translation>サーバーアイコン</translation></message>
+    <message><source>Server Description</source><translation>サーバーの説明</translation></message>
+    <message><source>Briefly describe your server</source><translation>サーバーを簡潔に紹介してください</translation></message>
+    <message><source>Edit Server Info</source><translation>サーバー情報を編集</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>サーバーカードグラデーション色</translation></message>
+    <message><source>Card Color %1</source><translation>カードカラー %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>サーバーリージョンと ID</translation></message>
+    <message><source>Server Region</source><translation>サーバーリージョン</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>華南（深セン）</translation></message>
+    <message><source>East China (Shanghai)</source><translation>華東（上海）</translation></message>
+    <message><source>North China (Beijing)</source><translation>華北（北京）</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>西南（成都）</translation></message>
+    <message><source>Hong Kong, China</source><translation>中国香港</translation></message>
+    <message><source>Singapore</source><translation>シンガポール</translation></message>
+    <message><source>Server ID</source><translation>サーバー ID</translation></message>
+    <message><source>Copy ID</source><translation>ID をコピー</translation></message>
+    <message><source>+ Create Category</source><translation>+ カテゴリーを作成</translation></message>
+    <message><source>+ Create Channel</source><translation>+ チャンネルを作成</translation></message>
+    <message><source>Channel Management List</source><translation>チャンネル管理一覧</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>「%1」を完全に削除してもよろしいですか？この操作は取り消せません。</translation></message>
+    <message><source>Confirm Delete</source><translation>削除を確定</translation></message>
+    <message><source>Search Server Members</source><translation>サーバーメンバーを検索</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>名前またはユーザー ID でメンバーを検索…</translation></message>
+    <message><source>Server Member Management List</source><translation>サーバーメンバー管理一覧</translation></message>
+    <message><source>Remove from Server</source><translation>サーバーから削除</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>「%1」をこのサーバーから削除してもよろしいですか？</translation></message>
+    <message><source>Confirm Remove</source><translation>削除の確認</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>下の招待コードまたは 8 桁のサーバー ID を共有すると、フレンドが直接このサーバーに参加できます。</translation></message>
+    <message><source>Generate New Invite Code</source><translation>新しい招待コードを生成</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>サーバー通知オフ</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>サーバー通知オフ期間</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>チャンネル一覧でミュート済みチャンネルを非表示</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>空欄で既定のニックネームを使用</translation></message>
+    <message><source>Save Nickname</source><translation>ニックネームを保存</translation></message>
+    <message><source>No description yet</source><translation>説明はまだありません</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>サーバー名は空にできません。</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>サーバー情報の更新に失敗しました。サーバーが最新であることを確認してください。</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>カードカラーの保存に失敗しました。サーバーが最新であることを確認してください。</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>サーバーリージョンの保存に失敗しました。サーバーが最新であることを確認してください。</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

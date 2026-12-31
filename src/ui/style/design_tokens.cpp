@@ -178,7 +178,6 @@ namespace {
 struct FontTokenCache {
   std::optional<std::array<QFont, 6>> fonts;
   QCoreApplication *boundApp = nullptr;
-  bool postRoutineRegistered = false;
 };
 
 FontTokenCache g_fontTokenCache;
@@ -186,7 +185,6 @@ FontTokenCache g_fontTokenCache;
 void clearFontTokenCache() {
   g_fontTokenCache.fonts.reset();
   g_fontTokenCache.boundApp = nullptr;
-  g_fontTokenCache.postRoutineRegistered = false;
 }
 
 const std::array<QFont, 6> &ensureFontTokens() {
@@ -206,13 +204,14 @@ const std::array<QFont, 6> &ensureFontTokens() {
         kTitle,
         kHeadline,
     });
-    g_fontTokenCache.boundApp = app;
-    if (app) {
-      if (!g_fontTokenCache.postRoutineRegistered) {
-        g_fontTokenCache.postRoutineRegistered = true;
-        qAddPostRoutine(clearFontTokenCache);
-      }
-      QObject::connect(app, &QCoreApplication::aboutToQuit, app, clearFontTokenCache, Qt::UniqueConnection);
+    if (app && g_fontTokenCache.boundApp != app) {
+      // A later quit handler may need fonts again. Keep both hooks registered
+      // until application teardown, when the post routine also clears any refill.
+      g_fontTokenCache.boundApp = app;
+      qAddPostRoutine(clearFontTokenCache);
+      QObject::connect(app, &QCoreApplication::aboutToQuit, app, [] {
+        g_fontTokenCache.fonts.reset();
+      });
     }
   }
   return *g_fontTokenCache.fonts;

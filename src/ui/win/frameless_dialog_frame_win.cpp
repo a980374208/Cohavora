@@ -259,10 +259,14 @@ private:
 			if (!options_.resizable) {
 				style &= ~LONG_PTR(WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
 			} else {
-				if (!window_->windowFlags().testFlag(Qt::WindowMaximizeButtonHint)) {
+				if (window_->windowFlags().testFlag(Qt::WindowMaximizeButtonHint)) {
+					style |= LONG_PTR(WS_MAXIMIZEBOX);
+				} else {
 					style &= ~LONG_PTR(WS_MAXIMIZEBOX);
 				}
-				if (!window_->windowFlags().testFlag(Qt::WindowMinimizeButtonHint)) {
+				if (window_->windowFlags().testFlag(Qt::WindowMinimizeButtonHint)) {
+					style |= LONG_PTR(WS_MINIMIZEBOX);
+				} else {
 					style &= ~LONG_PTR(WS_MINIMIZEBOX);
 				}
 			}

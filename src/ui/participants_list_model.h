@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QtCore/QAbstractListModel>
+#include <QtCore/QHash>
 #include <QtCore/QSortFilterProxyModel>
 #include <vector>
 #include "src/core/meeting_coordinator.h"
@@ -32,10 +33,14 @@ public:
 
     void setParticipants(const std::vector<ParticipantInfo> &participants);
     ParticipantInfo participantAt(int row) const;
+    QModelIndex indexForIdentity(const QString &identity) const;
+    quint64 instanceFor(const QString &identity) const { return _instances.value(identity); }
     ParticipantInfo findParticipantById(const QString &identity) const;
 
 private:
     std::vector<ParticipantInfo> _items;
+    QHash<QString, quint64> _instances;
+    quint64 _nextInstance = 0;
 };
 
 class ParticipantFilterProxyModel : public QSortFilterProxyModel {

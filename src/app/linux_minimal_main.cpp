@@ -32,7 +32,11 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
+#include <QtCore/QStringList>
+#include <QtCore/QStringListModel>
+#include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QListView>
+#include <QtWidgets/QStyledItemDelegate>
 #include <QMainWindow>
 #include <QMetaObject>
 #include <QPainter>
@@ -1168,7 +1172,11 @@ public:
         auto* side_layout = new QVBoxLayout(sidebar);
         side_layout->setContentsMargins(0, 0, 0, 0);
         side_layout->addWidget(new QLabel(tr("Participants"), sidebar));
-        participants_ = new QListWidget(sidebar);
+        participants_model_ = new QStringListModel(sidebar);
+        participants_ = new QListView(sidebar);
+        participants_->setModel(participants_model_);
+        participants_->setItemDelegate(new QStyledItemDelegate(participants_));
+        participants_->setEditTriggers(QAbstractItemView::NoEditTriggers);
         side_layout->addWidget(participants_);
         audio_status_ = new QLabel(tr("Audio output: Pending"), sidebar);
         audio_status_->setWordWrap(true);
@@ -1306,7 +1314,7 @@ public:
             break;
         case EventKind::RemoteReset:
             participants_by_sid_.clear();
-            participants_->clear();
+            participants_model_->setStringList({});
             for (auto it = tiles_.begin(); it != tiles_.end();) {
                 if (it->first == QStringLiteral("local-camera")) {
                     ++it;
@@ -1481,7 +1489,7 @@ private:
         }
         tiles_.clear();
         participants_by_sid_.clear();
-        participants_->clear();
+        participants_model_->setStringList({});
         audio_status_->setText(tr("Audio output: Pending"));
         media_status_->clear();
         devices_ready_ = false;
@@ -1508,13 +1516,15 @@ private:
     }
 
     void UpdateParticipants() {
-        participants_->clear();
+        QStringList names;
+        names.reserve(static_cast<int>(participants_by_sid_.size()));
         for (const auto& [sid, row] : participants_by_sid_) {
             auto label = row.name.isEmpty() ? sid : row.name;
             if (row.audio_tracks) label += tr("  Audio");
             if (row.video_tracks) label += tr("  Video");
-            participants_->addItem(label);
+            names.push_back(std::move(label));
         }
+        participants_model_->setStringList(names);
     }
 
     void RebuildVideoGrid() {
@@ -1538,7 +1548,8 @@ private:
     QWidget* video_container_ = nullptr;
     QGridLayout* video_grid_ = nullptr;
     QLabel* placeholder_ = nullptr;
-    QListWidget* participants_ = nullptr;
+    QListView* participants_ = nullptr;
+    QStringListModel* participants_model_ = nullptr;
     QLabel* audio_status_ = nullptr;
     QLabel* media_status_ = nullptr;
     QCheckBox* microphone_toggle_ = nullptr;

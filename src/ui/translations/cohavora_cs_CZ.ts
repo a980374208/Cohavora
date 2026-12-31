@@ -1137,6 +1137,46 @@ Vyvažuje ostrost a využití prostředků. Vybraná vrstva se mění podle veli
         <translation>Přístup pro hosty</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>Spouštění relace hosta...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>Nelze spustit relaci hosta. Zkontrolujte připojení k serveru.</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>Offline režim hosta vyžaduje URL adresu serveru LiveKit a vlastní LiveKit token, nebo se znovu připojte, až bude firemní server dostupný.</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>Aktuální uživatel: %1 (Offline host s přímým tokenem)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>Firemní server offline</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>Firemní server nebyl při přechodu do režimu hosta dostupný. Chcete-li spustit rychlou schůzku, znovu se připojte přes Přepnout účet / Přihlásit se nebo použijte Připojit se ke schůzce &gt; Rozšířené připojení LiveKit s tokenem.</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>V relaci hosta nelze měnit heslo účtu.</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>Vyžadován účet</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>V relaci hosta se můžete připojit ke schůzkám nebo spustit rychlou schůzku. Pro plánování schůzek se přihlaste účtem.</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>Historie naplánovaných schůzek vyžaduje přihlášený účet.</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ Nastavení serveru ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Pozdrav: „%2“</translation></message>
     <message><source>Audio playback test failed unexpectedly.</source><translation>Test přehrávání zvuku neočekávaně selhal.</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>Nepodařilo se spustit vlákno testu reproduktoru.</translation></message>
     <message><source>Screen Sharing Display</source><translation>Zobrazení při sdílení obrazovky</translation></message>
+    <message><source>Application Workspace Mode</source><translation>Režim pracovního prostoru aplikace</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>Vyberte mezi tradičními plánovanými/okamžitými schůzkami a stálými komunitními servery s otevřenými hlasovými kanály.</translation></message>
+    <message><source>Meeting Mode</source><translation>Režim schůzek</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>Tradiční režim schůzek: připojení přes ID schůzky, kalendář schůzek a zasedací místnost na celou obrazovku.</translation></message>
+    <message><source>Channel Mode</source><translation>Režim kanálů</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>Komunitní režim kanálů: stálé servery, otevřené hlasové kanály, textový chat a sdílení obrazovky.</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>Režim pracovního prostoru změněn na %1. Restartujte Cohavora pro přepnutí hlavního okna.</translation></message>
+    <message><source>Restart Now</source><translation>Restartovat nyní</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>Restartovat Cohavora nyní pro použití vybraného režimu pracovního prostoru.</translation></message>
     <message><source>Display Mode</source><translation>Režim zobrazení</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>Chytrý režim minimalizuje okno schůzky pouze při sdílení obrazovky, na které se nachází; při sdílení na dvou monitorech zůstane hlavní okno viditelné.</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>Chytrý (minimalizovat na sdíleném monitoru)</translation></message>
@@ -8490,7 +8539,9 @@ Pozdrav: „%2“</translation></message>
     <message><source>Send to:</source><translation>Komu:</translation></message>
     <message><source>Everyone</source><translation>Všichni</translation></message>
     <message><source>Private: %1</source><translation>Soukromě: %1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>Příjemce soukromé zprávy opustil schůzku. Přepnuto na Všichni.</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>Příjemce soukromé zprávy není dostupný. Před odesláním vyberte příjemce.</translation></message>
+    <message><source>Expanded</source><translation>Rozbaleno</translation></message>
+    <message><source>Collapsed</source><translation>Sbaleno</translation></message>
     <message><source>Export Chat History</source><translation>Exportovat historii chatu</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Soubory Markdown (*.md);;Všechny soubory (*.*)</translation></message>
     <message><source>Export Failed</source><translation>Export se nezdařil</translation></message>
@@ -9486,6 +9537,482 @@ Nedostupné bez odhadu (nikdy nevymýšleno): expozice snímače kamery, výstup
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>Povolit čtení rozvrhu a kontaktů v tomto chatu</translation></message>
     <message><source>In-Meeting</source><translation>Během schůzky</translation></message>
     <message><source>Hands raised</source><translation>Zvednuté ruce</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>Server nebyl nalezen nebo již neexistuje.</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>Kód pozvánky je neplatný nebo vypršel.</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>Nemáte oprávnění provést tuto akci na tomto serveru.</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>Kanál nebyl nalezen nebo byl smazán.</translation></message>
+    <message><source>This voice channel is full.</source><translation>Tento hlasový kanál je plný.</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>Tento uživatel nepřijímá přímé zprávy od vás.</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>Vlastník serveru nemůže server opustit.</translation></message>
+    <message><source>Member Profile</source><translation>Profil člena</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>Místní hlasitost příjmu: %1%</translation></message>
+    <message><source>Direct Message</source><translation>Přímá zpráva</translation></message>
+    <message><source>1v1 Voice</source><translation>Hlas 1 na 1</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>Zahájit hlasový hovor 1 na 1</translation></message>
+    <message><source>1v1 Video</source><translation>Video 1 na 1</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>Zahájit videohovor 1 na 1</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>Opravdu chcete opustit server „%1“? Pro opětovné připojení budete potřebovat kód pozvánky.</translation></message>
+    <message><source>Leave Server</source><translation>Opustit server</translation></message>
+    <message><source>For 15 minutes</source><translation>Na 15 minut</translation></message>
+    <message><source>For 1 hour</source><translation>Na 1 hodinu</translation></message>
+    <message><source>For 8 hours</source><translation>Na 8 hodin</translation></message>
+    <message><source>For 24 hours</source><translation>Na 24 hodin</translation></message>
+    <message><source>Until I turn it off</source><translation>Dokud to nevypnu</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>Vypnout režim Nerušit</translation></message>
+    <message><source>Unpin Message</source><translation>Odepnout zprávu</translation></message>
+    <message><source>Pin Message</source><translation>Připnout zprávu</translation></message>
+    <message><source>Copy Message Text</source><translation>Kopírovat text zprávy</translation></message>
+    <message><source>Delete Message</source><translation>Smazat zprávu</translation></message>
+    <message><source>Invite People</source><translation>Pozvat lidi</translation></message>
+    <message><source>Create New Channel</source><translation>Vytvořit nový kanál</translation></message>
+    <message><source>Create New Category</source><translation>Vytvořit novou kategorii</translation></message>
+    <message><source>Notification Settings</source><translation>Nastavení oznámení</translation></message>
+    <message><source>Privacy Settings</source><translation>Nastavení soukromí</translation></message>
+    <message><source>My Server Nickname</source><translation>Moje přezdívka na serveru</translation></message>
+    <message><source>Hide Muted Channels</source><translation>Skrýt ztlumené kanály</translation></message>
+    <message><source>Mark as Read</source><translation>Označit jako přečtené</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>Nerušit (zapnuto)</translation></message>
+    <message><source>Do Not Disturb</source><translation>Nerušit</translation></message>
+    <message><source>Collapse All Folders</source><translation>Sbalit všechny složky</translation></message>
+    <message><source>Expand All Folders</source><translation>Rozbalit všechny složky</translation></message>
+    <message><source>Copy Server Name</source><translation>Kopírovat název serveru</translation></message>
+    <message><source>Join Voice Channel</source><translation>Připojit se k hlasovému kanálu</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>Nerušit kanálu (zapnuto)</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>Nerušit kanálu</translation></message>
+    <message><source>Invite Friends</source><translation>Pozvat přátele</translation></message>
+    <message><source>Follow Channel</source><translation>Sledovat kanál</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>Sbalit tento hlasový kanál</translation></message>
+    <message><source>Collapse All Categories</source><translation>Sbalit všechny kategorie</translation></message>
+    <message><source>Locate My Channel</source><translation>Najít můj kanál</translation></message>
+    <message><source>Edit Channel</source><translation>Upravit kanál</translation></message>
+    <message><source>Copy Channel ID</source><translation>Kopírovat ID kanálu</translation></message>
+    <message><source>Delete Channel</source><translation>Smazat kanál</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>Opravdu chcete trvale smazat kanál „%1“? Tuto akci nelze vrátit zpět.</translation></message>
+    <message><source>View Profile</source><translation>Zobrazit profil</translation></message>
+    <message><source>@Mention %1</source><translation>Zmínit @%1</translation></message>
+    <message><source>User Volume</source><translation>Hlasitost uživatele</translation></message>
+    <message><source>Local receive volume for %1</source><translation>Místní hlasitost příjmu pro %1</translation></message>
+    <message><source>Mute User Locally</source><translation>Ztlumit uživatele místně</translation></message>
+    <message><source>Manage Roles</source><translation>Spravovat role</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>Odpojit z hlasového kanálu</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Herní hlasové překrytí Cohavora</translation></message>
+    <message><source>Not in Voice</source><translation>Mimo hlasový kanál</translation></message>
+    <message><source>Voice Channel</source><translation>Hlasový kanál</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Hlas Cohavora nečinný</translation></message>
+    <message><source>User Busy</source><translation>Uživatel zaneprázdněn</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>Druhá strana je právě v hovoru nebo na schůzce.</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>Druhá strana odmítla vaši pozvánku k hovoru.</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>Druhá strana včas neodpověděla.</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>Přepnout na hlasový kanál</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>Právě probíhá hovor 1 na 1 nebo pozvánka k hovoru. Ukončit současný hovor 1 na 1 a připojit se k tomuto hlasovému kanálu?</translation></message>
+    <message><source>End Call &amp; Join</source><translation>Ukončit hovor a připojit se</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>Doručená pošta (%1 nepřečtených zpráv nebo žádostí o přátelství)</translation></message>
+    <message><source>Inbox</source><translation>Doručená pošta</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>Nastavení (čeká se na restart pro přepnutí do Režimu schůzek)</translation></message>
+    <message><source>Screen Share</source><translation>Sdílení obrazovky</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>Před zahájením sdílení obrazovky se dvakrát kliknutím připojte k hlasovému kanálu.</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>Nebyly zjištěny žádné obrazovky ani okna ke sdílení.</translation></message>
+    <message><source>Copy Account ID</source><translation>Kopírovat ID účtu</translation></message>
+    <message><source>Profile...</source><translation>Profil…</translation></message>
+    <message><source>Settings...</source><translation>Nastavení…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>Boční panel AI Copilot</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>Přepnout boční panel AI Copilot</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>Navigační lišta serverů a přímých zpráv</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>Boční panel kanálů a hlasová konzole</translation></message>
+    <message><source>Channel Main Workspace</source><translation>Hlavní pracovní plocha kanálu</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>Přepnout do Režimu schůzek</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>Opustit aktuální hlasový kanál a okamžitě restartovat pro přepnutí do Režimu schůzek?</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>Opustit a restartovat</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>Jste právě připojeni k hlasovému kanálu. Opravdu chcete ukončit %1?</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>Přihlašovací relace nebyla navázána. Přihlaste se prosím znovu.</translation></message>
+    <message><source>Signed In on Another Device</source><translation>Přihlášeno na jiném zařízení</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>Váš účet byl přihlášen na jiném zařízení a tento klient byl odhlášen.</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>Heslo vašeho účtu bylo změněno. Přihlaste se prosím novým heslem.</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>Přihlašovací relace na tomto zařízení byla zrušena. Přihlaste se prosím znovu.</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora byla minimalizována do oznamovací oblasti a zůstane připojena pro hlasové kanály a oznámení.</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [Tato zpráva byla smazána]</translation></message>
+    <message><source>Today</source><translation>Dnes</translation></message>
+    <message><source>[This message was deleted]</source><translation>[Tato zpráva byla smazána]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>Pozvánka do hlasového / živého kanálu · Kliknutím se připojíte</translation></message>
+    <message><source>Join Now</source><translation>Připojit se nyní</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>Nabídka rychlých reakcí emoji</translation></message>
+    <message><source>Replying to %1: %2</source><translation>Odpověď pro %1: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>Vložit emoji</translation></message>
+    <message><source>Chat Message Input</source><translation>Pole pro zadání zprávy chatu</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>Odeslat pozvánkovou kartu aktuálního hlasového kanálu</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>Odeslat hlasovou pozvánkovou kartu</translation></message>
+    <message><source>Send Message</source><translation>Odeslat zprávu</translation></message>
+    <message><source>Cancel Reply</source><translation>Zrušit odpověď</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>Základní oprávnění k prohlížení, zprávám a hlasovému chatu</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>Úplná oprávnění správy serveru (kanály, role, moderování hlasu, připínání, pozvánky)</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>Spravovat textové kanály, připínat oznámení, mazat zprávy a vytvářet pozvánky</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>Spravovat limity/datové toky hlasových kanálů a odpojovat členy</translation></message>
+    <message><source>Friend Request</source><translation>Žádost o přátelství</translation></message>
+    <message><source>Create Channel</source><translation>Vytvořit kanál</translation></message>
+    <message><source>Channel Type</source><translation>Typ kanálu</translation></message>
+    <message><source># Text Channel</source><translation># Textový kanál</translation></message>
+    <message><source>Channel Name</source><translation>Název kanálu</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>např. obecné / hlas-tým</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>Téma kanálu (volitelné)</translation></message>
+    <message><source>Channel Topic</source><translation>Téma kanálu</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>Limit uživatelů (0 = bez omezení)</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>Limit uživatelů hlasového kanálu</translation></message>
+    <message><source>Audio Bitrate</source><translation>Datový tok zvuku</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>Datový tok zvuku hlasového kanálu</translation></message>
+    <message><source>Please enter a channel name.</source><translation>Zadejte název kanálu.</translation></message>
+    <message><source>Failed to save changes</source><translation>Změny se nepodařilo uložit</translation></message>
+    <message><source>Failed to create channel</source><translation>Kanál se nepodařilo vytvořit</translation></message>
+    <message><source>Server</source><translation>Server</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>Pozvat přátele do „%1“</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>Pozvat přátele do „%1 · %2“</translation></message>
+    <message><source>Server Invite Code</source><translation>Kód pozvánky serveru</translation></message>
+    <message><source>Copy Invite Code</source><translation>Kopírovat kód pozvánky</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>Rychle pozvat přátele přes DM</translation></message>
+    <message><source>Invitable Friends List</source><translation>Seznam přátel k pozvání</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>Pozval(a) vás na server „%1“. Kód pozvánky: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>Nastavení serveru · %1</translation></message>
+    <message><source>View Roles</source><translation>Zobrazit role</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>Potlačit upozornění @everyone a hromadná oznámení</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>Povolit přímé zprávy od členů serveru</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>Seznam rolí a oprávnění serveru</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>Vyberte obrazovku nebo okno ke sdílení</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>Zachytit obrazovku nebo okno aplikace:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>Zdroj zachycení sdílení obrazovky</translation></message>
+    <message><source>Display</source><translation>Obrazovka</translation></message>
+    <message><source>Share Resolution</source><translation>Rozlišení sdílení</translation></message>
+    <message><source>Frame Rate</source><translation>Snímková frekvence</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>Sdílet také zvuk systému/hry (automaticky vyloučí hlas Cohavora)</translation></message>
+    <message><source>System Audio Output Device</source><translation>Výstupní zařízení systémového zvuku</translation></message>
+    <message><source>System Default Output Device</source><translation>Výchozí systémové výstupní zařízení</translation></message>
+    <message><source>Stop Current Share</source><translation>Zastavit aktuální sdílení</translation></message>
+    <message><source>Start Screen Share</source><translation>Spustit sdílení obrazovky</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>Oznámení doručené pošty</translation></message>
+    <message><source>Sent you a friend request</source><translation>Poslal(a) vám žádost o přátelství</translation></message>
+    <message><source>Sent a new direct message</source><translation>Poslal(a) novou přímou zprávu</translation></message>
+    <message><source>Inbox (%1)</source><translation>Doručená pošta (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>Vše vyřízeno! Žádné nepřečtené přímé zprávy ani čekající žádosti o přátelství.</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>Seznam nepřečtených přímých zpráv a čekajících žádostí o přátelství</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>Nastavit klávesovou zkratku Stisknout a mluvit (PTT)</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>Stiskněte libovolnou klávesu nebo boční tlačítko myši (např. V, F4, Myš 4):</translation></message>
+    <message><source>Save Hotkey</source><translation>Uložit zkratku</translation></message>
+    <message><source>Mouse 4</source><translation>Myš 4</translation></message>
+    <message><source>Mouse 5</source><translation>Myš 5</translation></message>
+    <message><source>Mouse 3</source><translation>Myš 3</translation></message>
+    <message><source>Speaking...</source><translation>Mluví…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>Stisknout a mluvit (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>Hlasová aktivita</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>Udělte oprávnění Monitorování vstupu v Nastavení systému &gt; Soukromí a zabezpečení pro globální Stisknout a mluvit.</translation></message>
+    <message><source>Connecting</source><translation>Připojování</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · Vlastní server  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · Vlastní server  Nečinný</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>Kvalita živého RTC připojení</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>Kvalita živého RTC připojení</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>Kanál: %1
+Doba odezvy (RTT): %2 ms
+Ztráta odchozí: %3%   Ztráta příchozí: %4%
+Kodek: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>Momentálně nečinný (žádné aktivní audio/video připojení).
+Dvakrát klikněte na libovolný hlasový kanál pro okamžité připojení k uzlu LiveKit.</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>Tříúrovňová konzole hlasu a zařízení</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>Zobrazit latenci uzlu RTC, ztrátu paketů a podrobnosti kodeku</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>Podrobnosti uzlu RTC a latence</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>Přepnout potlačení šumu pomocí AI</translation></message>
+    <message><source>AI Noise Suppression</source><translation>Potlačení šumu AI</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>Průhledné herní překrytí zatím není ve Waylandu podporováno</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>Průhledné herní překrytí není v tomto zobrazovacím prostředí podporováno</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>Přepnout herní překrytí mluvčích (podporuje okenní a bezrámečkovou celou obrazovku)</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>Přepnout herní překrytí mluvčích</translation></message>
+    <message><source>Game Overlay Window</source><translation>Okno herního překrytí</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>Monitor zdrojů a telemetrie zvuku/videa</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>Monitor zdrojů a telemetrie</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>Vrátit se do hlasového kanálu a scény sdílení obrazovky</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>Vrátit se na scénu aktivního hlasového kanálu</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>Odpojit hlasový kanál</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>Zapnout nebo vypnout kameru</translation></message>
+    <message><source>Toggle Camera</source><translation>Přepnout kameru</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>Spustit nebo zastavit místní záznam hlasu</translation></message>
+    <message><source>Toggle Local Recording</source><translation>Přepnout místní záznam</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>Nastavení sdílení obrazovky a zvuku procesů</translation></message>
+    <message><source>Screen Share Settings</source><translation>Nastavení sdílení obrazovky</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>Kliknutím přepnete Hlasová aktivita / Stisknout a mluvit; pravým kliknutím změníte zkratku</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>Přepnout režim hlasového vstupu</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>Změnit zkratku Stisknout a mluvit</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>Otevřít nastavení zvuku a zařízení</translation></message>
+    <message><source>Audio Settings</source><translation>Nastavení zvuku</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>Ztlumit / zrušit ztlumení mikrofonu</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>Přepnout ztlumení mikrofonu</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>Ztlumit poslech zvuku (zároveň ztlumí mikrofon)</translation></message>
+    <message><source>Toggle Deafen</source><translation>Přepnout ztlumení poslechu</translation></message>
+    <message><source>Choose Server Template</source><translation>Vyberte šablonu serveru</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>Server je váš stálý prostor, kam můžete s přáteli kdykoli přijít na hlasový chat, sdílení obrazovky a zprávy.</translation></message>
+    <message><source>Create from Scratch</source><translation>Vytvořit od nuly</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>Nebo vyberte přednastavenou šablonu</translation></message>
+    <message><source>Gaming with Friends</source><translation>Hraní s přáteli</translation></message>
+    <message><source>Clan / Guild</source><translation>Klan / Gilda</translation></message>
+    <message><source>Grow a Community</source><translation>Budování komunity</translation></message>
+    <message><source>Fan Club</source><translation>Fanklub</translation></message>
+    <message><source>Study Hub</source><translation>Studijní centrum</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>Máte kód pozvánky nebo ID serveru? Připojte se přímo ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>Připojit se k existujícímu serveru pomocí kódu pozvánky nebo ID</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>Náhled kanálů a rolí vybrané šablony serveru</translation></message>
+    <message><source>Next</source><translation>Další</translation></message>
+    <message><source>Choose This Server Template</source><translation>Vybrat tuto šablonu serveru</translation></message>
+    <message><source>Server Name</source><translation>Název serveru</translation></message>
+    <message><source>Node Label (Optional)</source><translation>Popisek uzlu (volitelné)</translation></message>
+    <message><source>Self-Hosted Node</source><translation>Vlastní uzel</translation></message>
+    <message><source>Server Node Label</source><translation>Popisek uzlu serveru</translation></message>
+    <message><source>← Back to Templates</source><translation>← Zpět k šablonám</translation></message>
+    <message><source>Back to Templates</source><translation>Zpět k šablonám</translation></message>
+    <message><source>Create Now</source><translation>Vytvořit nyní</translation></message>
+    <message><source>Create Server Now</source><translation>Vytvořit server nyní</translation></message>
+    <message><source>Join Existing Server</source><translation>Připojit se k existujícímu serveru</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>Zadejte kód pozvánky nebo ID serveru sdílené přítelem:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>Kód pozvánky nebo ID serveru</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>např. INV-893201 nebo ID serveru</translation></message>
+    <message><source>Join Server</source><translation>Připojit se k serveru</translation></message>
+    <message><source>Confirm Join Server</source><translation>Potvrdit připojení k serveru</translation></message>
+    <message><source>Template Channels</source><translation>Kanály šablony</translation></message>
+    <message><source>Template Roles</source><translation>Role šablony</translation></message>
+    <message><source>Customize Your Server</source><translation>Přizpůsobte si server</translation></message>
+    <message><source>Create Server from "%1"</source><translation>Vytvořit server ze šablony „%1“</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>Inicializuje %1 textových kanálů, %2 hlasových kanálů a kompletní oprávnění rolí.</translation></message>
+    <message><source>%1 Server</source><translation>Server %1</translation></message>
+    <message><source>%1's %2</source><translation>%2 uživatele %1</translation></message>
+    <message><source>Please enter a server name.</source><translation>Zadejte název serveru.</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>Server se nepodařilo vytvořit. Zkuste to prosím později.</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>Zadejte kód pozvánky nebo ID serveru.</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>Kód pozvánky je neplatný nebo vypršel.</translation></message>
+    <message><source>All</source><translation>Vše</translation></message>
+    <message><source>Close Friends</source><translation>Blízcí přátelé</translation></message>
+    <message><source>Official</source><translation>Oficiální</translation></message>
+    <message><source>Click to start direct message</source><translation>Kliknutím zahájíte přímou zprávu</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>Boční panel filtrů přátel a přímých zpráv</translation></message>
+    <message><source>Friends</source><translation>Přátelé</translation></message>
+    <message><source>Add Friend</source><translation>Přidat přítele</translation></message>
+    <message><source>Direct Messages</source><translation>Přímé zprávy</translation></message>
+    <message><source>Start New Direct Message</source><translation>Zahájit novou přímou zprávu</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>Rychlý přepínač (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>Seznam filtrů kategorií přátel</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>Seznam konverzací přímých zpráv</translation></message>
+    <message><source>Message</source><translation>Zpráva</translation></message>
+    <message><source>Voice</source><translation>Hlas</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>Všechny přímé zprávy a hovory od tohoto uživatele jsou zablokovány</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>Odeslat pozvánku do hlasového kanálu</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>Pro odeslání pozvánkové karty se nejprve připojte k hlasovému kanálu serveru.</translation></message>
+    <message><source>Online Friends (%1)</source><translation>Přátelé online (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>Blízcí přátelé (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>Všichni přátelé (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>Žádosti o přátelství (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>Blokovaní (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>Vaše ID účtu: %1#%2 (Přátelé mohou zadat váš účet nebo ID uživatele a přidat vás)</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>Napsat %1 — Enter pro odeslání…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>Pozvat do aktivního hlasového kanálu</translation></message>
+    <message><source>Remove Close Friend</source><translation>Odebrat z blízkých přátel</translation></message>
+    <message><source>Mark as Close Friend</source><translation>Označit jako blízkého přítele</translation></message>
+    <message><source>Block User</source><translation>Blokovat uživatele</translation></message>
+    <message><source>Remove Friend</source><translation>Odebrat přítele</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>Opravdu chcete odebrat přítele „%1“?</translation></message>
+    <message><source>Remove</source><translation>Odebrat</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>Pozvat do hlasového kanálu</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>Momentálně nejste v žádném hlasovém kanálu. Před pozváním přátel se dvakrát kliknutím připojte k hlasovému kanálu.</translation></message>
+    <message><source>Searching for user...</source><translation>Vyhledávání uživatele…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>Nebyl nalezen žádný odpovídající uživatel. Zkontrolujte účet nebo ID uživatele.</translation></message>
+    <message><source>Failed to send friend request.</source><translation>Žádost o přátelství se nepodařilo odeslat.</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>Nyní jste přátelé s „%1“!</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>Žádost o přátelství odeslána uživateli „%1“.</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>Pracovní plocha přátel a přímých zpráv</translation></message>
+    <message><source>Search friends by name or account...</source><translation>Hledat přátele podle jména nebo účtu…</translation></message>
+    <message><source>Search Friends</source><translation>Hledat přátele</translation></message>
+    <message><source>Friends Directory List</source><translation>Seznam přátel</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>Zadejte účet nebo ID uživatele (např. 10001)</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>Zadejte účet nebo ID uživatele přítele</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>Ověřovací pozdrav (volitelné)</translation></message>
+    <message><source>Friend Request Greeting</source><translation>Pozdrav k žádosti o přátelství</translation></message>
+    <message><source>Send Friend Request</source><translation>Odeslat žádost o přátelství</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>Seznam čekajících žádostí o přátelství</translation></message>
+    <message><source>Blocked Users List</source><translation>Seznam blokovaných uživatelů</translation></message>
+    <message><source> Voice Call</source><translation> Hlasový hovor</translation></message>
+    <message><source> Video Call</source><translation> Videohovor</translation></message>
+    <message><source>Direct Message History</source><translation>Historie přímých zpráv</translation></message>
+    <message><source>No new messages</source><translation>Žádné nové zprávy</translation></message>
+    <message><source>LIVE</source><translation>ŽIVĚ</translation></message>
+    <message><source>Muted Locally</source><translation>Místně ztlumeno</translation></message>
+    <message><source>ID Copied</source><translation>ID zkopírováno</translation></message>
+    <message><source>No Server Selected</source><translation>Není vybrán žádný server</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>Boční panel stromu kanálů serveru</translation></message>
+    <message><source>Server Menu</source><translation>Nabídka serveru</translation></message>
+    <message><source>Click to copy server ID</source><translation>Kliknutím zkopírujete ID serveru</translation></message>
+    <message><source>Copy Server ID</source><translation>Kopírovat ID serveru</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>Strom textových a hlasových kanálů</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · Kliknutím rozbalíte/sbalíte členy · Dvojklikem se připojíte k hlasu</translation></message>
+    <message><source>Text Channels</source><translation>Textové kanály</translation></message>
+    <message><source>Voice Channels</source><translation>Hlasové kanály</translation></message>
+    <message><source>Online - %1</source><translation>Online - %1</translation></message>
+    <message><source>Offline - %1</source><translation>Offline - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>V hlasovém kanálu</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>Seznam online a offline členů serveru</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> Pozvat přátele / Sestavit tým  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>Pozvat přátele na server</translation></message>
+    <message><source>Server Members List</source><translation>Seznam členů serveru</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>Přímé zprávy a přátelé</translation></message>
+    <message><source>Create or Join Server</source><translation>Vytvořit nebo se připojit k serveru</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1 (Nerušit)</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · Kliknutím přepnete online stav a nabídku účtu</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>Navigační lišta přátel a serverů</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>Přístup k přátelům a seznam serverů</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>Aktuální stav uživatele a nabídka účtu</translation></message>
+    <message><source>Friend</source><translation>Přítel</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · Hlasový kanál</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>Hledat přátele, přímé zprávy, textové kanály, hlasové kanály nebo servery</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>Pište pro vyhledání přátel, DM, textových/hlasových kanálů nebo serverů…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>Výsledky hledání rychlého přepínače</translation></message>
+    <message><source>Text Channel</source><translation>Textový kanál</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>Napsat do #%1 — Enter pro odeslání (Shift+Enter nový řádek)…</translation></message>
+    <message><source>%1 results</source><translation>Výsledků: %1</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>Připnuté zprávy kanálu</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 Připnuté zprávy</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>Seznam připnutých zpráv kanálu</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>Připnuté zprávy (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>Pracovní plocha textového kanálu</translation></message>
+    <message><source> Invite</source><translation> Pozvat</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>Pozvat přátele do kanálu</translation></message>
+    <message><source>Search messages in this channel...</source><translation>Hledat zprávy v tomto kanálu…</translation></message>
+    <message><source>Search Channel Messages</source><translation>Hledat zprávy kanálu</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>Zavřít vyhledávací lištu kanálu</translation></message>
+    <message><source>Text Channel Messages</source><translation>Zprávy textového kanálu</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>Rychlé nastavení Nerušit kanálu</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>Nabídka Nerušit kanálu</translation></message>
+    <message><source>View Pinned Messages</source><translation>Zobrazit připnuté zprávy</translation></message>
+    <message><source>Pinned Messages</source><translation>Připnuté zprávy</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>Zobrazit nebo skrýt seznam členů</translation></message>
+    <message><source>Toggle Member Roster</source><translation>Přepnout seznam členů</translation></message>
+    <message><source>Toggle Channel Search</source><translation>Přepnout vyhledávání v kanálu</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>Dvojité karty čistě hlasové scény</translation></message>
+    <message><source>Waiting for Members</source><translation>Čekání na členy</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>Pozvěte přátele do týmu nebo sdílejte obrazovku v HD</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # Zpět do textového kanálu</translation></message>
+    <message><source>HD Share</source><translation>HD sdílení</translation></message>
+    <message><source>Camera Video</source><translation>Video z kamery</translation></message>
+    <message><source>Original · High FPS</source><translation>Originál · Vysoké FPS</translation></message>
+    <message><source>HD Video</source><translation>HD video</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 Všichni členové (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>Chat hlasového kanálu</translation></message>
+    <message><source>Message this voice channel...</source><translation>Napsat do tohoto hlasového kanálu…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>Pracovní plocha hlasového kanálu a sdílení obrazovky</translation></message>
+    <message><source>Free Mode</source><translation>Volný režim</translation></message>
+    <message><source>Share Focus</source><translation>Zaměřit sdílení</translation></message>
+    <message><source>Share Focus Mode</source><translation>Režim zaměření sdílení</translation></message>
+    <message><source>Grid View Mode</source><translation>Režim mřížky</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>Spustit nebo zastavit sdílení obrazovky</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>Rychlé tlačítko sdílení obrazovky</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>Zobrazit nebo skrýt textový chat hlasového kanálu</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>Přepnout chat hlasového kanálu</translation></message>
+    <message><source>App Audio</source><translation>Zvuk aplikace</translation></message>
+    <message><source>Stream Receive Volume</source><translation>Hlasitost příjmu přenosu</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>Karty členů hlasové scény</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>Panel všech členů hlasového kanálu</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>Vrátit se do posledního textového kanálu (zůstanete v hlasovém kanálu)</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>Vrátit se do posledního textového kanálu</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>Přepnout panel všech aktivních hlasových členů</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>Sbalit chat hlasového kanálu</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>Zavřít chat hlasového kanálu</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>Vyhrazený chat v reálném čase pro tento hlasový kanál — sdílejte odkazy bez přerušení hovoru.</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>Zprávy chatu hlasového kanálu</translation></message>
+    <message><source>Mouse Button</source><translation>Tlačítko myši</translation></message>
+    <message><source>Push to Talk</source><translation>Stisknout a mluvit</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>Nastavení (čeká se na restart pro přepnutí do Režimu kanálů)</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>Přepnout do Režimu kanálů</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>Opustit aktuální schůzku a okamžitě restartovat pro přepnutí do Režimu kanálů?</translation></message>
+    <message><source>Edit Category</source><translation>Upravit kategorii</translation></message>
+    <message><source>Type</source><translation>Typ</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 Hlasový kanál</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 Kategorie kanálu</translation></message>
+    <message><source>Category Name</source><translation>Název kategorie</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>např. Herní tým / Oznámení</translation></message>
+    <message><source>Create Category</source><translation>Vytvořit kategorii</translation></message>
+    <message><source>Please enter a category name.</source><translation>Zadejte název kategorie.</translation></message>
+    <message><source>Failed to create</source><translation>Vytvoření se nezdařilo</translation></message>
+    <message><source>Server Display Nickname</source><translation>Zobrazovaná přezdívka na serveru</translation></message>
+    <message><source>Server Nickname</source><translation>Přezdívka na serveru</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>Zadejte přezdívku pro tento server</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>Tato přezdívka platí pouze na tomto serveru. Ponechte prázdné a uložte pro obnovení výchozí přezdívky profilu.</translation></message>
+    <message><source>Failed to save nickname</source><translation>Uložení přezdívky se nezdařilo</translation></message>
+    <message><source>Delete "%1"</source><translation>Smazat „%1“</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ Opravdu chcete smazat %1? Veškerý existující obsah bude trvale ztracen a nelze jej vrátit zpět!</translation></message>
+    <message><source>Enter Server Name</source><translation>Zadejte název serveru</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>Pro potvrzení smazání napište „%1“</translation></message>
+    <message><source>Delete Server</source><translation>Smazat server</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>Smazání serveru se nezdařilo. Ujistěte se, že je server aktuální, a zkuste to znovu.</translation></message>
+    <message><source>Untitled Server</source><translation>Nepojmenovaný server</translation></message>
+    <message><source>Private Server</source><translation>Soukromý server</translation></message>
+    <message><source>%1 Online</source><translation>%1 online</translation></message>
+    <message><source>Text</source><translation>Text</translation></message>
+    <message><source>Category</source><translation>Kategorie</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>Limit %1 · %2 kbps</translation></message>
+    <message><source>Unlimited</source><translation>Bez omezení</translation></message>
+    <message><source>Channel category group</source><translation>Skupina kategorií kanálů</translation></message>
+    <message><source>No channel topic yet</source><translation>Zatím žádné téma kanálu</translation></message>
+    <message><source>Kick</source><translation>Odebrat</translation></message>
+    <message><source>Roles</source><translation>Role</translation></message>
+    <message><source>Owner</source><translation>Vlastník</translation></message>
+    <message><source>In Voice · %1</source><translation>V hlasu · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>Online · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>Offline · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>Role a oprávnění</translation></message>
+    <message><source>Management</source><translation>Správa</translation></message>
+    <message><source>Channels</source><translation>Kanály</translation></message>
+    <message><source>User Management</source><translation>Správa uživatelů</translation></message>
+    <message><source>Members</source><translation>Členové</translation></message>
+    <message><source>Invites</source><translation>Pozvánky</translation></message>
+    <message><source>Personal Preferences</source><translation>Osobní předvolby</translation></message>
+    <message><source>Server Settings Navigation</source><translation>Navigace nastavení serveru</translation></message>
+    <message><source>Server Overview</source><translation>Přehled serveru</translation></message>
+    <message><source>Server Basic Info</source><translation>Základní informace o serveru</translation></message>
+    <message><source>Server Icon Text</source><translation>Text ikony serveru</translation></message>
+    <message><source>1–2 characters</source><translation>1–2 znaky</translation></message>
+    <message><source>Server Icon</source><translation>Ikona serveru</translation></message>
+    <message><source>Server Description</source><translation>Popis serveru</translation></message>
+    <message><source>Briefly describe your server</source><translation>Stručně popište svůj server</translation></message>
+    <message><source>Edit Server Info</source><translation>Upravit informace o serveru</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>Přechodová barva karty serveru</translation></message>
+    <message><source>Card Color %1</source><translation>Barva karty %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>Region a ID serveru</translation></message>
+    <message><source>Server Region</source><translation>Region serveru</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>Jižní Čína (Šen-čen)</translation></message>
+    <message><source>East China (Shanghai)</source><translation>Východní Čína (Šanghaj)</translation></message>
+    <message><source>North China (Beijing)</source><translation>Severní Čína (Peking)</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>Jihozápadní Čína (Čcheng-tu)</translation></message>
+    <message><source>Hong Kong, China</source><translation>Hongkong, Čína</translation></message>
+    <message><source>Singapore</source><translation>Singapur</translation></message>
+    <message><source>Server ID</source><translation>ID serveru</translation></message>
+    <message><source>Copy ID</source><translation>Kopírovat ID</translation></message>
+    <message><source>+ Create Category</source><translation>+ Vytvořit kategorii</translation></message>
+    <message><source>+ Create Channel</source><translation>+ Vytvořit kanál</translation></message>
+    <message><source>Channel Management List</source><translation>Seznam správy kanálů</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>Opravdu chcete trvale smazat „%1“? Tuto akci nelze vrátit zpět.</translation></message>
+    <message><source>Confirm Delete</source><translation>Potvrdit smazání</translation></message>
+    <message><source>Search Server Members</source><translation>Hledat členy serveru</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>Hledat členy podle jména nebo ID uživatele…</translation></message>
+    <message><source>Server Member Management List</source><translation>Seznam správy členů serveru</translation></message>
+    <message><source>Remove from Server</source><translation>Odebrat ze serveru</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>Opravdu chcete odebrat „%1“ z tohoto serveru?</translation></message>
+    <message><source>Confirm Remove</source><translation>Potvrdit odebrání</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>Sdílejte níže uvedený kód pozvánky nebo 8místné ID serveru, aby se přátelé mohli přímo připojit.</translation></message>
+    <message><source>Generate New Invite Code</source><translation>Vygenerovat nový kód pozvánky</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>Nerušit serveru</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>Doba trvání Nerušit serveru</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>Skrýt ztlumené kanály v seznamu kanálů</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>Ponechte prázdné pro použití výchozí přezdívky</translation></message>
+    <message><source>Save Nickname</source><translation>Uložit přezdívku</translation></message>
+    <message><source>No description yet</source><translation>Zatím bez popisu</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>Název serveru nesmí být prázdný.</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>Aktualizace informací o serveru se nezdařila. Zkontrolujte, zda je server aktuální.</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>Uložení barvy karty se nezdařilo. Zkontrolujte, zda je server aktuální.</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>Uložení regionu serveru se nezdařilo. Zkontrolujte, zda je server aktuální.</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

@@ -11,6 +11,8 @@
 
 #include <vector>
 
+class QMenu;
+
 namespace MeetingUI {
 
 class PollItemDelegate final : public QStyledItemDelegate {
@@ -18,6 +20,7 @@ class PollItemDelegate final : public QStyledItemDelegate {
 public:
     explicit PollItemDelegate(QObject *parent = nullptr);
     ~PollItemDelegate() override = default;
+    void populateActions(QMenu &menu, const QModelIndex &footer, const QPoint &globalPos);
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
     void paint(
@@ -65,6 +68,8 @@ private:
     };
 
     int effectiveWidth(const QStyleOptionViewItem &option) const;
+    std::vector<FooterButton> footerActions(const QModelIndex &index) const;
+    void invokeAction(FooterButtonKind kind, const QString &pollId, const QPoint &globalPos);
     QFont fixedFont(const QFont &base, int px, bool bold = false) const;
     std::vector<FooterButton> computeFooterButtons(
         const QRect &cardRect,

@@ -65,6 +65,8 @@ private:
 class TelemetryStallWidget final : public QWidget {
 public:
     explicit TelemetryStallWidget(QWidget *parent=nullptr);
+    [[nodiscard]] std::size_t peakConcurrentBindings() const noexcept { return peakConcurrent_; }
+    [[nodiscard]] std::uint64_t peakTimeUs() const noexcept { return peakTimeUs_; }
     void SetFrame(TimelineFramePtr timeline,TelemetryClock::time_point begin,
         TelemetryClock::time_point end,TelemetryClock::time_point origin);
 protected:

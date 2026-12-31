@@ -26,6 +26,7 @@
 #include "src/core/room.h"
 #include "src/core/session_shutdown_service.h"
 #include "src/e2ee/meeting_encryption.h"
+#include "src/media/camera_source_manager.h"
 #include "src/media/uplink_noise_suppressor.h"
 #include "src/net/account_credentials_policy.h"
 #include "src/telemetry/diagnostic_pipeline.h"
@@ -648,29 +649,9 @@ SettingsDialog::SettingsDialog(
 	connectPreferenceControls();
 	connectDeviceControllers();
 	applyVideoEncoderCapabilities(livekit::GetVideoEncoderCapabilities());
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-	livekit::detail::RequestLinuxVideoEncoderCapabilityRefresh();
-	{
-#else
-	if (!_videoEncoderCapabilitiesReady) {
-#endif
-		auto *capabilityTimer = new QTimer(this);
-		capabilityTimer->setInterval(200);
-		connect(capabilityTimer, &QTimer::timeout, this, [this, capabilityTimer] {
-			if (_closed) { capabilityTimer->stop(); return; }
-			const auto capabilities = livekit::GetVideoEncoderCapabilities();
-#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
-			if (!capabilities.ready && !capabilities.probing)
-				livekit::detail::RequestLinuxVideoEncoderCapabilityRefresh();
-			if (_videoEncoderCapabilities && capabilities.revision <= _videoEncoderCapabilities->revision) return;
-#else
-			if (!capabilities.ready) return;
-			capabilityTimer->stop();
-#endif
-			applyVideoEncoderCapabilities(capabilities);
-		});
-		capabilityTimer->start();
-	}
+	_capabilityTimer = new QTimer(this);
+	_capabilityTimer->setInterval(200);
+	connect(_capabilityTimer, &QTimer::timeout, this, &SettingsDialog::refreshEncoderCapabilitiesIfVisible);
 
 	connect(
 		&_session,
@@ -877,6 +858,7 @@ void SettingsDialog::closeEvent(QCloseEvent *event) {
 
 void SettingsDialog::cancelDeviceDiscovery() {
 	_closed = true;
+	if (_capabilityTimer) _capabilityTimer->stop();
 	if (_cameraCallbacks) _cameraCallbacks->Revoke();
 	_cameraRequest.reset();
 }
@@ -885,12 +867,42 @@ void SettingsDialog::changeEvent(QEvent *event) {
 	Window::AppDialog::changeEvent(event);
 }
 
+void SettingsDialog::refreshEncoderCapabilitiesIfVisible() {
+	if (!_capabilityTimer) return;
+	if (_closed || !isVisible()) {
+		_capabilityTimer->stop();
+		return;
+	}
+#if !defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+	if (_videoEncoderCapabilitiesReady) {
+		_capabilityTimer->stop();
+		return;
+	}
+#endif
+	if (!_capabilityTimer->isActive()) _capabilityTimer->start();
+	const auto capabilities = livekit::GetVideoEncoderCapabilities();
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+	if (!capabilities.ready && !capabilities.probing)
+		livekit::detail::RequestLinuxVideoEncoderCapabilityRefresh();
+	if (_videoEncoderCapabilities && capabilities.revision <= _videoEncoderCapabilities->revision) return;
+#else
+	if (!capabilities.ready) return;
+	_capabilityTimer->stop();
+#endif
+	applyVideoEncoderCapabilities(capabilities);
+}
+
 void SettingsDialog::showEvent(QShowEvent *event) {
 	syncMinimumDialogSize();
 	Window::AppDialog::showEvent(event);
+#if defined(COHAVORA_HAS_LINUX_HW_ENCODERS)
+	if (!_closed) livekit::detail::RequestLinuxVideoEncoderCapabilityRefresh();
+#endif
+	refreshEncoderCapabilitiesIfVisible();
 }
 
 void SettingsDialog::hideEvent(QHideEvent *event) {
+	if (_capabilityTimer) _capabilityTimer->stop();
 	Window::AppDialog::hideEvent(event);
 }
 
@@ -1266,7 +1278,7 @@ void SettingsDialog::filterNavigation(const QString &query) {
 				}
 				if (!matched) {
 					for (const auto *chk : page->findChildren<QAbstractButton *>()) {
-						if (chk->text().toLower().contains(needle)) { matched = true; break; }
+						if (!chk->isHidden() && chk->text().toLower().contains(needle)) { matched = true; break; }
 					}
 				}
 			}
@@ -1330,7 +1342,64 @@ void SettingsDialog::refreshDialogThemeVisuals() {
 	if (_navigation && _navigation->viewport()) {
 		_navigation->viewport()->update();
 	}
+	syncWorkspaceModeControls();
 	update();
+}
+
+void SettingsDialog::syncWorkspaceModeControls() {
+	const auto configuredMode = _session.configuredWorkspaceMode();
+	const bool channelSelected = (configuredMode == OpenMeeting::WorkspaceMode::Channel);
+
+	const auto applyModeButtonStyle = [](QPushButton *btn, bool selected, AppTheme::Icon iconKind) {
+		if (!btn) return;
+		const QSignalBlocker blocker(btn);
+		btn->setChecked(selected);
+		Style::setControlRole(*btn,
+			selected ? Style::ControlRole::Primary : Style::ControlRole::Secondary);
+		btn->setIcon(AppTheme::icon(
+			iconKind,
+			selected ? AppTheme::ColorRole::OnAccent : AppTheme::ColorRole::TextSecondary));
+		if (auto *st = btn->style()) {
+			st->unpolish(btn);
+			st->polish(btn);
+		}
+		btn->update();
+	};
+
+	applyModeButtonStyle(_workspaceMeetingModeBtn, !channelSelected, AppTheme::Icon::Video);
+	applyModeButtonStyle(_workspaceChannelModeBtn, channelSelected, AppTheme::Icon::Server);
+
+	if (!_workspaceModeRestartBanner) {
+		return;
+	}
+	const bool restartPending = _session.isWorkspaceModeRestartPending();
+	if (!restartPending) {
+		if (!_workspaceModeRestartBanner->isHidden()) {
+			_workspaceModeRestartBanner->hide();
+		}
+		return;
+	}
+
+	const QString targetName = channelSelected
+		? QCoreApplication::translate("MeetingUI", "Channel Mode")
+		: QCoreApplication::translate("MeetingUI", "Meeting Mode");
+	const QString bannerText = QCoreApplication::translate(
+		"MeetingUI",
+		"Workspace mode changed to %1. Restart Cohavora to switch the main window shell.")
+		.arg(targetName);
+	if (_workspaceModeRestartLabel && _workspaceModeRestartLabel->text() != bannerText) {
+		_workspaceModeRestartLabel->setText(bannerText);
+	}
+	if (_workspaceModeRestartBtn) {
+		const QString btnText = QCoreApplication::translate("MeetingUI", "Restart Now");
+		if (_workspaceModeRestartBtn->text() != btnText) {
+			_workspaceModeRestartBtn->setText(btnText);
+			_workspaceModeRestartBtn->setAccessibleName(btnText);
+		}
+	}
+	if (_workspaceModeRestartBanner->isHidden()) {
+		_workspaceModeRestartBanner->show();
+	}
 }
 
 QWidget *SettingsDialog::buildGeneralPage() {
@@ -2044,104 +2113,117 @@ QWidget *SettingsDialog::buildGeneralPage() {
 	meetingBody->addLayout(makeTitleWithHintRow(_continuousStatsSampling, continuousStatsHintIcon));
 	layout->addWidget(meetingCard);
 
-	QVBoxLayout *shareBody = nullptr;
-	auto *shareCard = makeSettingsCard(
-		QCoreApplication::translate("MeetingUI", "Screen Sharing Display"),
-		content, &shareBody);
-	bindCardTitle(shareCard, QT_TRANSLATE_NOOP("MeetingUI", "Screen Sharing Display"));
+	// Card 4 (bottom of General): Application Workspace Mode (Meeting Mode vs Channel Mode / Oopz)
+	QVBoxLayout *workspaceModeBody = nullptr;
+	auto *workspaceModeCard = makeSettingsCard(
+		QCoreApplication::translate("MeetingUI", "Application Workspace Mode"),
+		content,
+		&workspaceModeBody);
+	bindCardTitle(workspaceModeCard, QT_TRANSLATE_NOOP("MeetingUI", "Application Workspace Mode"));
 
-	auto *shareModeLabel = makeSectionTitle(
-		QCoreApplication::translate("MeetingUI", "Display Mode"), shareCard);
-	bindTranslatedText(shareModeLabel, QT_TRANSLATE_NOOP("MeetingUI", "Display Mode"));
-	const auto shareModeHintText = QCoreApplication::translate("MeetingUI",
-		"Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.");
-	auto *shareModeHint = makeHintIcon(shareModeLabel->text(), shareModeHintText, shareCard);
-	shareModeHint->setObjectName(QStringLiteral("settingsScreenShareModeHintIcon"));
-	shareBody->addLayout(makeTitleWithHintRow(shareModeLabel, shareModeHint));
+	_workspaceModeDescLabel = new QLabel(
+		QCoreApplication::translate(
+			"MeetingUI",
+			"Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels."),
+		workspaceModeCard);
+	_workspaceModeDescLabel->setObjectName(QStringLiteral("settingsWorkspaceModeDescLabel"));
+	_workspaceModeDescLabel->setWordWrap(true);
+	Style::setTypographyRole(*_workspaceModeDescLabel, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_workspaceModeDescLabel, Style::SemanticState::Muted);
+	workspaceModeBody->addWidget(_workspaceModeDescLabel);
 
-	_screenSharePresentationMode = createAccessibleComboBox(shareCard);
-	_screenSharePresentationMode->setObjectName(QStringLiteral("settingsScreenSharePresentationMode"));
-	_screenSharePresentationMode->setAccessibleName(shareModeLabel->text());
-	_screenSharePresentationMode->setAccessibleDescription(shareModeHintText);
-	_screenSharePresentationMode->addItem(
-		QCoreApplication::translate("MeetingUI", "Smart (Minimize on Shared Monitor)"),
-		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::SmartMultiMonitor));
-	_screenSharePresentationMode->addItem(
-		QCoreApplication::translate("MeetingUI", "Always Minimize & Float Controls"),
-		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::AlwaysFloating));
-	_screenSharePresentationMode->addItem(
-		QCoreApplication::translate("MeetingUI", "Keep Main Window"),
-		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::KeepMainWindow));
-	shareModeLabel->setBuddy(_screenSharePresentationMode);
-	shareBody->addWidget(_screenSharePresentationMode);
+	auto *modeRow = new QHBoxLayout();
+	modeRow->setContentsMargins(0, 0, 0, 0);
+	modeRow->setSpacing(10);
 
-	_screenShareExcludeSelfWindows = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Exclude Cohavora windows from shared screen"),
-		shareCard);
-	_screenShareExcludeSelfWindows->setObjectName(QStringLiteral("settingsScreenShareExcludeSelfWindows"));
-	bindTranslatedText(_screenShareExcludeSelfWindows, QT_TRANSLATE_NOOP("MeetingUI", "Exclude Cohavora windows from shared screen"));
-	const auto excludeHintText = QCoreApplication::translate("MeetingUI",
-		"Keeps Cohavora meeting windows, floating toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
-	auto *excludeHint = makeHintIcon(_screenShareExcludeSelfWindows->text(), excludeHintText, shareCard);
-	excludeHint->setObjectName(QStringLiteral("settingsScreenShareExcludeHintIcon"));
-	_screenShareExcludeSelfWindows->setAccessibleDescription(excludeHintText);
-	shareBody->addLayout(makeTitleWithHintRow(_screenShareExcludeSelfWindows, excludeHint));
+	const QString meetingModeTitle = QCoreApplication::translate("MeetingUI", "Meeting Mode");
+	const QString meetingModeDesc = QCoreApplication::translate(
+		"MeetingUI",
+		"Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.");
+	_workspaceMeetingModeBtn = new QPushButton(meetingModeTitle, workspaceModeCard);
+	_workspaceMeetingModeBtn->setObjectName(QStringLiteral("settingsWorkspaceModeMeetingBtn"));
+	_workspaceMeetingModeBtn->setCheckable(true);
+	_workspaceMeetingModeBtn->setAutoDefault(false);
+	_workspaceMeetingModeBtn->setCursor(Qt::PointingHandCursor);
+	_workspaceMeetingModeBtn->setFixedHeight(40);
+	_workspaceMeetingModeBtn->setIconSize(QSize(16, 16));
+	_workspaceMeetingModeBtn->setAccessibleName(meetingModeTitle);
+	_workspaceMeetingModeBtn->setAccessibleDescription(meetingModeDesc);
+	_workspaceMeetingModeBtn->setToolTip(meetingModeDesc);
+	Style::setControlRole(*_workspaceMeetingModeBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_workspaceMeetingModeBtn, Style::SizeVariant::Normal);
+	connect(_workspaceMeetingModeBtn, &QPushButton::toggled, this, [this](bool checked) {
+		if (_updatingUi || _retranslating) return;
+		if (checked) {
+			_session.setConfiguredWorkspaceMode(OpenMeeting::WorkspaceMode::Meeting);
+		}
+		syncWorkspaceModeControls();
+	});
+	modeRow->addWidget(_workspaceMeetingModeBtn, 1);
 
-	_screenShareShowRegionBorder = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Show colored border around shared screen or window"),
-		shareCard);
-	_screenShareShowRegionBorder->setObjectName(QStringLiteral("settingsScreenShareShowRegionBorder"));
-	bindTranslatedText(_screenShareShowRegionBorder, QT_TRANSLATE_NOOP("MeetingUI", "Show colored border around shared screen or window"));
-	const auto borderHintText = QCoreApplication::translate("MeetingUI",
-		"Highlights the shared region with a green border while active and an orange border when paused.");
-	auto *borderHint = makeHintIcon(_screenShareShowRegionBorder->text(), borderHintText, shareCard);
-	borderHint->setObjectName(QStringLiteral("settingsScreenShareBorderHintIcon"));
-	_screenShareShowRegionBorder->setAccessibleDescription(borderHintText);
-	shareBody->addLayout(makeTitleWithHintRow(_screenShareShowRegionBorder, borderHint));
+	const QString channelModeTitle = QCoreApplication::translate("MeetingUI", "Channel Mode");
+	const QString channelModeDesc = QCoreApplication::translate(
+		"MeetingUI",
+		"Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.");
+	_workspaceChannelModeBtn = new QPushButton(channelModeTitle, workspaceModeCard);
+	_workspaceChannelModeBtn->setObjectName(QStringLiteral("settingsWorkspaceModeChannelBtn"));
+	_workspaceChannelModeBtn->setCheckable(true);
+	_workspaceChannelModeBtn->setAutoDefault(false);
+	_workspaceChannelModeBtn->setCursor(Qt::PointingHandCursor);
+	_workspaceChannelModeBtn->setFixedHeight(40);
+	_workspaceChannelModeBtn->setIconSize(QSize(16, 16));
+	_workspaceChannelModeBtn->setAccessibleName(channelModeTitle);
+	_workspaceChannelModeBtn->setAccessibleDescription(channelModeDesc);
+	_workspaceChannelModeBtn->setToolTip(channelModeDesc);
+	Style::setControlRole(*_workspaceChannelModeBtn, Style::ControlRole::Secondary);
+	Style::setSizeVariant(*_workspaceChannelModeBtn, Style::SizeVariant::Normal);
+	connect(_workspaceChannelModeBtn, &QPushButton::toggled, this, [this](bool checked) {
+		if (_updatingUi || _retranslating) return;
+		if (checked) {
+			_session.setConfiguredWorkspaceMode(OpenMeeting::WorkspaceMode::Channel);
+		}
+		syncWorkspaceModeControls();
+	});
+	modeRow->addWidget(_workspaceChannelModeBtn, 1);
+	workspaceModeBody->addLayout(modeRow);
 
-	_screenShareAutoCollapseToolbar = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Auto-collapse floating toolbar when idle"),
-		shareCard);
-	_screenShareAutoCollapseToolbar->setObjectName(QStringLiteral("settingsScreenShareAutoCollapseToolbar"));
-	bindTranslatedText(_screenShareAutoCollapseToolbar, QT_TRANSLATE_NOOP("MeetingUI", "Auto-collapse floating toolbar when idle"));
-	shareBody->addWidget(_screenShareAutoCollapseToolbar);
+	_workspaceModeRestartBanner = new QFrame(workspaceModeCard);
+	_workspaceModeRestartBanner->setObjectName(QStringLiteral("settingsWorkspaceModeRestartBanner"));
+	Style::setSurfaceRole(*_workspaceModeRestartBanner, Style::SurfaceRole::Banner);
+	Style::setSemanticState(*_workspaceModeRestartBanner, Style::SemanticState::Accent);
+	auto *restartBannerLayout = new QHBoxLayout(_workspaceModeRestartBanner);
+	restartBannerLayout->setContentsMargins(12, 8, 12, 8);
+	restartBannerLayout->setSpacing(10);
 
-	_screenShareShowFloatingVideo = new QCheckBox(
-		QCoreApplication::translate("MeetingUI", "Show floating video window while main window is minimized"),
-		shareCard);
-	_screenShareShowFloatingVideo->setObjectName(QStringLiteral("settingsScreenShareShowFloatingVideo"));
-	bindTranslatedText(_screenShareShowFloatingVideo, QT_TRANSLATE_NOOP("MeetingUI", "Show floating video window while main window is minimized"));
-	shareBody->addWidget(_screenShareShowFloatingVideo);
+	_workspaceModeRestartLabel = new QLabel(_workspaceModeRestartBanner);
+	_workspaceModeRestartLabel->setObjectName(QStringLiteral("settingsWorkspaceModeRestartLabel"));
+	_workspaceModeRestartLabel->setWordWrap(true);
+	_workspaceModeRestartLabel->setTextFormat(Qt::PlainText);
+	Style::setTypographyRole(*_workspaceModeRestartLabel, Style::TypographyRole::Caption);
+	restartBannerLayout->addWidget(_workspaceModeRestartLabel, 1);
 
-	auto *floatingVideoLabel = makeSectionTitle(
-		QCoreApplication::translate("MeetingUI", "Floating Video View"), shareCard);
-	bindTranslatedText(floatingVideoLabel, QT_TRANSLATE_NOOP("MeetingUI", "Floating Video View"));
-	shareBody->addWidget(floatingVideoLabel);
-	_screenShareFloatingVideoMode = createAccessibleComboBox(shareCard);
-	_screenShareFloatingVideoMode->setObjectName(QStringLiteral("settingsScreenShareFloatingVideoMode"));
-	_screenShareFloatingVideoMode->setAccessibleName(floatingVideoLabel->text());
-	_screenShareFloatingVideoMode->addItem(
-		QCoreApplication::translate("MeetingUI", "Thumbnail Strip"),
-		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::ThumbnailStrip));
-	_screenShareFloatingVideoMode->addItem(
-		QCoreApplication::translate("MeetingUI", "Active Speaker Only"),
-		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::ActiveSpeaker));
-	_screenShareFloatingVideoMode->addItem(
-		QCoreApplication::translate("MeetingUI", "Hidden"),
-		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::Hidden));
-	floatingVideoLabel->setBuddy(_screenShareFloatingVideoMode);
-	shareBody->addWidget(_screenShareFloatingVideoMode);
+	_workspaceModeRestartBtn = new QPushButton(
+		QCoreApplication::translate("MeetingUI", "Restart Now"),
+		_workspaceModeRestartBanner);
+	_workspaceModeRestartBtn->setObjectName(QStringLiteral("settingsWorkspaceModeRestartNowBtn"));
+	_workspaceModeRestartBtn->setAccessibleName(_workspaceModeRestartBtn->text());
+	_workspaceModeRestartBtn->setAccessibleDescription(
+		QCoreApplication::translate("MeetingUI", "Restart Cohavora now to apply the selected workspace mode."));
+	_workspaceModeRestartBtn->setAutoDefault(false);
+	_workspaceModeRestartBtn->setCursor(Qt::PointingHandCursor);
+	Style::setControlRole(*_workspaceModeRestartBtn, Style::ControlRole::Primary);
+	Style::setSizeVariant(*_workspaceModeRestartBtn, Style::SizeVariant::Compact);
+	connect(_workspaceModeRestartBtn, &QPushButton::clicked, this, [this] {
+		emit restartApplicationRequested();
+	});
+	restartBannerLayout->addWidget(_workspaceModeRestartBtn, 0, Qt::AlignVCenter);
+	_workspaceModeRestartBanner->hide();
+	workspaceModeBody->addWidget(_workspaceModeRestartBanner);
 
-	_screenShareCapabilityHint = new QLabel(shareCard);
-	_screenShareCapabilityHint->setObjectName(QStringLiteral("hintLabel"));
-	_screenShareCapabilityHint->setWordWrap(true);
-	Style::setTypographyRole(*_screenShareCapabilityHint, Style::TypographyRole::Caption);
-	Style::setSemanticState(*_screenShareCapabilityHint, Style::SemanticState::Muted);
-	_screenShareCapabilityHint->setVisible(false);
-	shareBody->addWidget(_screenShareCapabilityHint);
-
-	layout->addWidget(shareCard);
-	updateScreenSharePresentationControls();
+	connect(&_session, &OpenMeeting::SessionManager::workspaceModeConfigurationChanged,
+		this, [this] { syncWorkspaceModeControls(); });
+	syncWorkspaceModeControls();
+	layout->addWidget(workspaceModeCard);
 
 	layout->addStretch();
 	return scroll;
@@ -2427,6 +2509,16 @@ QWidget *SettingsDialog::buildVideoPage() {
 	bindTranslatedText(_videoCamera, QT_TRANSLATE_NOOP("MeetingUI", "Enable camera on joining"));
 	cameraBody->addWidget(_videoCamera);
 
+	_showChannelCameraBtn = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Show camera button in voice channel console"),
+		cameraCard);
+	_showChannelCameraBtn->setObjectName(QStringLiteral("settingsShowChannelCameraBtnCheck"));
+	bindTranslatedText(
+		_showChannelCameraBtn,
+		QT_TRANSLATE_NOOP("MeetingUI", "Show camera button in voice channel console"));
+	_showChannelCameraBtn->setVisible(_session.activeWorkspaceMode() == OpenMeeting::WorkspaceMode::Channel);
+	cameraBody->addWidget(_showChannelCameraBtn);
+
 	_highDefinition = new QCheckBox(QCoreApplication::translate("MeetingUI", "HD Camera Quality"), cameraCard);
 	bindTranslatedText(_highDefinition, QT_TRANSLATE_NOOP("MeetingUI", "HD Camera Quality"));
 	const auto resolutionHintText = QCoreApplication::translate(
@@ -2575,6 +2667,106 @@ QWidget *SettingsDialog::buildVideoPage() {
 	remoteRow->addStretch();
 	receiveBody->addLayout(remoteRow);
 	layout->addWidget(receiveCard);
+
+	// Card 4: Screen Sharing Display
+	QVBoxLayout *shareBody = nullptr;
+	auto *shareCard = makeSettingsCard(
+		QCoreApplication::translate("MeetingUI", "Screen Sharing Display"),
+		content, &shareBody);
+	bindCardTitle(shareCard, QT_TRANSLATE_NOOP("MeetingUI", "Screen Sharing Display"));
+
+	auto *shareModeLabel = makeSectionTitle(
+		QCoreApplication::translate("MeetingUI", "Display Mode"), shareCard);
+	bindTranslatedText(shareModeLabel, QT_TRANSLATE_NOOP("MeetingUI", "Display Mode"));
+	const auto shareModeHintText = QCoreApplication::translate("MeetingUI",
+		"Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.");
+	auto *shareModeHint = makeHintIcon(shareModeLabel->text(), shareModeHintText, shareCard);
+	shareModeHint->setObjectName(QStringLiteral("settingsScreenShareModeHintIcon"));
+	shareBody->addLayout(makeTitleWithHintRow(shareModeLabel, shareModeHint));
+
+	_screenSharePresentationMode = createAccessibleComboBox(shareCard);
+	_screenSharePresentationMode->setObjectName(QStringLiteral("settingsScreenSharePresentationMode"));
+	_screenSharePresentationMode->setAccessibleName(shareModeLabel->text());
+	_screenSharePresentationMode->setAccessibleDescription(shareModeHintText);
+	_screenSharePresentationMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Smart (Minimize on Shared Monitor)"),
+		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::SmartMultiMonitor));
+	_screenSharePresentationMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Always Minimize & Float Controls"),
+		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::AlwaysFloating));
+	_screenSharePresentationMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Keep Main Window"),
+		static_cast<int>(OpenMeeting::ScreenSharePresentationMode::KeepMainWindow));
+	shareModeLabel->setBuddy(_screenSharePresentationMode);
+	shareBody->addWidget(_screenSharePresentationMode);
+
+	_screenShareExcludeSelfWindows = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Exclude Cohavora windows from shared screen"),
+		shareCard);
+	_screenShareExcludeSelfWindows->setObjectName(QStringLiteral("settingsScreenShareExcludeSelfWindows"));
+	bindTranslatedText(_screenShareExcludeSelfWindows, QT_TRANSLATE_NOOP("MeetingUI", "Exclude Cohavora windows from shared screen"));
+	const auto excludeHintText = QCoreApplication::translate("MeetingUI",
+		"Keeps Cohavora meeting windows, floating toolbars, member video strips, and side panels invisible to remote viewers while keeping screen annotations visible.");
+	auto *excludeHint = makeHintIcon(_screenShareExcludeSelfWindows->text(), excludeHintText, shareCard);
+	excludeHint->setObjectName(QStringLiteral("settingsScreenShareExcludeHintIcon"));
+	_screenShareExcludeSelfWindows->setAccessibleDescription(excludeHintText);
+	shareBody->addLayout(makeTitleWithHintRow(_screenShareExcludeSelfWindows, excludeHint));
+
+	_screenShareShowRegionBorder = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Show colored border around shared screen or window"),
+		shareCard);
+	_screenShareShowRegionBorder->setObjectName(QStringLiteral("settingsScreenShareShowRegionBorder"));
+	bindTranslatedText(_screenShareShowRegionBorder, QT_TRANSLATE_NOOP("MeetingUI", "Show colored border around shared screen or window"));
+	const auto borderHintText = QCoreApplication::translate("MeetingUI",
+		"Highlights the shared region with a green border while active and an orange border when paused.");
+	auto *borderHint = makeHintIcon(_screenShareShowRegionBorder->text(), borderHintText, shareCard);
+	borderHint->setObjectName(QStringLiteral("settingsScreenShareBorderHintIcon"));
+	_screenShareShowRegionBorder->setAccessibleDescription(borderHintText);
+	shareBody->addLayout(makeTitleWithHintRow(_screenShareShowRegionBorder, borderHint));
+
+	_screenShareAutoCollapseToolbar = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Auto-collapse floating toolbar when idle"),
+		shareCard);
+	_screenShareAutoCollapseToolbar->setObjectName(QStringLiteral("settingsScreenShareAutoCollapseToolbar"));
+	bindTranslatedText(_screenShareAutoCollapseToolbar, QT_TRANSLATE_NOOP("MeetingUI", "Auto-collapse floating toolbar when idle"));
+	shareBody->addWidget(_screenShareAutoCollapseToolbar);
+
+	_screenShareShowFloatingVideo = new QCheckBox(
+		QCoreApplication::translate("MeetingUI", "Show floating video window while main window is minimized"),
+		shareCard);
+	_screenShareShowFloatingVideo->setObjectName(QStringLiteral("settingsScreenShareShowFloatingVideo"));
+	bindTranslatedText(_screenShareShowFloatingVideo, QT_TRANSLATE_NOOP("MeetingUI", "Show floating video window while main window is minimized"));
+	shareBody->addWidget(_screenShareShowFloatingVideo);
+
+	auto *floatingVideoLabel = makeSectionTitle(
+		QCoreApplication::translate("MeetingUI", "Floating Video View"), shareCard);
+	bindTranslatedText(floatingVideoLabel, QT_TRANSLATE_NOOP("MeetingUI", "Floating Video View"));
+	shareBody->addWidget(floatingVideoLabel);
+	_screenShareFloatingVideoMode = createAccessibleComboBox(shareCard);
+	_screenShareFloatingVideoMode->setObjectName(QStringLiteral("settingsScreenShareFloatingVideoMode"));
+	_screenShareFloatingVideoMode->setAccessibleName(floatingVideoLabel->text());
+	_screenShareFloatingVideoMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Thumbnail Strip"),
+		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::ThumbnailStrip));
+	_screenShareFloatingVideoMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Active Speaker Only"),
+		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::ActiveSpeaker));
+	_screenShareFloatingVideoMode->addItem(
+		QCoreApplication::translate("MeetingUI", "Hidden"),
+		static_cast<int>(OpenMeeting::ScreenShareFloatingVideoMode::Hidden));
+	floatingVideoLabel->setBuddy(_screenShareFloatingVideoMode);
+	shareBody->addWidget(_screenShareFloatingVideoMode);
+
+	_screenShareCapabilityHint = new QLabel(shareCard);
+	_screenShareCapabilityHint->setObjectName(QStringLiteral("hintLabel"));
+	_screenShareCapabilityHint->setWordWrap(true);
+	Style::setTypographyRole(*_screenShareCapabilityHint, Style::TypographyRole::Caption);
+	Style::setSemanticState(*_screenShareCapabilityHint, Style::SemanticState::Muted);
+	_screenShareCapabilityHint->setVisible(false);
+	shareBody->addWidget(_screenShareCapabilityHint);
+
+	layout->addWidget(shareCard);
+	updateScreenSharePresentationControls();
 
 	updateVideoEffectsSummaryUi();
 	layout->addStretch();
@@ -3686,6 +3878,7 @@ void SettingsDialog::connectPreferenceControls() {
 		});
 	}
 	for (auto *checkBox : {
+		_showChannelCameraBtn,
 		_quitOnClose,
 		_showActiveSpeaker,
 		_showLiveCaptions,
@@ -3836,12 +4029,19 @@ void SettingsDialog::connectPreferenceControls() {
 	for (auto *combo : {_screenShareCodecCombo, _screenShareResolutionCombo, _screenShareFpsCombo}) {
 		connect(combo,
 			static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-			this, [this](int) {
+			this, [this, combo](int) {
 				if (_updatingUi) return;
 				updateScreenShareResolutionCeilingUi();
-				commitPreferences();
+				commitPreferences(combo == _screenShareResolutionCombo);
 			});
 	}
+	// Choosing the already displayed Auto fallback has no index change.
+	connect(_screenShareResolutionCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, [this](int) {
+		if (!_updatingUi && showingScreenShareResolutionFallback(
+				*_screenShareResolutionCombo, _session.mediaPreferences().screenShareResolution)) {
+			commitPreferences(true);
+		}
+	});
 	for (auto *combo : {_cameraCodecCombo, _receiveResolutionMatchCombo, _participantNameDisplayCombo, _screenShareFloatingVideoMode}) {
 		if (!combo) continue;
 		connect(combo,
@@ -4231,6 +4431,9 @@ void SettingsDialog::installAudioDenoiseSchemaEventFilters() {
 OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 	auto value = _session.mediaPreferences();
 	value.enableVideo = _generalCamera && _generalCamera->isChecked();
+	if (_showChannelCameraBtn) {
+		value.showChannelCameraButton = _showChannelCameraBtn->isChecked();
+	}
 	value.enableMicrophone = _generalMicrophone && _generalMicrophone->isChecked();
 	value.enableSpeaker = _generalSpeaker && _generalSpeaker->isChecked();
 	value.quitOnMainWindowClose = _quitOnClose && _quitOnClose->isChecked();
@@ -4277,7 +4480,9 @@ OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 	if (_effectsController) {
 		value.videoEffectConfigJson = QString::fromStdString(_effectsController->GetConfigJson());
 	}
-	if (_videoDevicesReady) value.cameraDeviceId = selectedCameraDeviceId();
+	const auto cameraId = selectedCameraDeviceId();
+	const bool cameraChanged = _videoDevicesReady && !cameraId.isEmpty() && value.cameraDeviceId != cameraId;
+	if (_videoDevicesReady) value.cameraDeviceId = cameraId;
 	value.microphoneDeviceId = selectedMicrophoneDeviceId();
 	value.speakerDeviceId = selectedSpeakerDeviceId();
 	if (_videoEncoderCapabilitiesReady) {
@@ -4298,10 +4503,10 @@ OpenMeeting::MediaPreferences SettingsDialog::preferences() const {
 		value.mirrorMode = OpenMeeting::VideoMirrorMode::LocalOnly;
 	}
 
-	// General settings remain editable while discovery is pending or failed.
-	// Do not persist an empty selector over the user's saved device/format.
-	if (_videoDevicesReady) {
-		const auto format = selectedVideoFormat();
+	// Discovery can list a camera without any usable modes. Its placeholder
+	// is not an instruction to discard the saved capture dimensions.
+	const auto format = selectedVideoFormat();
+	if (_videoDevicesReady && ((format.width > 0 && format.height > 0) || cameraChanged)) {
 		if (_highDefinition && _highDefinition->isChecked() && format.width > 0 && format.height > 0) {
 			value.videoCaptureWidth = format.width;
 			value.videoCaptureHeight = format.height;
@@ -4328,6 +4533,9 @@ void SettingsDialog::setPreferences(const OpenMeeting::MediaPreferences &value) 
 		}
 	}
 	_videoCamera->setChecked(value.enableVideo);
+	if (_showChannelCameraBtn) {
+		_showChannelCameraBtn->setChecked(value.showChannelCameraButton);
+	}
 	_generalMicrophone->setChecked(value.enableMicrophone);
 	_audioMicrophone->setChecked(value.enableMicrophone);
 	_generalSpeaker->setChecked(value.enableSpeaker);
@@ -4460,6 +4668,7 @@ void SettingsDialog::setPreferences(const OpenMeeting::MediaPreferences &value) 
 	_localMirror->setChecked(value.mirrorMode != OpenMeeting::VideoMirrorMode::LocalAndRemote);
 	_highDefinition->setChecked(
 		value.videoCaptureWidth > 0 && value.videoCaptureHeight > 0);
+	if (_videoDevicesReady) rebuildResolutionChoices(value);
 	updateMirrorControls();
 	updateHighDefinitionControls();
 	_updatingUi = oldUpdating;
@@ -4603,36 +4812,11 @@ void SettingsDialog::applyVideoDevices(const CameraDeviceDiscovery::Devices &dev
 			}
 
 			QVector<VideoFormat> formats;
-			for (const auto &capability : device.capabilities) {
-				if (capability.width <= 0 || capability.height <= 0) {
-					continue;
-				}
-				auto existing = std::find_if(
-					formats.begin(),
-					formats.end(),
-					[&](const VideoFormat &format) {
-						return format.width == capability.width && format.height == capability.height;
-					});
-				const auto fps = capability.max_fps > 0
-					? std::min(capability.max_fps, 30)
-					: 30;
-				if (existing == formats.end()) {
-					formats.push_back({ capability.width, capability.height, fps });
-				} else {
-					existing->fps = std::max(existing->fps, fps);
-				}
+			// Use the same merged (including inverted) FPS ranges as capture.
+			const auto modes = livekit::CameraSourceManager::GetSupportedResolutions(device);
+			for (auto it = modes.rbegin(); it != modes.rend(); ++it) {
+				formats.push_back({ it->width, it->height, it->max_fps > 0 ? it->max_fps : 30 });
 			}
-			std::sort(formats.begin(), formats.end(), [](const VideoFormat &a, const VideoFormat &b) {
-				const auto aPixels = static_cast<qint64>(a.width) * a.height;
-				const auto bPixels = static_cast<qint64>(b.width) * b.height;
-				if (aPixels != bPixels) {
-					return aPixels < bPixels;
-				}
-				if (a.width != b.width) {
-					return a.width < b.width;
-				}
-				return a.height < b.height;
-			});
 			_cameraFormats.insert(deviceId, formats);
 		}
 	}
@@ -4651,6 +4835,7 @@ void SettingsDialog::applyVideoDevices(const CameraDeviceDiscovery::Devices &dev
 		}
 		_cameraCombo->setCurrentIndex(selectedIndex);
 	}
+	_highDefinition->setChecked(value.videoCaptureWidth > 0 && value.videoCaptureHeight > 0);
 	rebuildResolutionChoices(value);
 	_updatingUi = oldUpdating;
 
@@ -4659,7 +4844,7 @@ void SettingsDialog::applyVideoDevices(const CameraDeviceDiscovery::Devices &dev
 		if (resolved.cameraDeviceId != value.cameraDeviceId
 			|| resolved.videoCaptureWidth != value.videoCaptureWidth
 			|| resolved.videoCaptureHeight != value.videoCaptureHeight
-			|| resolved.videoCaptureFps != value.videoCaptureFps) {
+			|| (resolved.videoCaptureWidth > 0 && resolved.videoCaptureFps != value.videoCaptureFps)) {
 			commitPreferences();
 		}
 	}
@@ -4670,29 +4855,32 @@ void SettingsDialog::rebuildResolutionChoices(
 	const auto oldUpdating = _updatingUi;
 	_updatingUi = true;
 	_resolutionCombo->clear();
-	const auto formats = _cameraFormats.value(selectedCameraDeviceId());
+	const auto device = selectedCameraDeviceId();
+	const auto formats = _cameraFormats.value(device);
 	for (const auto &format : formats) {
+		// There is one row per size, but a saved capture rate can be lower
+		// than the device maximum. Only new choices use the default 30 fps cap.
+		const auto requested = value.cameraDeviceId == device &&
+			value.videoCaptureWidth == format.width && value.videoCaptureHeight == format.height &&
+			value.videoCaptureFps > 0 ? value.videoCaptureFps : 30;
+		const auto fps = (std::min)(format.fps, requested);
 		_resolutionCombo->addItem(
 			QCoreApplication::translate("MeetingUI", "%1 × %2  ·  %3 fps")
 				.arg(format.width)
 				.arg(format.height)
-				.arg(format.fps));
+				.arg(fps));
 		const auto index = _resolutionCombo->count() - 1;
 		_resolutionCombo->setItemData(index, format.width, kWidthRole);
 		_resolutionCombo->setItemData(index, format.height, kHeightRole);
-		_resolutionCombo->setItemData(index, format.fps, kFpsRole);
+		_resolutionCombo->setItemData(index, fps, kFpsRole);
 	}
 
 	if (formats.isEmpty()) {
 		_resolutionCombo->addItem(QCoreApplication::translate("MeetingUI", "No resolution modes available"));
 		_resolutionCombo->setEnabled(false);
 		_highDefinition->setEnabled(false);
-		_highDefinition->setChecked(false);
 	} else {
 		_highDefinition->setEnabled(true);
-		if (!_highDefinition->isChecked()) {
-			_highDefinition->setChecked(true);
-		}
 		auto selected = -1;
 		if (value.videoCaptureWidth > 0 && value.videoCaptureHeight > 0) {
 			for (auto i = 0; i != formats.size(); ++i) {
@@ -4710,40 +4898,17 @@ void SettingsDialog::rebuildResolutionChoices(
 }
 
 int SettingsDialog::defaultFormatIndex(const QVector<VideoFormat> &formats) const {
-	if (formats.isEmpty()) {
-		return -1;
+	std::vector<livekit::CameraResolution> modes;
+	modes.reserve(formats.size());
+	for (const auto &format : formats) {
+		modes.push_back({format.width, format.height, format.fps});
 	}
-	constexpr auto targetWidth = 1920;
-	constexpr auto targetHeight = 1080;
-	const auto targetPixels = static_cast<qint64>(targetWidth) * targetHeight;
-	auto maximumPixels = qint64(0);
-	auto maximumIndex = 0;
+	const auto automatic = livekit::CameraSourceManager::SelectDefaultResolution(modes);
+	if (!automatic) return -1;
 	for (auto i = 0; i != formats.size(); ++i) {
-		const auto pixels = static_cast<qint64>(formats[i].width) * formats[i].height;
-		if (pixels > maximumPixels) {
-			maximumPixels = pixels;
-			maximumIndex = i;
-		}
-		if (formats[i].width == targetWidth && formats[i].height == targetHeight) {
-			return i;
-		}
+		if (formats[i].width == automatic->width && formats[i].height == automatic->height) return i;
 	}
-	if (maximumPixels < targetPixels) {
-		return maximumIndex;
-	}
-
-	auto bestIndex = 0;
-	auto bestDistance = std::numeric_limits<double>::max();
-	for (auto i = 0; i != formats.size(); ++i) {
-		const auto widthDelta = (formats[i].width - targetWidth) / static_cast<double>(targetWidth);
-		const auto heightDelta = (formats[i].height - targetHeight) / static_cast<double>(targetHeight);
-		const auto distance = widthDelta * widthDelta + heightDelta * heightDelta;
-		if (distance < bestDistance) {
-			bestDistance = distance;
-			bestIndex = i;
-		}
-	}
-	return bestIndex;
+	return -1;
 }
 
 SettingsDialog::VideoFormat SettingsDialog::selectedVideoFormat() const {
@@ -4978,11 +5143,16 @@ void SettingsDialog::openVideoEffectsDialog() {
 	dlg->activateWindow();
 }
 
-void SettingsDialog::commitPreferences() {
+void SettingsDialog::commitPreferences(bool screenShareResolutionChosen) {
 	if (_updatingUi) {
 		return;
 	}
-	const auto value = preferences();
+	auto value = preferences();
+	const auto savedResolution = _session.mediaPreferences().screenShareResolution;
+	if (!screenShareResolutionChosen &&
+		showingScreenShareResolutionFallback(*_screenShareResolutionCombo, savedResolution)) {
+		value.screenShareResolution = savedResolution;
+	}
 	const auto oldUpdating = _updatingUi;
 	_updatingUi = true;
 	_session.setMediaPreferences(value);
@@ -5020,7 +5190,14 @@ void SettingsDialog::requestPreviewIfVisible() {
 		setVideoPreviewMessage(QCoreApplication::translate("MeetingUI", "No camera available"), true);
 		return;
 	}
-	const auto format = selectedVideoFormat();
+	auto format = selectedVideoFormat();
+	if (!_highDefinition->isChecked()) {
+		// The disabled row retains the last manual selection. Preview the
+		// automatic capture mode without replacing that selection or saving it.
+		const auto formats = _cameraFormats.value(value.cameraDeviceId);
+		format = formats.value(defaultFormatIndex(formats));
+		format.fps = (std::min)(30, format.fps);
+	}
 	if (!_usingExternalPreview) {
 		_session.recordDeviceObservation(cohavora::media::PrejoinDevice::Camera, {});
 		_previewMessage->hide();
@@ -5150,6 +5327,36 @@ void SettingsDialog::retranslateUi() {
 			btn->setText(themeLabels[i]);
 		}
 	}
+	if (_workspaceModeDescLabel) {
+		_workspaceModeDescLabel->setText(QCoreApplication::translate(
+			"MeetingUI",
+			"Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels."));
+	}
+	if (_workspaceMeetingModeBtn) {
+		const QString title = QCoreApplication::translate("MeetingUI", "Meeting Mode");
+		const QString desc = QCoreApplication::translate(
+			"MeetingUI",
+			"Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.");
+		_workspaceMeetingModeBtn->setText(title);
+		_workspaceMeetingModeBtn->setAccessibleName(title);
+		_workspaceMeetingModeBtn->setAccessibleDescription(desc);
+		_workspaceMeetingModeBtn->setToolTip(desc);
+	}
+	if (_workspaceChannelModeBtn) {
+		const QString title = QCoreApplication::translate("MeetingUI", "Channel Mode");
+		const QString desc = QCoreApplication::translate(
+			"MeetingUI",
+			"Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.");
+		_workspaceChannelModeBtn->setText(title);
+		_workspaceChannelModeBtn->setAccessibleName(title);
+		_workspaceChannelModeBtn->setAccessibleDescription(desc);
+		_workspaceChannelModeBtn->setToolTip(desc);
+	}
+	if (_workspaceModeRestartBtn) {
+		_workspaceModeRestartBtn->setAccessibleDescription(
+			QCoreApplication::translate("MeetingUI", "Restart Cohavora now to apply the selected workspace mode."));
+	}
+	syncWorkspaceModeControls();
 	updateVideoEffectsSummaryUi();
 	if (_visualEffectCombo) {
 		const QSignalBlocker blocker(_visualEffectCombo);
@@ -5449,9 +5656,10 @@ void SettingsDialog::retranslateUi() {
 	}
 	if (_screenShareResolutionCombo) {
 		const QSignalBlocker blocker(_screenShareResolutionCombo);
-		const int currentRes = _screenShareResolutionCombo->currentData().isValid()
-			? _screenShareResolutionCombo->currentData().toInt()
-			: _session.mediaPreferences().screenShareResolution;
+		const auto savedResolution = _session.mediaPreferences().screenShareResolution;
+		const int currentRes = _screenShareResolutionCombo->currentData().isValid() &&
+			!showingScreenShareResolutionFallback(*_screenShareResolutionCombo, savedResolution)
+			? _screenShareResolutionCombo->currentData().toInt() : savedResolution;
 		_screenShareResolutionCombo->setAccessibleName(QCoreApplication::translate("MeetingUI", "Screen share resolution"));
 		populateScreenShareResolutionChoices(*_screenShareResolutionCombo, screenShareDisplayPixelSize(screen()));
 		selectScreenShareResolution(*_screenShareResolutionCombo, currentRes);

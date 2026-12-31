@@ -327,6 +327,7 @@ private:
 	VideoTileWidget *remoteVideoTile(const livekit::TrackKey &key) const;
 	void openAnnotationOverlay();
 	void closeAnnotationOverlay();
+	void invalidateAnnotationBinding();
 	bool handleRemoteAnnotationGesture(QObject *watched, QEvent *event);
 	void publishRemoteAnnotation(const livekit::TrackKey &key, const QString &action);
 	std::optional<livekit::TrackKey> _remoteAnnotationTarget;
@@ -382,6 +383,9 @@ private:
 	void applyRemoteParticipantJoined(const QString &identity, const QString &name,
 		const OpenMeeting::ParticipantPresentation *presentation, bool relayout = true);
 	void setupCameraCompletionOwner(OpenMeeting::SessionManager &sessionManager);
+	void renewCameraCompletionOwner();
+	void adoptPreparedCamera(std::shared_ptr<livekit::CameraSourceManager> camera, const QString &path);
+	void cancelCameraDiscovery();
 	void applyParticipantNameDisplayPreferences(const OpenMeeting::MediaPreferences &preferences);
 	void setupAudioPreferencesBinding(OpenMeeting::SessionManager &sessionManager);
 #ifdef Q_OS_WIN
@@ -454,8 +458,14 @@ private:
 	void cancelDeviceSwitchTelemetry();
 	struct MediaPreparation;
 	void beginMediaPreparation(bool microphone, bool camera);
+	void updatePendingMicrophone(bool muted);
+	void updatePendingCamera(bool enabled);
+	void failMediaPreparation();
 	void requestLocalMicrophone(bool muted);
 	void requestLocalCamera(bool enabled);
+	void bindLocalCameraControls();
+	std::optional<bool> pendingCameraControl() const;
+	bool cameraControlActive() const;
 	void finishMediaPreparation();
 	void cancelMediaPreparation();
 	void updateMediaPreparationFeedback();
@@ -463,12 +473,14 @@ private:
 	std::shared_ptr<MediaPreparation> _mediaPreparation;
 	std::shared_ptr<OpenMeeting::QtCallbackGate<MeetingRoomWindow>> _preparationCallbacks;
 	std::function<void()> _pendingAdmission;
-	std::function<void(bool, bool)> _mediaPreparationOverride;
+	std::function<std::shared_ptr<livekit::CameraSourceManager>(bool, bool)> _mediaPreparationOverride;
 	bool _mediaPreparationStarted = false;
 	bool _preparingMedia = false;
 	// Pending intent survives availability signals; _config remains effective state.
 	std::optional<bool> _pendingAudioMuted;
 	std::optional<bool> _pendingVideoEnabled;
+	// Bound to this capture only. The coordinator owns the pending request.
+	std::optional<uint64_t> _cameraPublicationRevision;
 	QString _mediaPreparationError;
 	QTimer *_mediaPreparationErrorTimer = nullptr;
 	bool _audioPreferencesBound = false;
@@ -496,6 +508,7 @@ private:
 	livekit::render::RenderDiagnostics _renderDiagnostics;
 	qint64 _lastRenderTelemetrySampleMs = 0;
 	bool _closeRequested = false;
+	bool _presentationRetired = false;
 	bool _closingForSessionInvalidation = false;
 	bool _deferredSelfDeletePending = false;
 	bool hasActiveOwnedModalOrPopup() const;
@@ -531,6 +544,8 @@ private:
 	RoomTopBarWidget *_topBar = nullptr;
 	QWidget *_stageContainer = nullptr;
 	livekit::render::VideoCanvas *_videoCanvas = nullptr;
+	class VideoCanvasBinding;
+	std::unique_ptr<VideoCanvasBinding> _videoCanvasBinding;
 	VideoTileWidget *_localTile = nullptr;
 	std::map<QString, std::unique_ptr<VideoTileWidget>> _remoteTiles;
 	std::vector<std::unique_ptr<VideoTileWidget>> _remoteTilePool;
@@ -570,6 +585,11 @@ private:
     livekit::ScreenShareAudioError _lastScreenAudioError = livekit::ScreenShareAudioError::None;
 	std::unique_ptr<AnnotationOverlayWindow> _annotationOverlay;
 	std::optional<livekit::ScreenBinding> _annotationBinding;
+	struct InvalidAnnotationScope {
+		std::string shareSessionId;
+		std::uint64_t sourceEpoch;
+	};
+	std::optional<InvalidAnnotationScope> _invalidAnnotationScope;
 	std::unique_ptr<ScreenSharePresentationController> _sharePresentationController;
 	bool _sharePresentationEnabled = true;
 	uint64_t _pendingSwitchRun = 0;
@@ -705,7 +725,21 @@ private:
 	// Local camera capture
 	std::shared_ptr<livekit::CameraSourceManager> _cameraManager;
 	std::optional<livekit::CameraCaptureConfig> _settingsCameraSwitch;
-	std::shared_ptr<livekit::ICameraCapturer> _dshowCap;
+	// An automatic preference (0x0) is valid only while its concrete
+	// capture mode still matches the manager's active configuration.
+	struct CameraSettingsCommit {
+		livekit::CameraCaptureConfig preference;
+		livekit::CameraCaptureConfig active;
+	};
+	std::optional<CameraSettingsCommit> _committedCameraSettings;
+	struct DeferredCameraSelection {
+		uint64_t session;
+		uint64_t revision;
+		livekit::CameraCaptureConfig preference;
+	};
+	std::optional<DeferredCameraSelection> _deferredCameraSelection;
+	CameraDeviceDiscovery::Request _settingsCameraDiscovery;
+	CameraSwitchCompletionOwner::Ticket _pendingCameraSwitch;
 	std::unique_ptr<CameraSwitchCompletionOwner> _cameraCompletionOwner;
 	OpenMeeting::SessionManager *_cameraSessionManager = nullptr;
 	std::unique_ptr<Platform::ScreenLockMonitor> _screenLockMonitor;
@@ -767,11 +801,8 @@ private:
 
 	// LiveKit async communication core
 	std::shared_ptr<livekit::Room> _room;
-	std::shared_ptr<livekit::RoomListener> _roomListener;
 	std::atomic<bool> _sessionRunning{false};
 
-	std::shared_ptr<livekit::LocalVideoTrack> _localVideoTrack;
-	std::shared_ptr<livekit::LocalAudioTrack> _localAudioTrack;
 	std::shared_ptr<livekit::VideoSource> _localVideoSource;
 	const void *_lastNotifiedCameraPreviewSourcePtr = nullptr;
 	void notifyMeetingCameraPreviewSourceChanged();

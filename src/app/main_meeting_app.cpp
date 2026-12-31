@@ -33,6 +33,8 @@
 #include <QtGui/QPainter>
 #include <QtGui/QSessionManager>
 #include <QtCore/QDir>
+#include <QtCore/QProcess>
+#include <QtCore/QProcessEnvironment>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QThreadPool>
 #include <QtCore/QSettings>
@@ -49,6 +51,8 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/app_branding.h"
 #include "src/ui/app_translation.h"
+#include "src/ui/main_shell_window.h"
+#include "src/ui/channel/channel_main_window.h"
 #include "src/ui/meeting_main_window.h"
 #include "src/ui/meeting_room_window.h"
 #include "src/ui/render/module_video_canvas.h"
@@ -766,6 +770,39 @@ int RunMeetingApp(int argc, char *argv[]) {
 #endif
 	automationWs.clearSecret();
 	int startupExitCode = 0;
+	const QString appExecutablePath = QCoreApplication::applicationFilePath();
+	const QStringList safeRestartArguments = [](QStringList rawArgs) {
+		QStringList filtered;
+		for (int i = 1; i < rawArgs.size(); ++i) {
+			const QString &arg = rawArgs.at(i);
+			if (arg == QStringLiteral("--automation-ws-port") ||
+				arg == QStringLiteral("--automation-ws-ready-file") ||
+				arg == QStringLiteral("-u") ||
+				arg == QStringLiteral("--username") ||
+				arg == QStringLiteral("-p") ||
+				arg == QStringLiteral("--password")) {
+				if (i + 1 < rawArgs.size()) {
+					auto &secretVal = rawArgs[i + 1];
+					secretVal.fill(QChar(u'\0'));
+					secretVal.clear();
+				}
+				++i; // Skip the paired transient value token
+				continue;
+			}
+			if (arg.startsWith(QStringLiteral("--automation-ws-port=")) ||
+				arg.startsWith(QStringLiteral("--automation-ws-ready-file=")) ||
+				arg.startsWith(QStringLiteral("--username=")) ||
+				arg.startsWith(QStringLiteral("--password="))) {
+				auto &secretVal = rawArgs[i];
+				secretVal.fill(QChar(u'\0'));
+				secretVal.clear();
+				continue;
+			}
+			filtered.append(arg);
+		}
+		return filtered;
+	}(QCoreApplication::arguments());
+	bool restartAfterShutdown = false;
 #if COHAVORA_ENABLE_DEBUG_OPTIONS
 	if (debugLogin.status == MeetingApp::DebugLoginOptionStatus::Enabled) {
 		const bool loggedIn = LoginWithDebugCredentials(
@@ -779,7 +816,8 @@ int RunMeetingApp(int argc, char *argv[]) {
 	}
 #endif
 
-	std::unique_ptr<MeetingUI::MeetingMainWindow> mainWindow;
+	std::unique_ptr<MeetingUI::MainShellWindowInterface> mainWindow;
+	MeetingUI::MeetingMainWindow *meetingMainWindowPtr = nullptr;
 	QPointer<MeetingUI::LoginDialog> startupLogin;
 #if defined(__linux__)
 	QPointer<QTimer> startupLoadingTimer;
@@ -820,91 +858,143 @@ int RunMeetingApp(int argc, char *argv[]) {
 			// remaining hidden ones so their coordinators cannot enqueue later.
 			if (mainWindow) {
 				mainWindow->prepareForQuit();
-				mainWindow->close();
-			}
-			// Deleting a room can also destroy other top-level widgets in the snapshot.
-			QList<QPointer<MeetingUI::MeetingRoomWindow>> rooms;
-			for (auto* widget : QApplication::topLevelWidgets()) {
-				if (auto* room = qobject_cast<MeetingUI::MeetingRoomWindow*>(widget)) {
-					rooms.append(QPointer<MeetingUI::MeetingRoomWindow>(room));
+				if (auto *winWidget = mainWindow->asWidget()) {
+					winWidget->close();
 				}
 			}
-			for (const auto& room : rooms) {
-				if (room) {
-					room->close();
-#ifdef Q_OS_LINUX
-					if (livekit::render::GlVideoCanvas::deferWaylandWindowDeletion(room.data())) continue;
-#endif
-					delete room.data();
-				}
-			}
-			mainWindow.reset();
-			MeetingUI::MeetingRoomWindow::closeStandaloneNotices();
-			MeetingUI::MeetingLogConsoleWindow::DestroyInstance();
-			// Drain all active DX11/module and OpenGL render owners across every
-			// desktop platform before exiting app.exec() so worker threads never
-			// race ~QApplication or static telemetry/CRT destructors.
-#ifdef Q_OS_LINUX
-			constexpr int kShutdownStepCount = 4;
-#else
-			constexpr int kShutdownStepCount = 3;
-#endif
-			auto remaining = std::make_shared<std::atomic<int>>(kShutdownStepCount);
-			auto sawRetainedFailure = std::make_shared<std::atomic<bool>>(false);
-			auto completeStep = [remaining, sawRetainedFailure, finished = std::move(finished)](bool retainedFailure) mutable {
-				if (retainedFailure) {
-					sawRetainedFailure->store(true, std::memory_order_release);
-				}
-				if (remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-					if (sawRetainedFailure->load(std::memory_order_acquire)) {
-						std::_Exit(1);
+			auto finalizeStep = std::make_shared<std::function<void()>>();
+			std::weak_ptr<std::function<void()>> weakFinalize = finalizeStep;
+			*finalizeStep = [&, finished = std::move(finished), weakFinalize]() mutable {
+				const auto *curThread = QThread::currentThread();
+				if (curThread && curThread->loopLevel() > 1) {
+					if (auto *popup = QApplication::activePopupWidget()) {
+						popup->close();
 					}
-					if (finished) finished();
-				}
-			};
-#ifdef Q_OS_LINUX
-			session.shutdownCredentialsAsync([completeStep]() mutable { completeStep(false); });
-#endif
-			livekit::render::ModuleVideoCanvas::drainRenderOwners(completeStep);
-			livekit::render::GlVideoCanvas::drainWaylandOwners(completeStep);
-			using DrainOutcome = OpenMeeting::SessionShutdownService::DrainOutcome;
-			shutdownService.DrainWithOutcomeAsync([&, completeStep](DrainOutcome initialOutcome) mutable {
-				const bool hadRetainedFailure = (initialOutcome != DrainOutcome::DrainedClean);
-				shutdownService.SubmitCleanup(
-					[history = std::move(telemetryHistory), run = std::move(processRun),
-					 diagnostics, hadRetainedFailure]() mutable {
-						// All final session snapshots have entered the history queue.
-						const auto historyClose = history->Close();
-						if (hadRetainedFailure ||
-						    historyClose.state != livekit::telemetry::TelemetryCloseState::Completed) {
-							diagnostics->TryEmit(livekit::diagnostic::Event::Issue(
-								livekit::diagnostic::IssueCode::NativeCleanupFailed));
+					if (auto *modal = QApplication::activeModalWidget()) {
+						if (auto *dialog = qobject_cast<QDialog *>(modal)) {
+							dialog->reject();
+						} else {
+							modal->close();
 						}
-						livekit::telemetry::InstallTelemetryHistoryStore({});
-						history.reset();
-						run.reset();
-						livekit::telemetry::InstallStabilityLedger({});
-						diagnostics->Close(livekit::diagnostic::ShutdownReason::UserExit);
-					});
-				if (hadRetainedFailure) {
-					// Retained native owners remain safely isolated in failedJobs; once
-					// the final telemetry/diagnostic flush finishes, terminate cleanly
-					// without running static destructors over unsafe resources.
-					shutdownService.DrainWithOutcomeAsync([completeStep](DrainOutcome) mutable {
-						completeStep(true);
-					});
-				} else {
-					shutdownService.ShutdownAsync([completeStep]() mutable {
-						completeStep(false);
-					});
+					}
+					for (auto *topWidget : QApplication::topLevelWidgets()) {
+						if (auto *dlg = qobject_cast<QDialog *>(topWidget)) {
+							if (dlg->isVisible() || dlg->isModal()) {
+								dlg->reject();
+							}
+						}
+					}
+					if (auto locked = weakFinalize.lock()) {
+						QTimer::singleShot(10, &app, [locked] { (*locked)(); });
+					}
+					return;
 				}
-			});
-		}, [] {
-			// Reject the current modal without deleting its parent. The guard
-			// resumes shutdown only after all nested exec() calls have returned.
+
+				// Deleting a room can also destroy other top-level widgets in the snapshot.
+				QList<QPointer<MeetingUI::MeetingRoomWindow>> rooms;
+				for (auto* widget : QApplication::topLevelWidgets()) {
+					if (auto* room = qobject_cast<MeetingUI::MeetingRoomWindow*>(widget)) {
+						rooms.append(QPointer<MeetingUI::MeetingRoomWindow>(room));
+					}
+				}
+				for (const auto& room : rooms) {
+					if (room) {
+						room->close();
+#ifdef Q_OS_LINUX
+						if (livekit::render::GlVideoCanvas::deferWaylandWindowDeletion(room.data())) continue;
+#endif
+						delete room.data();
+					}
+				}
+				meetingMainWindowPtr = nullptr;
+				mainWindow.reset();
+				MeetingUI::MeetingRoomWindow::closeStandaloneNotices();
+				MeetingUI::MeetingLogConsoleWindow::DestroyInstance();
+				// Drain all active DX11/module and OpenGL render owners across every
+				// desktop platform before exiting app.exec() so worker threads never
+				// race ~QApplication or static telemetry/CRT destructors.
+#ifdef Q_OS_LINUX
+				constexpr int kShutdownStepCount = 4;
+#else
+				constexpr int kShutdownStepCount = 3;
+#endif
+				auto remaining = std::make_shared<std::atomic<int>>(kShutdownStepCount);
+				auto sawRetainedFailure = std::make_shared<std::atomic<bool>>(false);
+				auto completeStep = [remaining, sawRetainedFailure, finished = std::move(finished)](bool retainedFailure) mutable {
+					if (retainedFailure) {
+						sawRetainedFailure->store(true, std::memory_order_release);
+					}
+					if (remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) {
+						if (sawRetainedFailure->load(std::memory_order_acquire)) {
+							std::_Exit(1);
+						}
+						if (finished) finished();
+					}
+				};
+#ifdef Q_OS_LINUX
+				session.shutdownCredentialsAsync([completeStep]() mutable { completeStep(false); });
+#endif
+				livekit::render::ModuleVideoCanvas::drainRenderOwners(completeStep);
+				livekit::render::GlVideoCanvas::drainWaylandOwners(completeStep);
+				using DrainOutcome = OpenMeeting::SessionShutdownService::DrainOutcome;
+				shutdownService.DrainWithOutcomeAsync([&, completeStep](DrainOutcome initialOutcome) mutable {
+					const bool hadRetainedFailure = (initialOutcome != DrainOutcome::DrainedClean);
+					shutdownService.SubmitCleanup(
+						[history = std::move(telemetryHistory), run = std::move(processRun),
+						 diagnostics, hadRetainedFailure]() mutable {
+							// All final session snapshots have entered the history queue.
+							const auto historyClose = history->Close();
+							if (hadRetainedFailure ||
+							    historyClose.state != livekit::telemetry::TelemetryCloseState::Completed) {
+								diagnostics->TryEmit(livekit::diagnostic::Event::Issue(
+									livekit::diagnostic::IssueCode::NativeCleanupFailed));
+							}
+							livekit::telemetry::InstallTelemetryHistoryStore({});
+							history.reset();
+							run.reset();
+							livekit::telemetry::InstallStabilityLedger({});
+							diagnostics->Close(livekit::diagnostic::ShutdownReason::UserExit);
+						});
+					if (hadRetainedFailure) {
+						// Retained native owners remain safely isolated in failedJobs; once
+						// the final telemetry/diagnostic flush finishes, terminate cleanly
+						// without running static destructors over unsafe resources.
+						shutdownService.DrainWithOutcomeAsync([completeStep](DrainOutcome) mutable {
+							completeStep(true);
+						});
+					} else {
+						shutdownService.ShutdownAsync([completeStep]() mutable {
+							completeStep(false);
+						});
+					}
+				});
+			};
+			(*finalizeStep)();
+		}, [&] {
+			// Prepare main shell for quit and reject active popups/modals without
+			// deleting their parent while nested exec() frames are still unwinding.
+			if (startupLogin) {
+				startupLogin->reject();
+			}
+			if (mainWindow) {
+				mainWindow->prepareForQuit();
+				if (auto *winWidget = mainWindow->asWidget()) {
+					winWidget->close();
+				}
+			}
+			if (auto *popup = QApplication::activePopupWidget()) {
+				popup->close();
+			}
 			if (auto* modal = QApplication::activeModalWidget()) {
 				if (auto* dialog = qobject_cast<QDialog*>(modal)) dialog->reject();
 				else modal->close();
+			}
+			for (auto *topWidget : QApplication::topLevelWidgets()) {
+				if (auto *dlg = qobject_cast<QDialog *>(topWidget)) {
+					if (dlg->isVisible() || dlg->isModal()) {
+						dlg->reject();
+					}
+				}
 			}
 		});
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
@@ -947,19 +1037,32 @@ int RunMeetingApp(int argc, char *argv[]) {
 				std::memory_order_release);
 		}
 		ensureDesktopUiInitialized();
-		mainWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
+		if (session.activeWorkspaceMode() == OpenMeeting::WorkspaceMode::Channel) {
+			meetingMainWindowPtr = nullptr;
+			mainWindow = std::make_unique<MeetingUI::ChannelMainWindow>();
+		} else {
+			auto meetingWindow = std::make_unique<MeetingUI::MeetingMainWindow>();
+			meetingMainWindowPtr = meetingWindow.get();
+			mainWindow = std::move(meetingWindow);
+		}
 		mainWindow->setQuitRequestedHandler([&] { shutdownGuard.Request(); });
+		mainWindow->setRestartRequestedHandler([&] {
+			restartAfterShutdown = true;
+			shutdownGuard.Request();
+		});
 		mainWindow->setSkipSpontaneousCloseConfirmation(
 			IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested));
 #if defined(COHAVORA_ENABLE_AUTOMATION_WS)
 		if (automationBridge) {
-			automationBridge->setMainWindow(mainWindow.get());
+			automationBridge->setMainWindow(meetingMainWindowPtr);
 		}
 #endif
-		if (IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
-			mainWindow->show();
-		} else {
-			MeetingUI::AppTheme::showWithFade(*mainWindow, 140);
+		if (auto *winWidget = mainWindow->asWidget()) {
+			if (IsAutomatedOrHeadlessLaunch(debugLogin.debugEnabled, nativeAutomationWsRequested)) {
+				winWidget->show();
+			} else {
+				MeetingUI::AppTheme::showWithFade(*winWidget, 140);
+			}
 		}
 	};
 	std::function<void()> showStartupLogin;
@@ -1117,7 +1220,21 @@ int RunMeetingApp(int argc, char *argv[]) {
 	livekit::WebRTCManager::Instance().Deinitialize();
 
 	if (result == 0 && startupExitCode != 0) return startupExitCode;
-	return result == 0 && !probeEvidenceComplete ? 5 : result;
+	if (result == 0 && !probeEvidenceComplete) return 5;
+	if (restartAfterShutdown && result == 0 && !appExecutablePath.isEmpty()) {
+		QProcess proc;
+		proc.setProgram(appExecutablePath);
+		proc.setArguments(safeRestartArguments);
+		auto env = QProcessEnvironment::systemEnvironment();
+		env.remove(QStringLiteral("COHAVORA_AUTOMATION_WS_PORT"));
+		env.remove(QStringLiteral("COHAVORA_AUTOMATION_WS_SECRET"));
+		env.remove(QStringLiteral("COHAVORA_AUTOMATION_WS_READY_FILE"));
+		proc.setProcessEnvironment(env);
+		if (!proc.startDetached()) {
+			qWarning() << "Failed to start detached Cohavora instance for workspace mode switch.";
+		}
+	}
+	return result;
 }
 
 int main(int argc, char *argv[]) {

@@ -74,7 +74,8 @@ void ContactRequestItemDelegate::paint(
     InitialsAvatarPainter::paintAvatar(
         *painter, avatarRect, peerId, peerName, OpenMeeting::PresenceStatus::Offline, Theme::color(Theme::ColorRole::Surface));
 
-    const bool showActionButtons = (status == OpenMeeting::ContactRequestStatus::Pending && incoming);
+    const bool showActionButtons = status == OpenMeeting::ContactRequestStatus::Pending &&
+        incoming && !peerId.isEmpty() && !index.data(RequestIdRole).toString().isEmpty();
     const QRect acceptRect = acceptButtonRect(card);
     const QRect declineRect = declineButtonRect(card);
     const int rightAreaLeft = showActionButtons
@@ -84,9 +85,7 @@ void ContactRequestItemDelegate::paint(
     const int textLeft = static_cast<int>(avatarRect.right()) + 12;
     const int textWidth = std::max(40, rightAreaLeft - textLeft);
 
-    const QString titleText = incoming
-        ? QCoreApplication::translate("MeetingUI", "%1 wants to add you").arg(peerName)
-        : QCoreApplication::translate("MeetingUI", "Request sent to %1").arg(peerName);
+    const QString titleText = index.data(Qt::AccessibleTextRole).toString();
 
     painter->setFont(Style::fontFor(Style::TypographyRole::BodyMedium));
     painter->setPen(Theme::color(Theme::ColorRole::Text));
@@ -127,16 +126,7 @@ void ContactRequestItemDelegate::paint(
         painter->setPen(Theme::color(Theme::ColorRole::Text));
         painter->drawText(declineRect, Qt::AlignCenter, QCoreApplication::translate("MeetingUI", "Decline"));
     } else {
-        QString statusText;
-        if (status == OpenMeeting::ContactRequestStatus::Accepted) {
-            statusText = QCoreApplication::translate("MeetingUI", "Accepted");
-        } else if (status == OpenMeeting::ContactRequestStatus::Rejected) {
-            statusText = QCoreApplication::translate("MeetingUI", "Declined");
-        } else if (status == OpenMeeting::ContactRequestStatus::Unknown) {
-            statusText = QCoreApplication::translate("MeetingUI", "Unsupported");
-        } else {
-            statusText = QCoreApplication::translate("MeetingUI", "Pending");
-        }
+        const QString statusText = index.data(Qt::AccessibleDescriptionRole).toString();
         painter->setFont(Style::fontFor(Style::TypographyRole::Caption));
         painter->setPen(Theme::color(Theme::ColorRole::TextMuted));
         const QRect statusRect(rightAreaLeft, card.top(), card.right() - kCardPaddingRight - rightAreaLeft, card.height());
@@ -157,7 +147,9 @@ bool ContactRequestItemDelegate::editorEvent(
     const bool incoming = index.data(RequestIncomingRole).toBool();
     const auto status = static_cast<OpenMeeting::ContactRequestStatus>(
         index.data(RequestStatusRole).toInt());
-    const bool actionable = (status == OpenMeeting::ContactRequestStatus::Pending && incoming);
+    const bool actionable = status == OpenMeeting::ContactRequestStatus::Pending &&
+        incoming && !index.data(RequestPeerUserIdRole).toString().isEmpty() &&
+        !index.data(RequestIdRole).toString().isEmpty();
 
     if (event->type() == QEvent::MouseMove) {
         const auto *me = static_cast<QMouseEvent *>(event);

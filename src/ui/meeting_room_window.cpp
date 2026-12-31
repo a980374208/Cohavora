@@ -19,9 +19,11 @@
 #include <QtGui/QGuiApplication>
 #include <QtWidgets/QMenu>
 #include "src/core/meeting_chat_store.h"
+#include "src/ui/meeting_chat_model.h"
 #include "src/core/meeting_transcript_store.h"
 #include "src/ui/meeting_transcript_model.h"
 #include "src/ui/meeting_room_window.h"
+#include "src/ui/detail/meeting_room_video_canvas_binding.h"
 #include "src/ui/meeting_layout_controls.h"
 #include "src/core/video_layout_geometry.h"
 #include "src/ui/ui_timing_observer.h"
@@ -62,7 +64,6 @@
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
 #include <QtGui/QTextDocument>
-#include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDateTimeEdit>
 #include <QtWidgets/QDialog>
@@ -72,8 +73,6 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
-#include <QtWidgets/QPlainTextEdit>
-#include <QtWidgets/QTextEdit>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QInputDialog>
@@ -385,6 +384,20 @@ bool isChatSenderPlaceholderName(const QString &name) {
 		|| normalized == QStringLiteral("participant name");
 }
 
+OpenMeeting::RemoteChatSender currentChatSender(
+		const std::shared_ptr<OpenMeeting::MeetingCoordinator> &coordinator,
+		const QString &identity) {
+	if (!coordinator || identity.isEmpty()) return {};
+	const auto info = coordinator->participantInfo(identity);
+	if (!info || info->isLocal || info->identity != identity) return {};
+	const auto &key = info->participantKey;
+	if (key.native_room_generation != coordinator->nativeRoomGeneration() ||
+		key.identity != identity.toStdString() ||
+		!livekit::IsParticipantTicketActive(info->participantTicket, key)) return {};
+	return {coordinator->diagnosticContext().session_generation, key.native_room_generation,
+		key.incarnation, QString::fromStdString(key.sid), identity};
+}
+
 QString resolveParticipantDisplayName(
 	const std::shared_ptr<OpenMeeting::MeetingCoordinator> &coordinator,
 	const QString &senderIdentity,
@@ -410,23 +423,6 @@ QString resolveParticipantDisplayName(
 		}
 	}
 	return displayName.isEmpty() ? QCoreApplication::translate("MeetingUI", "Participants") : displayName;
-}
-
-bool IsTextInputWidget(const QWidget *widget) {
-	for (const QWidget *cur = widget; cur; cur = cur->parentWidget()) {
-		if (qobject_cast<const QLineEdit *>(cur) ||
-			qobject_cast<const QTextEdit *>(cur) ||
-			qobject_cast<const QPlainTextEdit *>(cur) ||
-			qobject_cast<const QAbstractSpinBox *>(cur)) {
-			return true;
-		}
-		if (const auto *combo = qobject_cast<const QComboBox *>(cur)) {
-			if (combo->isEditable()) {
-				return true;
-			}
-		}
-	}
-	return false;
 }
 
 } // namespace
@@ -700,6 +696,7 @@ MeetingRoomWindow::MeetingRoomWindow(
 }
 
 MeetingRoomWindow::~MeetingRoomWindow() {
+	if (_videoCanvasBinding) _videoCanvasBinding->revoke();
 	MeetingUI::Platform::DisconnectUiaForWidgetTree(this);
 	_osNetworkMonitor.reset();
 	endPushToTalk();
@@ -712,11 +709,7 @@ MeetingRoomWindow::~MeetingRoomWindow() {
 	if (_cameraDeviceMonitor) {
 		_cameraDeviceMonitor->stop();
 	}
-	if (_hotplugCallbacks) {
-		_hotplugCallbacks->Revoke();
-		_hotplugCallbacks.reset();
-	}
-	_hotplugCameraDiscoveryToken.reset();
+	cancelCameraDiscovery();
 	if (_mediaIntentGeneration != 0) {
 		_mediaIntent.EndSession(_mediaIntentGeneration);
 		_mediaIntentGeneration = 0;
@@ -981,8 +974,7 @@ void MeetingRoomWindow::initLayout() {
 			handle->startSystemMove();
 		}
 	});
-	QString mId = _coordinator ? _coordinator->currentMeetingId() : QString();
-	if (mId.isEmpty()) mId = _config.meetingId;
+	const QString mId = effectiveMeetingId();
 	if (!mId.isEmpty()) {
 		_topBar->setMeetingId(mId);
 		setWindowTitle(QCoreApplication::translate("MeetingUI", "Cohavora - Meeting ID: %1").arg(mId));
@@ -993,8 +985,7 @@ void MeetingRoomWindow::initLayout() {
 		Style::setSurfaceRole(*_videoCanvas, Style::SurfaceRole::MediaCanvasExcluded);
 		_videoCanvas->setGeometry(_stageContainer->rect());
 		_videoCanvas->hide();
-		connect(_videoCanvas, &livekit::render::VideoCanvas::rendererUnavailable,
-		        this, &MeetingRoomWindow::fallBackToQtCpuBackend, Qt::QueuedConnection);
+		setupVideoCanvasInteractions();
 	} else {
 		LogToConsole(LogCategory::WebRTC, "RENDER",
 			QCoreApplication::translate("MeetingUI", "Qt CPU video backend: ") + livekit::render::RenderDiagnosticsSafeSummary(_renderDiagnostics));
@@ -1251,20 +1242,25 @@ void MeetingRoomWindow::initLayout() {
 	connect(_chatSidebar, &OpenMeeting::MeetingChatSidebarWidget::recallRequested, this, [this](const QString &msgId, const QString &recipientIdentity) {
 		if (!_chatSidebar) return;
 		const auto item = _chatSidebar->findMessage(msgId);
-		if (item.id.isEmpty() || item.isRecalled ||
-			(item.type != OpenMeeting::ChatMessageType::Text && item.seq <= 0)) {
+		const bool attachment = item.type != OpenMeeting::ChatMessageType::Text;
+		if (item.id.isEmpty() || !item.isMine || item.isRecalled || (attachment && item.seq <= 0) ||
+			item.isPrivate != !recipientIdentity.isEmpty() || item.recipientIdentity != recipientIdentity) {
 			return;
 		}
-		const auto wireId = item.type == OpenMeeting::ChatMessageType::Text ? msgId
-			: QStringLiteral("attachment-seq/%1").arg(item.seq);
-		if (!_coordinator || !_coordinator->recallChatMessage(wireId, recipientIdentity)) {
+		const auto wireId = attachment ? OpenMeeting::RemoteChatOrigin::attachmentWireId(item.seq) : msgId;
+		const auto coordinator = _coordinator;
+		const QPointer<MeetingRoomWindow> guard(this);
+		const bool sent = coordinator && coordinator->recallChatMessage(
+			wireId, recipientIdentity, attachment ? msgId : QString());
+		if (!guard) return;
+		if (!sent) {
 			QToolTip::showText(QCursor::pos(), QCoreApplication::translate("MeetingUI", "Could not send recall. Try again."), this);
 			return;
 		}
 		if (_chatSidebar) {
 			_chatSidebar->markMessageRecalled(msgId, QStringLiteral("local"), _config.displayName, true);
 		}
-		scheduleChatSave();
+		if (guard) scheduleChatSave();
 	});
 
 	_localTile = new VideoTileWidget(QCoreApplication::translate("MeetingUI", "%1 (Me)").arg(_config.displayName), true, _stageContainer);
@@ -1432,11 +1428,6 @@ void MeetingRoomWindow::initLayout() {
 		LogToConsole(LogCategory::Media, "SPEAKER", muted ? QCoreApplication::translate("MeetingUI", "User muted speaker output") : QCoreApplication::translate("MeetingUI", "User requested to enable speaker output"));
 	}, lifetime());
 
-	_bottomBar->toggleVideoRequested() | rpl::on_next([this](bool enabled) {
-		requestLocalCamera(enabled);
-		LogToConsole(LogCategory::Media, "VIDEO", enabled ? QCoreApplication::translate("MeetingUI", "User requested to enable local video") : QCoreApplication::translate("MeetingUI", "User disabled local video"));
-	}, lifetime());
-
 	setupInvitationBinding();
 
 	setupWhiteboardBinding();
@@ -1517,6 +1508,13 @@ void MeetingRoomWindow::initLayout() {
 	}, lifetime());
 
 	if (_coordinator) {
+		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::participantJoined,
+			this, [this](const QString &identity, const QString &) {
+			if (_chatSidebar && _chatSidebar->model()) {
+				_chatSidebar->model()->restoreRemoteSender(currentChatSender(_coordinator, identity));
+			}
+		});
+
 		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatTextEnvelopeReceived,
 			this, [this](const QString &msgId, const QString &senderIdentity, const QString &senderName,
 						 const QString &text, int64_t seq, bool isPrivate, const QString &recipientIdentity) {
@@ -1545,7 +1543,7 @@ void MeetingRoomWindow::initLayout() {
 			}
 
 			if (_chatSidebar) {
-				_chatSidebar->appendMessage(item);
+				_chatSidebar->appendMessage(item, {currentChatSender(_coordinator, senderIdentity), msgId});
 			}
 
 			updateChatUnread(true);
@@ -1594,11 +1592,22 @@ void MeetingRoomWindow::initLayout() {
 
 		connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::chatMessageRecalled,
 			this, [this](const QString &msgId, const QString &senderIdentity, const QString &senderName,
-						 bool /*isPrivate*/, const QString & /*recipientIdentity*/) {
+						 bool isPrivate, const QString &recipientIdentity) {
+			const auto coordinator = _coordinator;
+			if (!_chatSidebar || !coordinator) return;
+			const auto sender = currentChatSender(coordinator, senderIdentity);
+			if (!sender.valid()) return;
 			const auto dispName = resolveParticipantDisplayName(
-				_coordinator, senderIdentity, senderName);
-			if (_chatSidebar && _chatSidebar->markMessageRecalled(msgId, senderIdentity, dispName, false)) {
-				scheduleChatSave();
+				coordinator, senderIdentity, senderName);
+			const QPointer<MeetingRoomWindow> guard(this);
+			const auto result = _chatSidebar->markRemoteRecalled(
+				{sender, msgId}, isPrivate, recipientIdentity, dispName);
+			if (!result.updated) return;
+			if (guard) scheduleChatSave();
+			// Cancellation can synchronously notify failure. Commit the recall first.
+			if (!result.receivingTransferId.isEmpty() &&
+				coordinator->diagnosticContext().session_generation == sender.session) {
+				coordinator->cancelChatMediaReceiving(result.receivingTransferId);
 			}
 		});
 
@@ -1616,7 +1625,8 @@ void MeetingRoomWindow::initLayout() {
 				_chatSidebar->startReceivingMedia(
 					transferId, senderIdentity, dispName, mediaType, fileName, totalSize, seq,
 					isPrivate, recipientIdentity, recipientName,
-					_coordinator ? _coordinator->nextChatDisplayOrder() : 0);
+					_coordinator ? _coordinator->nextChatDisplayOrder() : 0,
+					currentChatSender(_coordinator, senderIdentity));
 			}
 
 			updateChatUnread(true);
@@ -1925,7 +1935,7 @@ void MeetingRoomWindow::syncShareToolbarMediaState() {
 	const bool available = _bottomBar && !_bottomBar->inRecovery();
 	const bool sharedAudio = available && _coordinator && _coordinator->isMeetingReady() &&
 		_coordinator->systemAudioSharingAvailable();
-	_sharePresentationController->setMediaState(_config.audioMuted, _config.videoEnabled, available, sharedAudio);
+	_sharePresentationController->setMediaState(_config.audioMuted, cameraControlActive(), available, sharedAudio);
 }
 
 void MeetingRoomWindow::setupSharePresentationController() {
@@ -1967,7 +1977,7 @@ void MeetingRoomWindow::setupSharePresentationController() {
 		if (_bottomBar) _bottomBar->showSpeakerDeviceMenu(globalPos);
 	};
 	hooks.onVideoToggle = [this] {
-		if (_bottomBar && !_bottomBar->inRecovery()) requestLocalCamera(!_config.videoEnabled);
+		if (_bottomBar && !_bottomBar->inRecovery()) requestLocalCamera(!cameraControlActive());
 	};
 	hooks.onVideoDeviceMenu = [this](const QPoint &globalPos) {
 		if (_bottomBar) _bottomBar->showVideoDeviceMenu(globalPos);
@@ -2035,9 +2045,12 @@ void MeetingRoomWindow::setupSharePresentationController() {
 }
 
 QString MeetingRoomWindow::effectiveMeetingId() const {
-	QString mId = _coordinator ? _coordinator->currentMeetingId() : QString();
-	if (mId.isEmpty()) mId = _config.meetingId;
-	return mId.trimmed();
+	const auto configured = _config.meetingId.trimmed();
+	// Before admission the reused coordinator can still name the previous room.
+	if (_preparingMedia && !_mediaPreparation && !configured.isEmpty() && _coordinator &&
+		_coordinator->state() == OpenMeeting::MeetingState::Idle) return configured;
+	const auto current = _coordinator ? _coordinator->currentMeetingId().trimmed() : QString();
+	return current.isEmpty() ? configured : current;
 }
 
 QString MeetingRoomWindow::chatAccountScopeKey() const {
@@ -2717,37 +2730,52 @@ bool MeetingRoomWindow::eventFilter(QObject *watched, QEvent *event) {
 		QResizeEvent layoutEvent(size(), size());
 		resizeEvent(&layoutEvent);
 	}
-	if (event->type() == QEvent::ApplicationDeactivate ||
-		(watched == this &&
-		 (event->type() == QEvent::WindowDeactivate ||
-		  event->type() == QEvent::Hide ||
-		  event->type() == QEvent::Close))) {
-		if (_pushToTalkActive) {
+	const auto type = event->type();
+	const auto isStage = [this](const QWidget *widget) {
+		return widget && (widget == this || widget == _stageContainer ||
+			(widget->parentWidget() == _stageContainer &&
+			 (widget == _videoCanvas || qobject_cast<const VideoTileWidget *>(widget))));
+	};
+	if (type == QEvent::MouseButtonPress && watched != this && _stageContainer && !_stageContainer->hasFocus()) {
+		// GPU surfaces forward clicks with sendEvent(), bypassing native click focus.
+		// Leave embedded controls and the tile's own click handler in charge of their actions.
+		const auto *mouse = static_cast<QMouseEvent *>(event);
+		auto *target = qobject_cast<QWidget *>(watched);
+		if (mouse->button() == Qt::LeftButton && isStage(target) && !target->childAt(mouse->pos())) {
+			QPointer<QWidget> guard(target);
+			_stageContainer->setFocus(Qt::MouseFocusReason);
+			return !guard;
+		}
+	} else if (_pushToTalkActive && (type == QEvent::FocusOut || type == QEvent::FocusIn)) {
+		// A previously unfocused stage can transfer focus without a widget FocusOut.
+		const auto *widget = qobject_cast<QWidget *>(watched);
+		if ((widget && widget->window() == this) || (type == QEvent::FocusOut && watched == windowHandle())) {
 			endPushToTalk();
 		}
-	} else if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
-		auto *keyEvent = static_cast<QKeyEvent *>(event);
-		if (keyEvent->key() == Qt::Key_Space &&
-			_sessionRunning && !_closeRequested && !_closingForSessionInvalidation &&
-			isPushToTalkEnabled()) {
-			QWidget *target = qobject_cast<QWidget *>(watched);
-			const bool inThisWindow = (watched == this) || (target && isAncestorOf(target));
-			QWidget *focused = QApplication::focusWidget();
-			const bool focusIsText = focused && isAncestorOf(focused) && IsTextInputWidget(focused);
-			if (inThisWindow && !IsTextInputWidget(target) && !focusIsText) {
-				if (event->type() == QEvent::KeyPress) {
-					if (_pushToTalkActive) {
-						return true;
-					}
-					if (!keyEvent->isAutoRepeat() && _config.audioMuted) {
-						beginPushToTalk();
-						return true;
-					}
-				} else if (_pushToTalkActive) {
-					if (keyEvent->isAutoRepeat()) {
-						return true;
-					}
+	} else if (type == QEvent::ApplicationDeactivate ||
+		(watched == this && (type == QEvent::WindowDeactivate || type == QEvent::Hide || type == QEvent::Close))) {
+		endPushToTalk();
+	} else if (type == QEvent::KeyPress || type == QEvent::KeyRelease) {
+		const auto *keyEvent = static_cast<QKeyEvent *>(event);
+		if (keyEvent->key() == Qt::Key_Space) {
+			const auto *target = qobject_cast<QWidget *>(watched);
+			const bool inThisWindow = target && target->window() == this;
+			// Only an accepted Space press owns this window's temporary unmute.
+			// Its release must still settle it after focus or modifiers changed.
+			if (_pushToTalkActive) {
+				const bool consume = inThisWindow || watched == windowHandle();
+				if (type == QEvent::KeyRelease && !keyEvent->isAutoRepeat()) {
 					endPushToTalk();
+				}
+				return consume;
+			}
+			if (inThisWindow && type == QEvent::KeyPress && !keyEvent->isAutoRepeat() &&
+				keyEvent->modifiers() == Qt::NoModifier && _sessionRunning && !_closeRequested &&
+				!_closingForSessionInvalidation && _config.audioMuted) {
+				// Check focus as well as the receiver: ignored keys bubble up from controls.
+				const auto *focused = QApplication::focusWidget();
+				if (isStage(target) && (!focused || isStage(focused)) && isPushToTalkEnabled()) {
+					beginPushToTalk();
 					return true;
 				}
 			}
@@ -2757,6 +2785,10 @@ bool MeetingRoomWindow::eventFilter(QObject *watched, QEvent *event) {
 }
 
 void MeetingRoomWindow::setupDesktopShellHooks(bool startOsLockMonitor) {
+	// Tab reaches one stable stage instead of each participant's transient video tile.
+	_stageContainer->setFocusPolicy(Qt::StrongFocus);
+	_stageContainer->setAccessibleName(QCoreApplication::translate("MeetingUI", "Video"));
+	if (focusPolicy() == Qt::NoFocus) setFocusPolicy(Qt::ClickFocus);
 	if (!_appEventFilterInstalled && qApp) {
 		qApp->installEventFilter(this);
 		_appEventFilterInstalled = true;
@@ -2892,6 +2924,7 @@ void MeetingRoomWindow::handleSystemPowerSuspending() {
 	ScopedSystemMediaIntentApply scoped(this);
 
 	if ((tr.actions & cohavora::media::kMediaActionSuspendMic) != 0) {
+		updatePendingMicrophone(true);
 		if (_coordinator) {
 			_coordinator->setLocalAudioMuted(true);
 		} else {
@@ -2906,13 +2939,15 @@ void MeetingRoomWindow::handleSystemPowerSuspending() {
 		}
 	}
 	if ((tr.actions & cohavora::media::kMediaActionSuspendCam) != 0) {
+		updatePendingCamera(false);
 		if (!_currentCameraPath.isEmpty()) {
 			_preferredRecoveryCameraPath = _currentCameraPath;
 		}
 		retireCameraCaptureAsync();
 		_currentCameraPath.clear();
-		if (_coordinator) {
-			_coordinator->setLocalVideoEnabled(false);
+		const QPointer<MeetingRoomWindow> guard(this);
+		if (const auto coordinator = _coordinator) {
+			coordinator->setLocalVideoEnabled(false);
 		} else {
 			_config.videoEnabled = false;
 			if (_bottomBar) _bottomBar->setVideoEnabled(false);
@@ -2920,6 +2955,7 @@ void MeetingRoomWindow::handleSystemPowerSuspending() {
 			syncShareToolbarMediaState();
 			notifyMeetingCameraPreviewSourceChanged();
 		}
+		if (!guard) return;
 	}
 	if ((tr.actions & cohavora::media::kMediaActionPauseShare) != 0) {
 		if (_coordinator &&
@@ -3452,7 +3488,7 @@ void MeetingRoomWindow::tryActivateGpuBackend() {
         if (!_videoCanvas->rendererReady()) return;
     } else {
         _gpuBackendActivationAttempted = true;
-        setupVideoCanvasInteractions();
+        _videoCanvas->setStageOverlay(_recoveryBanner);
         _videoCanvas->setGeometry(_stageContainer->rect());
         _videoCanvas->show();
     }
@@ -3460,8 +3496,7 @@ void MeetingRoomWindow::tryActivateGpuBackend() {
 	if (!_videoCanvas->rendererReady()) {
         if (_videoCanvas->rendererPending()) return; // Qt initializes the GL context asynchronously.
 		_renderDiagnostics = _videoCanvas->renderDiagnostics();
-		_videoCanvas->shutdownRenderer();
-		_videoCanvas->hide();
+		if (_videoCanvasBinding) _videoCanvasBinding->retire();
 		_remoteRenderSession->UseQtCpuBackend();
         if (_sharedWindow) _sharedWindow->useCpu();
         if (_floatingListWindow) _floatingListWindow->useCpu();
@@ -3500,6 +3535,7 @@ void MeetingRoomWindow::tryActivateGpuBackend() {
 }
 
 void MeetingRoomWindow::fallBackToQtCpuBackend() {
+	if (_videoCanvasBinding) _videoCanvasBinding->revoke();
     if (_sharedWindow) _sharedWindow->useCpu();
     if (_floatingListWindow) _floatingListWindow->useCpu();
 	const bool was_using_gpu = _usingGpuBackend.exchange(false, std::memory_order_acq_rel);
@@ -3509,8 +3545,7 @@ void MeetingRoomWindow::fallBackToQtCpuBackend() {
 	if (_videoCanvas) {
 		_renderDiagnostics = _videoCanvas->renderDiagnostics();
 		_videoCanvas->clearOverlayBannerImage();
-		_videoCanvas->shutdownRenderer();
-		_videoCanvas->hide();
+		if (_videoCanvasBinding) _videoCanvasBinding->retire();
 		_renderDiagnostics = _videoCanvas->renderDiagnostics();
 	}
 	if (_danmakuOverlay && _danmakuOverlay->isStripFallbackMode()) {
@@ -3597,14 +3632,7 @@ void MeetingRoomWindow::syncVideoCanvasLayout(const std::vector<VideoTileWidget*
 }
 
 void MeetingRoomWindow::setupVideoCanvasInteractions() {
-    _videoCanvas->setStageOverlay(_recoveryBanner);
-    connect(_videoCanvas, &livekit::render::VideoCanvas::rendererInitialized,
-        this, &MeetingRoomWindow::tryActivateGpuBackend,
-        static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
-	connect(_videoCanvas, &livekit::render::VideoCanvas::tileDoubleClicked,
-		this, &MeetingRoomWindow::togglePinForRenderKey, Qt::UniqueConnection);
-	connect(_videoCanvas, &livekit::render::VideoCanvas::tilePinRequested,
-		this, [this](const QString &key) { showVideoTileMenu(key); }, Qt::UniqueConnection);
+	_videoCanvasBinding = std::make_unique<VideoCanvasBinding>(*this);
 }
 
 void MeetingRoomWindow::bindTileInteractions(VideoTileWidget *tile) {
@@ -4071,7 +4099,7 @@ void MeetingRoomWindow::updateStageGeometry() {
 }
 
 void MeetingRoomWindow::scheduleViewportIntent(bool immediate) {
-	if (!_viewportIntentTimer) return;
+	if (_presentationRetired || !_viewportIntentTimer) return;
 	if (immediate) {
 		_viewportIntentTimer->stop();
 		submitViewportIntent();
@@ -4081,6 +4109,7 @@ void MeetingRoomWindow::scheduleViewportIntent(bool immediate) {
 }
 
 void MeetingRoomWindow::submitViewportIntent() {
+	if (_presentationRetired) return;
 	if (_topBar) _topBar->setLayoutSelection(_viewMode, _speakerLayout);
 	syncFloatingListWindowVisibility();
 	if (!_coordinator || !_stageContainer || _closeRequested) {
@@ -4249,7 +4278,7 @@ void MeetingRoomWindow::showVideoTileMenu(const QString& renderKey, const QPoint
                     else _coordinator->requestParticipantMicrophone(now->identity, muted);
                 });
         }
-        const bool enabled = local ? _pendingVideoEnabled.value_or(_config.videoEnabled) : target->isVideoEnabled;
+        const bool enabled = local ? cameraControlActive() : target->isVideoEnabled;
         const bool allowCam = target->permissions.AllowsTrackSource(livekit::TrackSource::Camera);
         if (!screenShare && (enabled || allowCam)) {
             add(enabled ? tr("Stop video") : (local ? tr("Start video") : tr("Request video")), "tileCamera",
@@ -4257,7 +4286,9 @@ void MeetingRoomWindow::showVideoTileMenu(const QString& renderKey, const QPoint
                     const auto now = currentParticipant();
                     if (!now || !canManage() ||
                         (!enabled && !now->permissions.AllowsTrackSource(livekit::TrackSource::Camera))) return;
-                    if (local) requestLocalCamera(!enabled);
+                    if (local) {
+                        if (cameraControlActive() == enabled) requestLocalCamera(!enabled);
+                    }
                     else _coordinator->requestParticipantCamera(now->identity, !enabled);
                 });
         }
@@ -4353,7 +4384,7 @@ void MeetingRoomWindow::showVideoTileMenu(const QString& renderKey, const QPoint
 }
 
 void MeetingRoomWindow::detachSharedScreen(std::optional<livekit::TrackKey> key, bool local) {
-    if (!_coordinator || _closeRequested ||
+    if (_presentationRetired || !_coordinator || _closeRequested ||
         _coordinator->state() != OpenMeeting::MeetingState::InMeeting ||
         (_remoteControlUi && _remoteControlUi->active()) ||
         (local ? (!_localScreenTile || key.has_value()) : !key.has_value())) return;
@@ -4538,7 +4569,7 @@ bool MeetingRoomWindow::isFloatingListVisible() const {
 }
 
 void MeetingRoomWindow::dockFloatingMemberList() {
-    if (_closeRequested) return;
+    if (_presentationRetired || _closeRequested) return;
     _viewMode = VideoViewMode::Speaker;
     _speakerLayout = livekit::SpeakerLayout::Right;
     _videoPage = 0;
@@ -4565,6 +4596,7 @@ void MeetingRoomWindow::retireFloatingListWindow() {
 }
 
 void MeetingRoomWindow::syncFloatingListWindowVisibility() {
+    if (_presentationRetired) return;
     const bool hostAlive = !_closeRequested && !_closingForSessionInvalidation &&
         (!isHidden() || isMinimized());
     const bool explicitFloating = _viewMode == VideoViewMode::Speaker &&
@@ -4830,6 +4862,7 @@ void MeetingRoomWindow::updateLocalScreenPreviewDemand() {
 }
 
 void MeetingRoomWindow::updateVideoLayout() {
+    if (_presentationRetired) return;
     syncFloatingListWindowVisibility();
     updateLocalScreenPreviewDemand();
 	const bool stageVisible = isVideoStageVisible();
@@ -5036,7 +5069,7 @@ QRect MeetingRoomWindow::computeTopBandRect() const {
 }
 
 void MeetingRoomWindow::syncPerimeterSurfaceHosts() {
-	const bool windowActive = !_closeRequested && isVisible();
+	const bool windowActive = !_presentationRetired && !_closeRequested && isVisible();
 	const bool roomEffectsEnabled = windowActive
 		&& AppTheme::inMeetingVisualEffectsEnabled()
 		&& AppTheme::visualMode() != AppTheme::VisualMode::Simple;
@@ -5981,6 +6014,7 @@ VideoTileWidget *MeetingRoomWindow::remoteVideoTile(
 
 void MeetingRoomWindow::applyAcceptedVideoDemandPlan(
 		livekit::VideoDemandPlan plan) {
+    if (_presentationRetired) return;
     const auto requestedSurface = _detachedShareIntent ? _detachedShareIntent->surface_id : 0;
     if (_sharedWindow && _lastViewportIntent &&
         plan.view_revision < _lastViewportIntent->view_revision &&
@@ -6574,7 +6608,8 @@ void MeetingRoomWindow::showScreenShareAudioMenu(const QPoint &globalPos, QWidge
 
 void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot snapshot) {
 	using State = livekit::ScreenShareState;
-	_bottomBar->setScreenShareState(snapshot.state);
+	if (_presentationRetired && snapshot.state != State::Idle) return;
+	_bottomBar->setScreenShareRunState(snapshot.state, snapshot.run_id);
 	if (!_screenShareBanner) {
 		_screenShareBanner = new RoomStageBannerLabel(Style::SurfaceRole::Banner, this);
         _screenShareBanner->setObjectName(QStringLiteral("screenShareBanner"));
@@ -6647,7 +6682,14 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 	std::optional<livekit::ScreenBinding> nextBinding;
 	if (active && snapshot.source_kind == livekit::DesktopSourceKind::Screen &&
 		snapshot.annotation_binding) {
-		nextBinding = snapshot.annotation_binding;
+		// Quality and audio updates may repeat a binding Qt has already invalidated.
+		// Keep the native snapshot intact for monitor and border placement.
+		const auto &binding = *snapshot.annotation_binding;
+		if (!_invalidAnnotationScope ||
+			_invalidAnnotationScope->shareSessionId != binding.share_session_id ||
+			_invalidAnnotationScope->sourceEpoch != binding.source_epoch) {
+			nextBinding = binding;
+		}
 	}
 	if (_annotationOverlay && (!nextBinding || !_annotationBinding ||
 		*nextBinding != *_annotationBinding)) {
@@ -6797,9 +6839,9 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 	}
     if (_sharePresentationController) {
         syncShareToolbarMediaState();
-        _sharePresentationController->onScreenShareSnapshot(snapshot);
         _sharePresentationController->setAnnotationAvailable(active && _annotationBinding.has_value());
         _sharePresentationController->setAnnotationActive(_annotationOverlay != nullptr);
+        _sharePresentationController->onScreenShareSnapshot(snapshot);
     }
     syncScreenShareControls();
 	QResizeEvent layout(size(), size());
@@ -6809,7 +6851,7 @@ void MeetingRoomWindow::applyScreenShareSnapshot(livekit::ScreenShareSnapshot sn
 }
 
 void MeetingRoomWindow::openAnnotationOverlay() {
-    if (_remoteControlUi && _remoteControlUi->active()) return;
+    if (_presentationRetired || (_remoteControlUi && _remoteControlUi->active())) return;
 	if (_annotationOverlay || !_annotationBinding || !_coordinator ||
 		_coordinator->state() != OpenMeeting::MeetingState::InMeeting) {
 		return;
@@ -6821,20 +6863,14 @@ void MeetingRoomWindow::openAnnotationOverlay() {
 		const QPointer<AnnotationOverlayWindow> guard(raw);
 		connect(raw, &AnnotationOverlayWindow::closeRequested, this, [this, guard] {
 			QMetaObject::invokeMethod(this, [this, guard] {
-				if (_annotationOverlay.get() == guard.data()) closeAnnotationOverlay();
+				if (guard && _annotationOverlay.get() == guard.data()) closeAnnotationOverlay();
 			}, Qt::QueuedConnection);
 		});
 		connect(raw, &AnnotationOverlayWindow::bindingInvalidated, this, [this, guard] {
-			if (_annotationOverlay.get() != guard.data()) return;
+			if (!guard || _annotationOverlay.get() != guard.data()) return;
 			auto retired = std::move(_annotationOverlay);
 			retired.release()->deleteLater();
-			_annotationBinding.reset();
-			if (_annotationButton) {
-				_annotationButton->setEnabled(false);
-				_annotationButton->setToolTip(QCoreApplication::translate(
-					"MeetingUI", "The shared screen could not be mapped reliably."));
-			}
-            syncScreenShareControls();
+			invalidateAnnotationBinding();
 			// The overlay's coordinates are invalid. Native ScreenShareSession
 			// still validates source identity and owns capture termination.
 		});
@@ -6853,13 +6889,7 @@ void MeetingRoomWindow::openAnnotationOverlay() {
 			}
 		}
 	} catch (const std::exception &) {
-		_annotationBinding.reset();
-		if (_annotationButton) {
-			_annotationButton->setEnabled(false);
-			_annotationButton->setToolTip(QCoreApplication::translate(
-				"MeetingUI", "The shared screen could not be mapped reliably."));
-		}
-        syncScreenShareControls();
+		invalidateAnnotationBinding();
 		ShowMeetingWarning(
 			this,
 			"meetingScreenAnnotationMappingError",
@@ -6867,6 +6897,24 @@ void MeetingRoomWindow::openAnnotationOverlay() {
 			QCoreApplication::translate("MeetingUI", "Screen annotation"),
 			QCoreApplication::translate("MeetingUI", "The shared screen could not be mapped reliably."));
 	}
+}
+
+void MeetingRoomWindow::invalidateAnnotationBinding() {
+	if (_annotationBinding) {
+		_invalidAnnotationScope = InvalidAnnotationScope{
+			std::move(_annotationBinding->share_session_id), _annotationBinding->source_epoch};
+		_annotationBinding.reset();
+	}
+	if (_annotationButton) {
+		_annotationButton->setEnabled(false);
+		_annotationButton->setToolTip(QCoreApplication::translate(
+			"MeetingUI", "The shared screen could not be mapped reliably."));
+	}
+	if (_sharePresentationController) {
+		_sharePresentationController->setAnnotationAvailable(false);
+		_sharePresentationController->setAnnotationActive(false);
+	}
+	syncScreenShareControls();
 }
 
 void MeetingRoomWindow::closeAnnotationOverlay() {
@@ -7345,6 +7393,10 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 	});
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::localAudioMuteChanged,
 	        this, [this](bool muted) {
+		// A notification queued during recovery may arrive after its interrupt
+		// has cleared. The bound room's live coordinator remains authoritative.
+		if ((_room || _mediaIntent.snapshot().active_interrupts != 0) &&
+			_coordinator->isLocalAudioMuted() != muted) return;
 		_config.audioMuted = muted;
 		if (_localRecorderMicMuted) {
 			_localRecorderMicMuted->store(muted, std::memory_order_release);
@@ -7355,25 +7407,13 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		if (_wasapiCap) {
 			queueMicrophoneMute(muted);
 		}
-		if (!_applyingSystemMediaIntent && !_pushToTalkActive && _mediaIntentGeneration != 0) {
+		if (!_applyingSystemMediaIntent && !_pushToTalkActive && !_mediaPreparation &&
+			_mediaIntentGeneration != 0 && _mediaIntent.snapshot().active_interrupts == 0 &&
+			_mediaIntent.snapshot().mic_desired == muted) {
 			_mediaIntent.SetUserMicDesired(_mediaIntentGeneration, !muted);
 		}
 	});
-	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::localVideoEnableChanged,
-	        this, [this](bool enabled) {
-		_config.videoEnabled = enabled;
-		_bottomBar->setVideoEnabled(enabled);
-		_localTile->setVideoActive(enabled && _usingRealCamera);
-		syncShareToolbarMediaState();
-		notifyMeetingCameraPreviewSourceChanged();
-		updateVideoLayout();
-		if (!_applyingSystemMediaIntent && _mediaIntentGeneration != 0) {
-			const auto camPref = _currentCameraPath.isEmpty()
-				? std::optional<std::string>{}
-				: std::optional<std::string>(_currentCameraPath.toStdString());
-			_mediaIntent.SetUserCamDesired(_mediaIntentGeneration, enabled, camPref);
-		}
-	});
+	bindLocalCameraControls();
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::kickedOff,
 	        this, &MeetingRoomWindow::onKickedOff);
 	connect(_coordinator.get(), &OpenMeeting::MeetingCoordinator::meetingKickOff,
@@ -7413,7 +7453,7 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 					if ((tr.actions & cohavora::media::kMediaActionResumeMic) != 0 && _config.audioMuted) {
 						requestLocalMicrophone(false);
 					}
-					if ((tr.actions & cohavora::media::kMediaActionResumeCam) != 0 && !_config.videoEnabled) {
+					if ((tr.actions & cohavora::media::kMediaActionResumeCam) != 0 && !cameraControlActive()) {
 						requestLocalCamera(true);
 					}
 					if ((tr.actions & cohavora::media::kMediaActionResumeShare) != 0 &&
@@ -7613,9 +7653,9 @@ void MeetingRoomWindow::setupCoordinatorBindings() {
 		close();
 	});
 
-	if (!_coordinator->currentMeetingId().isEmpty()) {
-		if (_topBar) _topBar->setMeetingId(_coordinator->currentMeetingId());
-		setWindowTitle(QCoreApplication::translate("MeetingUI", "Cohavora - Meeting ID: %1").arg(_coordinator->currentMeetingId()));
+	if (const auto meetingId = effectiveMeetingId(); !meetingId.isEmpty()) {
+		if (_topBar) _topBar->setMeetingId(meetingId);
+		setWindowTitle(QCoreApplication::translate("MeetingUI", "Cohavora - Meeting ID: %1").arg(meetingId));
 	}
 
 	updateRecoveryStateUi(_coordinator->state());
@@ -7738,8 +7778,10 @@ void MeetingRoomWindow::onSessionInvalidated(OpenMeeting::SessionInvalidationRea
 	if (_closingForSessionInvalidation) {
 		return;
 	}
-	_closingForSessionInvalidation = true;
 	QPointer<MeetingRoomWindow> guard(this);
+	endPushToTalk();
+	if (!guard || _closingForSessionInvalidation) return;
+	_closingForSessionInvalidation = true;
 	LogToConsole(LogCategory::Connection, "SESSION_INVALIDATED",
 	             QString("[UI] Close meeting window for invalidated account session, reason=%1")
 	                 .arg(static_cast<int>(reason)));
@@ -7754,10 +7796,14 @@ void MeetingRoomWindow::onRemoteMuteRequested(bool isVideo, bool mute, const QSt
 	const auto operatorName = resolveParticipantDisplayName(_coordinator, operatorId, QString());
 	if (isVideo) {
 		if (mute) {
+			const QPointer<MeetingRoomWindow> guard(this);
 			requestLocalCamera(false);
+			if (!guard) return;
 			updateVideoLayout();
+			if (!guard) return;
 			const auto notice = QCoreApplication::translate("MeetingUI", "Host [%1] turned off your camera").arg(operatorName);
 			LogToConsole(LogCategory::Media, "VIDEO", notice);
+			if (!guard) return;
 			QToolTip::showText(mapToGlobal(QPoint(width() / 2, 48)), Qt::convertFromPlainText(notice), this, rect(), 4500);
 		} else {
 			if (auto *existing = findChild<QMessageBox *>(QStringLiteral("remoteCameraEnablePrompt"))) {
@@ -7774,8 +7820,9 @@ void MeetingRoomWindow::onRemoteMuteRequested(bool isVideo, bool mute, const QSt
 			box->setWindowModality(Qt::WindowModal);
 			connect(box, &QMessageBox::finished, this, [this](int result) {
 				if (result == QMessageBox::Yes) {
+					const QPointer<MeetingRoomWindow> guard(this);
 					requestLocalCamera(true);
-					updateVideoLayout();
+					if (guard) guard->updateVideoLayout();
 				}
 			});
 			box->open();
@@ -8260,6 +8307,10 @@ void MeetingRoomWindow::attachCoordinatorSession() {
 
 void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	Q_ASSERT(thread() == QThread::currentThread());
+	// A departure notice can keep this window visible after the session stops.
+	_presentationRetired = true;
+	if (_viewportIntentTimer) _viewportIntentTimer->stop();
+	if (_videoCanvasBinding) _videoCanvasBinding->revoke();
 	_screenShareActive = false;
 	retirePerimeterSurfaceHosts();
 	syncMainWindowCaptureExclusion();
@@ -8273,11 +8324,7 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	if (_cameraDeviceMonitor) {
 		_cameraDeviceMonitor->stop();
 	}
-	if (_hotplugCallbacks) {
-		_hotplugCallbacks->Revoke();
-		_hotplugCallbacks.reset();
-	}
-	_hotplugCameraDiscoveryToken.reset();
+	cancelCameraDiscovery();
 	_preferredRecoveryCameraPath.clear();
 	_mediaIntentShareActive = false;
 	if (_mediaIntentGeneration != 0) {
@@ -8373,23 +8420,9 @@ void MeetingRoomWindow::stopLiveKitSession(bool requestLeave) {
 	clearLiveCaption();
 	_usingGpuBackend.store(false, std::memory_order_release);
 	if (_mediaPreparationErrorTimer) _mediaPreparationErrorTimer->stop();
-	if (_videoCanvas) {
-		_videoCanvas->shutdownRenderer();
-		_videoCanvas->hide();
-	}
+	if (_videoCanvasBinding) _videoCanvasBinding->retire();
 	_remoteTilePool.clear();
 
-	if (_wasapiCap) {
-#ifdef Q_OS_WIN
-		_wasapiCap->SetMute(true);
-#endif
-		_wasapiCap->SetCaptureStateCallback({});
-		_wasapiCap->SetDeviceFrameCallback({});
-		auto &manager = livekit::WebRTCManager::Instance();
-		if (manager.apm_processor() == _wasapiCap->apm_processor()) {
-			manager.SetApmProcessor(nullptr);
-		}
-	}
 	retireLocalCapture();
 
 	if (wasRunning && requestLeave && _coordinator &&
@@ -8803,13 +8836,21 @@ bool MeetingRoomWindow::startLocalMeetingTranslation(bool interactive, std::func
 }
 
 void MeetingRoomWindow::stopLocalMeetingTranslation() {
-	if (_roomAgentPublisher && _roomAgentPublisher->isBusyOrActive()) {
+	const QPointer<MeetingRoomWindow> self(this);
+	const bool finishBroadcast = _roomAgentPublisher && _roomAgentPublisher->isActive() &&
+		!_closeRequested && _sessionRunning.load(std::memory_order_acquire) && _coordinator &&
+		_coordinator->state() == OpenMeeting::MeetingState::InMeeting &&
+		(!_coordinator->requiresEncryption() || _e2eeAgentBroadcastAuthorized);
+	if (!finishBroadcast && _roomAgentPublisher) {
 		_roomAgentPublisher->disableAgentRole();
 	}
-	if (_meetingTranslator) {
+	if (self && _meetingTranslator) {
 		_meetingTranslator->stop();
 	}
-	refreshTopBarAgentStatus();
+	if (self && finishBroadcast && _roomAgentPublisher && _roomAgentPublisher->isActive()) {
+		_roomAgentPublisher->disableAgentRoleAfterTranscripts();
+	}
+	if (self) refreshTopBarAgentStatus();
 }
 
 void MeetingRoomWindow::enableRoomAgentRoleInteractive(bool forceTakeover) {
@@ -9681,17 +9722,23 @@ void MeetingRoomWindow::setupDanmakuAndPollUi() {
 			}
 		});
 	connect(_pollResultBanner, &PollResultBannerWidget::viewPollRequested, this,
-		[this](const QString &) {
-			if (_pollDetached && _pollStandaloneWindow) {
-				_pollStandaloneWindow->show();
-				_pollStandaloneWindow->raise();
-				_pollStandaloneWindow->activateWindow();
-				if (_bottomBar) _bottomBar->setActiveSidebar(12);
-				return;
-			}
-			if (_activeSidebar != ActiveSidebar::Polls) {
+		[this](const QString &pollId) {
+			const QPointer<MeetingPollPanelWidget> panel(_pollPanel);
+			if (!panel || pollId.isEmpty() || !panel->model()->findPoll(pollId)) return;
+			const QPointer<MeetingRoomWindow> self(this);
+			const bool floating = _sharePresentationController && _sharePresentationController->isFloatingModeActive();
+			const bool floatingPoll = floating && _sharePresentationController->floatingToolPanelSidebarId() == 12;
+			if ((_pollDetached && _pollStandaloneWindow) || floatingPoll) {
+				const QPointer<QWidget> host(panel->window());
+				if (host->isMinimized()) host->showNormal();
+				else host->show();
+				if (host) host->raise();
+				if (host) host->activateWindow();
+				if (self && _pollDetached && _bottomBar) _bottomBar->setActiveSidebar(12);
+			} else if (floating || _activeSidebar != ActiveSidebar::Polls) {
 				switchSidebar(ActiveSidebar::Polls);
 			}
+			if (self && panel) panel->revealPoll(pollId);
 		});
 
 	if (_videoCanvas) {

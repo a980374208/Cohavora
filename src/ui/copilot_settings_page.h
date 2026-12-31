@@ -112,7 +112,7 @@ private:
 	void onCopilotProfileSelected(int index);
 	void onCopilotSpeechSourceModeChanged(OpenMeeting::AgentSpeechSourceMode mode);
 	void onCopilotSpeechProfileSelected(int index);
-	void createNewCopilotProfile(bool duplicateCurrent);
+	void changeCopilotProfile(const QString &targetId, bool duplicateCurrent = false);
 	void deleteCurrentCopilotProfile();
 	void showCopilotProfileMenu();
 	void createNewCopilotSpeechProfile(bool duplicateCurrent);
@@ -130,7 +130,7 @@ private:
 
 	OpenMeeting::SessionManager &_session;
 	bool _updatingUi = false;
-	OpenMeeting::AgentCoordinator *_agentCoordinator = nullptr;
+	QPointer<OpenMeeting::AgentCoordinator> _agentCoordinator;
 	std::unique_ptr<OpenMeeting::AgentCoordinator> _ownedAgentCoordinator;
 	QMetaObject::Connection _agentProfileConn;
 	QMetaObject::Connection _agentProfilesConn;

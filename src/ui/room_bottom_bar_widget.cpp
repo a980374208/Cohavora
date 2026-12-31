@@ -17,6 +17,8 @@
 #else
 #include <QtWidgets/QActionGroup>
 #endif
+#include <QtGui/QContextMenuEvent>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -67,6 +69,8 @@ public:
 	explicit BottomBarUiaProxyButton(QWidget *parent)
 		: QPushButton(parent) {
 		setFlat(true);
+		setAutoDefault(false);
+		setFocusPolicy(Qt::TabFocus);
 		setAttribute(Qt::WA_TransparentForMouseEvents, true);
 		setAttribute(Qt::WA_NoSystemBackground, true);
 	}
@@ -74,6 +78,10 @@ public:
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		Q_UNUSED(e);
+		if (!hasFocus()) return;
+		QPainter painter(this);
+		Style::Primitives::drawFocusRing(painter, QRectF(rect()).adjusted(1, 1, -1, -1),
+			9.0, themeColor(ColorRole::Accent));
 	}
 };
 
@@ -92,6 +100,16 @@ public:
 		return s;
 	}
 };
+
+void focusToolbarMenu(QMenu *menu) {
+	if (!menu || !menu->isVisible()) return;
+	for (auto *action : menu->actions()) {
+		if (action->isEnabled() && !action->isSeparator()) {
+			menu->setActiveAction(action);
+			return;
+		}
+	}
+}
 
 QAccessibleInterface *bottomBarDecorationFactory(const QString &, QObject *object) {
 	if (auto *canvas = dynamic_cast<BottomBarChromeCanvas *>(object)) {
@@ -121,7 +139,23 @@ void loadDeviceMenu(QMenu *menu, Discovery &discovery, Apply apply) {
     QTimer::singleShot(0, menu, [&discovery, gate, request, apply = std::move(apply)] {
         if (!gate->active()) return;
         *request = discovery.request([gate, apply](const auto &result) {
-            gate->Post([apply, result](QMenu *target) { apply(*target, result); });
+            gate->Post([apply, result](QMenu *target) {
+                // Discovery replaces the loading rows. Keep the selected command
+                // or endpoint, never the former ordinal of the action.
+                const auto *active = target->activeAction();
+                const auto id = active ? active->data() : QVariant();
+                const auto text = active ? active->text() : QString();
+                const QPointer<QMenu> guard(target);
+                apply(*target, result);
+                if (!guard || !guard->isVisible() || text.isEmpty()) return;
+                for (auto *action : guard->actions()) {
+                    if (!action->isEnabled() || action->isSeparator()) continue;
+                    if (id.isValid() ? action->data() == id : !action->data().isValid() && action->text() == text) {
+                        guard->setActiveAction(action);
+                        break;
+                    }
+                }
+            });
         });
     });
 }
@@ -197,6 +231,7 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 		auto *button = new BottomBarUiaProxyButton(this);
 		button->setObjectName(QString::fromLatin1(id));
 		button->setAccessibleName(name);
+		button->installEventFilter(this);
 		return button;
 	};
 	_uiaParticipants = accessibleTool("meetingParticipants", QCoreApplication::translate("MeetingUI", "Participants"));
@@ -235,12 +270,34 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	_uiaEffects->hide();
 	_uiaCopilot = accessibleTool("meetingCopilot", QCoreApplication::translate("MeetingUI", "Copilot"));
 	_uiaAudio = accessibleTool("meetingMicrophone", QCoreApplication::translate("MeetingUI", "Microphone"));
+	_uiaSpeaker = accessibleTool("meetingSpeaker", QCoreApplication::translate("MeetingUI", "Speaker"));
 	_uiaVideo = accessibleTool("meetingCamera", QCoreApplication::translate("MeetingUI", "Camera"));
 	_uiaShare = accessibleTool("meetingShareScreen", QCoreApplication::translate("MeetingUI", "Share Screen"));
+	_uiaInvite = accessibleTool("meetingInvite", QCoreApplication::translate("MeetingUI", "Invite"));
+	_uiaMore = accessibleTool("meetingMore", QCoreApplication::translate("MeetingUI", "More"));
 	_uiaEnd = accessibleTool("meetingLeave", QCoreApplication::translate("MeetingUI", "Leave Meeting"));
-	for (auto *button : {_uiaAudio, _uiaVideo, _uiaShare}) button->setCheckable(true);
+	QWidget *previous = _danmakuInput;
+	for (auto *button : {_uiaDanmaku, _uiaDanmakuVisibility, _uiaAudio, _uiaSpeaker, _uiaVideo,
+			_uiaShare, _uiaWhiteboard, _uiaInvite, _uiaMore, _uiaParticipants, _uiaChat,
+			_uiaTranscript, _uiaCopilot, _uiaEnd}) {
+		QWidget::setTabOrder(previous, button);
+		previous = button;
+	}
+	for (auto *button : {_uiaAudio, _uiaSpeaker, _uiaVideo, _uiaDanmaku}) {
+		button->setAccessibleDescription(
+			QCoreApplication::translate("MeetingUI", "More actions") + QStringLiteral(" (Shift+F10)"));
+	}
+	for (auto *button : {_uiaAudio, _uiaSpeaker, _uiaVideo, _uiaShare}) button->setCheckable(true);
 	_uiaAudio->setChecked(!_audioMuted);
+	_uiaSpeaker->setChecked(!_speakerMuted);
 	_uiaVideo->setChecked(_videoEnabled);
+	connect(_uiaInvite, &QPushButton::clicked, this, [this] { _inviteStream.fire({}); });
+	connect(_uiaMore, &QPushButton::clicked, this, [this] {
+		if (!moreControlEnabled()) return;
+		const QPointer<RoomBottomBarWidget> self(this);
+		showMoreMenu(_uiaMore->mapToGlobal(QPoint(0, -10)));
+		if (self) focusToolbarMenu(_deviceMenu);
+	});
 	connect(_uiaParticipants, &QPushButton::clicked, this, [this] { _participantsStream.fire({}); });
 	connect(_uiaChat, &QPushButton::clicked, this, [this] { _chatStream.fire({}); });
 	connect(_uiaTranscript, &QPushButton::clicked, this, [this] { _transcriptStream.fire({}); });
@@ -259,60 +316,75 @@ RoomBottomBarWidget::RoomBottomBarWidget(QWidget *parent)
 	// which emits toggled but not clicked. Commit the same business action for
 	// UIA and ordinary activation. State projection updates the model first,
 	// so its setChecked() notification must not submit another action.
-	connect(_uiaAudio, &QPushButton::toggled, this, [this](bool enabled) {
-		if (enabled == !_audioMuted) return;
-		// UIA Toggle enters synchronously through COM. Device enumeration and
-		// dialogs must run after that call returns, on the UI event loop.
-		QMetaObject::invokeMethod(this, [this, enabled] {
-			if (enabled != !_audioMuted) toggleAudio();
-		}, Qt::QueuedConnection);
-	});
-	connect(_uiaVideo, &QPushButton::toggled, this, [this](bool enabled) {
-		if (enabled == _videoEnabled) return;
-		QMetaObject::invokeMethod(this, [this, enabled] {
-			if (enabled != _videoEnabled) toggleVideo();
-		}, Qt::QueuedConnection);
-	});
-	connect(_uiaShare, &QPushButton::toggled, this, [this](bool enabled) {
-		if (enabled == canStopScreenShare()) return;
-		QMetaObject::invokeMethod(this, [this, enabled] {
-			if (!screenShareControlEnabled()) {
-				_uiaShare->setChecked(canStopScreenShare());
-				return;
-			}
-			if (enabled != canStopScreenShare()) _shareScreenStream.fire({});
-		}, Qt::QueuedConnection);
+	const auto bindToggle = [this](QPushButton *button, ToggleIntent &intent, auto projected, auto apply) {
+		connect(button, &QPushButton::toggled, this, [this, button, &intent, projected, apply](bool checked) {
+			// Returning to the projected state also cancels an earlier press.
+			const auto revision = ++intent.revision;
+			intent.pending = checked != projected();
+			if (!intent.pending) return;
+			// UIA enters synchronously through COM. Delay device and dialog work.
+			QMetaObject::invokeMethod(this, [button, &intent, revision, checked, projected, apply] {
+				if (revision != intent.revision) return;
+				intent.pending = false;
+				if (button->isChecked() != checked || !button->isEnabled()) return;
+				if (checked != projected()) apply();
+			}, Qt::QueuedConnection);
+		});
+	};
+	bindToggle(_uiaAudio, _audioIntent, [this] { return !_audioMuted; }, [this] { toggleAudio(); });
+	bindToggle(_uiaSpeaker, _speakerIntent, [this] { return !_speakerMuted; }, [this] { toggleSpeaker(); });
+	bindToggle(_uiaVideo, _videoIntent, [this] { return _videoEnabled; }, [this] { toggleVideo(); });
+	bindToggle(_uiaShare, _shareIntent, [this] { return canStopScreenShare(); }, [this] {
+		if (screenShareControlEnabled()) _shareScreenStream.fire({});
 	});
 	connect(_uiaEnd, &QPushButton::clicked, this, [this] { _endMeetingStream.fire({}); });
 }
 
 void RoomBottomBarWidget::setAudioMuted(bool muted) {
 	cancelDeviceAction(DeviceKind::Microphone);
+	const bool changed = _audioMuted != muted;
 	_audioMuted = muted;
 	_uiaAudio->setEnabled(!_inRecovery);
-	_uiaAudio->setChecked(!muted);
+	_audioIntent.project(_uiaAudio, !muted, changed);
 	_uiaAudio->setAccessibleName(QCoreApplication::translate("MeetingUI", muted ? "Unmute" : "Mute"));
 	update();
 }
 
 void RoomBottomBarWidget::setSpeakerMuted(bool muted) {
 	cancelDeviceAction(DeviceKind::Speaker);
+	const bool changed = _speakerMuted != muted;
 	_speakerMuted = muted;
+	_uiaSpeaker->setEnabled(!_inRecovery);
+	_speakerIntent.project(_uiaSpeaker, !muted, changed);
+	_uiaSpeaker->setAccessibleName(QCoreApplication::translate("MeetingUI", muted ? "Enable Speaker" : "Speaker"));
 	update();
+	if (changed) retireDeviceMenu("meetingSpeakerDeviceMenu");
 }
 
 void RoomBottomBarWidget::setVideoEnabled(bool enabled) {
 	cancelDeviceAction(DeviceKind::Camera);
+	const bool changed = _videoEnabled != enabled;
 	_videoEnabled = enabled;
 	_uiaVideo->setEnabled(!_inRecovery);
-	_uiaVideo->setChecked(enabled);
+	_videoIntent.project(_uiaVideo, enabled, changed);
 	_uiaVideo->setAccessibleName(QCoreApplication::translate("MeetingUI", enabled ? "Stop Video" : "Start Video"));
 	update();
+	if (changed) retireDeviceMenu("meetingCameraDeviceMenu");
 }
 
 void RoomBottomBarWidget::setScreenShareState(livekit::ScreenShareState state) {
+	setScreenShareRunState(state, 0);
+}
+
+void RoomBottomBarWidget::setScreenShareRunState(livekit::ScreenShareState state, quint64 runId) {
+	const bool wasStoppable = canStopScreenShare();
+	const bool stateChanged = _screenShareState != state;
+	const bool runChanged = _screenShareRunId != runId;
 	_screenShareState = state;
-	_uiaShare->setChecked(canStopScreenShare());
+	_screenShareRunId = runId;
+	// A stop survives e.g. Starting -> Active only for the same known run.
+	const bool sameStop = runId && wasStoppable && canStopScreenShare();
+	_shareIntent.project(_uiaShare, canStopScreenShare(), runChanged || (stateChanged && !sameStop));
 	_uiaShare->setAccessibleName(QCoreApplication::translate("MeetingUI",
 		canStopScreenShare() ? "Stop Sharing" : "Share Screen"));
 	_uiaShare->setEnabled(screenShareControlEnabled());
@@ -321,6 +393,7 @@ void RoomBottomBarWidget::setScreenShareState(livekit::ScreenShareState state) {
 
 void RoomBottomBarWidget::setScreenShareAvailable(bool available) {
 	_screenShareAvailable = available;
+	if (!screenShareControlEnabled()) _shareIntent.project(_uiaShare, canStopScreenShare(), true);
 #ifndef Q_OS_WIN
     _uiaShare->setToolTip(QCoreApplication::translate("MeetingUI", available
         ? "Choose a screen or window in the system picker. Video only."
@@ -351,6 +424,9 @@ void RoomBottomBarWidget::requestDeviceEnable(DeviceKind kind) {
     if (kind == DeviceKind::Microphone) {
         _uiaAudio->setChecked(!_audioMuted);
         _uiaAudio->setEnabled(false);
+    } else if (kind == DeviceKind::Speaker) {
+        _uiaSpeaker->setChecked(!_speakerMuted);
+        _uiaSpeaker->setEnabled(false);
     } else if (kind == DeviceKind::Camera) {
         _uiaVideo->setChecked(_videoEnabled);
         _uiaVideo->setEnabled(false);
@@ -360,6 +436,7 @@ void RoomBottomBarWidget::requestDeviceEnable(DeviceKind kind) {
             bar->cancelDeviceAction(kind);
             if (bar->_inRecovery) return;
             if (kind == DeviceKind::Microphone) bar->_uiaAudio->setEnabled(true);
+            if (kind == DeviceKind::Speaker) bar->_uiaSpeaker->setEnabled(true);
             if (kind == DeviceKind::Camera) bar->_uiaVideo->setEnabled(true);
             if (!available) {
                 const bool camera = kind == DeviceKind::Camera;
@@ -417,16 +494,25 @@ void RoomBottomBarWidget::toggleVideo() {
 }
 
 void RoomBottomBarWidget::toggleSpeaker() {
-    if (_inRecovery) return;
+    if (_inRecovery) { _uiaSpeaker->setChecked(!_speakerMuted); return; }
     if (_speakerMuted) { requestDeviceEnable(DeviceKind::Speaker); return; }
     setSpeakerMuted(true);
     _toggleSpeakerStream.fire_copy(true);
 }
 
+void RoomBottomBarWidget::cancelQueuedToggles(bool keepShareStop) {
+	_audioIntent.project(_uiaAudio, !_audioMuted, true);
+	_speakerIntent.project(_uiaSpeaker, !_speakerMuted, true);
+	_videoIntent.project(_uiaVideo, _videoEnabled, true);
+	_shareIntent.project(_uiaShare, canStopScreenShare(), !(keepShareStop && canStopScreenShare()));
+}
+
 void RoomBottomBarWidget::hideEvent(QHideEvent *event) {
+    cancelQueuedToggles();
     for (auto kind : {DeviceKind::Microphone, DeviceKind::Speaker, DeviceKind::Camera}) cancelDeviceAction(kind);
-    if (_deviceMenu) _deviceMenu->close();
+    retireDeviceMenu();
     if (_uiaAudio) _uiaAudio->setEnabled(!_inRecovery);
+    if (_uiaSpeaker) _uiaSpeaker->setEnabled(!_inRecovery);
     if (_uiaVideo) _uiaVideo->setEnabled(!_inRecovery);
     Ui::RpWidget::hideEvent(event);
 }
@@ -471,6 +557,7 @@ void RoomBottomBarWidget::setLocalRecordingState(
 	}
 	_localRecordingState = state;
 	_localRecordingElapsedSeconds = clampedSeconds;
+	_uiaMore->setEnabled(moreControlEnabled());
 	update();
 }
 
@@ -488,6 +575,7 @@ void RoomBottomBarWidget::setHandRaised(bool raised) {
 	}
 	_handRaised = raised;
 	update();
+	retireDeviceMenu("meetingMoreMenu");
 }
 
 void RoomBottomBarWidget::setE2eeActive(bool active) {
@@ -633,12 +721,15 @@ void RoomBottomBarWidget::setEffectsActive(bool active) {
 void RoomBottomBarWidget::setInRecovery(bool inRecovery) {
 	if (_inRecovery == inRecovery) return;
 	_inRecovery = inRecovery;
+	cancelQueuedToggles(/*keepShareStop=*/true);
+	retireDeviceMenu();
     if (inRecovery) {
         for (auto kind : {DeviceKind::Microphone, DeviceKind::Speaker, DeviceKind::Camera}) cancelDeviceAction(kind);
-        if (_deviceMenu) _deviceMenu->close();
     }
-	for (auto *button : {_uiaParticipants, _uiaChat, _uiaTranscript, _uiaWhiteboard, _uiaPoll, _uiaDanmaku, _uiaDanmakuVisibility, _uiaEffects, _uiaCopilot, _uiaAudio, _uiaVideo})
+	for (auto *button : {_uiaParticipants, _uiaChat, _uiaTranscript, _uiaWhiteboard, _uiaPoll, _uiaDanmaku,
+			_uiaDanmakuVisibility, _uiaEffects, _uiaCopilot, _uiaAudio, _uiaSpeaker, _uiaVideo, _uiaInvite})
 		button->setEnabled(!inRecovery);
+	_uiaMore->setEnabled(moreControlEnabled());
 	_uiaShare->setEnabled(screenShareControlEnabled());
 	updateDanmakuInputState();
 	update();
@@ -753,8 +844,11 @@ void RoomBottomBarWidget::resizeEvent(QResizeEvent *e) {
 			case 12: _uiaDanmaku->setGeometry(_toolItems[i].rect); break;
 			case 13: _uiaDanmakuVisibility->setGeometry(_toolItems[i].rect); break;
 			case 1: _uiaAudio->setGeometry(_toolItems[i].rect); break;
+			case 11: _uiaSpeaker->setGeometry(_toolItems[i].rect); break;
 			case 2: _uiaVideo->setGeometry(_toolItems[i].rect); break;
 			case 3: _uiaShare->setGeometry(_toolItems[i].rect); break;
+			case 4: _uiaInvite->setGeometry(_toolItems[i].rect); break;
+			case 10: _uiaMore->setGeometry(_toolItems[i].rect); break;
 			case 5: _uiaParticipants->setGeometry(_toolItems[i].rect); break;
 			case 6: _uiaChat->setGeometry(_toolItems[i].rect); break;
 			case 9: _uiaTranscript->setGeometry(_toolItems[i].rect); break;
@@ -1252,11 +1346,18 @@ void RoomBottomBarWidget::paintChrome(QPainter &p) const {
 void RoomBottomBarWidget::setDeviceMenuCaptureExclusion(bool exclude) {
     if (_excludeDeviceMenus == exclude) return;
     _excludeDeviceMenus = exclude;
-    if (_deviceMenu) _deviceMenu->close();
+    retireDeviceMenu();
+}
+
+void RoomBottomBarWidget::retireDeviceMenu(const char *name) {
+    if (!_deviceMenu || (name && _deviceMenu->objectName() != QLatin1String(name))) return;
+    const auto menu = _deviceMenu;
+    _deviceMenu.clear();
+    if (menu->isVisible()) menu->close();
 }
 
 QMenu *RoomBottomBarWidget::createDeviceMenu(const char *name) {
-    if (_deviceMenu) _deviceMenu->close();
+    retireDeviceMenu();
     auto *menu = new QMenu(this);
     menu->setObjectName(QString::fromLatin1(name));
     if (!prepareSharePopup(*menu, _excludeDeviceMenus)) {
@@ -1264,6 +1365,7 @@ QMenu *RoomBottomBarWidget::createDeviceMenu(const char *name) {
         return nullptr;
     }
     _deviceMenu = menu;
+    menu->installEventFilter(this);
     AppTheme::styleMenu(
         *menu,
         AppTheme::effectiveTheme() == AppTheme::Theme::Dark
@@ -1286,9 +1388,7 @@ void RoomBottomBarWidget::setEffectiveSpeakerDeviceId(std::optional<QString> dev
     if (_effectiveSpeakerId == deviceId) return;
     _effectiveSpeakerId = std::move(deviceId);
     (_speakerDiscovery ? *_speakerDiscovery : SpeakerDeviceDiscovery()).invalidate();
-    if (_deviceMenu && _deviceMenu->objectName() == QStringLiteral("meetingSpeakerDeviceMenu")) {
-        _deviceMenu->close();
-    }
+    retireDeviceMenu("meetingSpeakerDeviceMenu");
 }
 #endif
 
@@ -1334,7 +1434,10 @@ void RoomBottomBarWidget::showAudioEndpointMenu(const QPoint &globalPos, bool sp
             target.addSeparator();
             auto *toggle = target.addAction(QCoreApplication::translate("MeetingUI", _speakerMuted ?
                 "🔊 Enable Speaker Output" : "🔇 Mute Speaker Output"));
-            connect(toggle, &QAction::triggered, this, &RoomBottomBarWidget::toggleSpeaker);
+            toggle->setObjectName(QStringLiteral("meetingToggleSpeakerAction"));
+            connect(toggle, &QAction::triggered, this, [this, owner = QPointer<QMenu>(&target), muted = _speakerMuted] {
+                if (owner && owner == _deviceMenu && !_inRecovery && muted == _speakerMuted) toggleSpeaker();
+            });
         }
     };
     populate(*menu, nullptr);
@@ -1398,7 +1501,10 @@ void RoomBottomBarWidget::showVideoDeviceMenu(const QPoint &globalPos) {
         target.addSeparator();
         auto *toggle = target.addAction(QCoreApplication::translate("MeetingUI", _videoEnabled ?
             "🚫 Stop Camera Video" : "📷 Start Camera Video"));
-        connect(toggle, &QAction::triggered, this, &RoomBottomBarWidget::toggleVideo);
+        toggle->setObjectName(QStringLiteral("meetingToggleCameraAction"));
+        connect(toggle, &QAction::triggered, this, [this, owner = QPointer<QMenu>(&target), enabled = _videoEnabled] {
+            if (owner && owner == _deviceMenu && !_inRecovery && enabled == _videoEnabled) toggleVideo();
+        });
     };
     populate(*menu, nullptr);
     auto &discovery = _cameraDiscovery ? *_cameraDiscovery : CameraDeviceDiscovery::Instance();
@@ -1470,6 +1576,39 @@ void RoomBottomBarWidget::mouseMoveEvent(QMouseEvent *e) {
 		_endHovered = nextEnd;
 		update();
 	}
+}
+
+bool RoomBottomBarWidget::eventFilter(QObject *watched, QEvent *event) {
+	const auto *key = event->type() == QEvent::KeyPress ? static_cast<QKeyEvent *>(event) : nullptr;
+	const bool plain = key && (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier);
+	const bool enter = plain && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter);
+	const bool menuKey = (plain && key->key() == Qt::Key_Menu) ||
+		(key && key->modifiers() == Qt::ShiftModifier && key->key() == Qt::Key_F10) ||
+		(event->type() == QEvent::ContextMenu &&
+			static_cast<QContextMenuEvent *>(event)->reason() == QContextMenuEvent::Keyboard);
+	if (key && key->isAutoRepeat() && (enter || menuKey || (plain && key->key() == Qt::Key_Space)))
+		return true;
+	auto *button = dynamic_cast<BottomBarUiaProxyButton *>(watched);
+	if (!button || !button->isEnabled()) return Ui::RpWidget::eventFilter(watched, event);
+	const bool devices = button == _uiaSpeaker || button == _uiaVideo || button == _uiaAudio;
+	const bool dropdown = menuKey || (plain && key->key() == Qt::Key_Down);
+	if (enter || (dropdown && button == _uiaMore)) {
+		button->click();
+		return true;
+	}
+	if (menuKey && button == _uiaDanmaku) {
+		_danmakuStream.fire({});
+		return true;
+	}
+	if (!dropdown || !devices) return Ui::RpWidget::eventFilter(watched, event);
+	if (_deviceMenu && _deviceMenu->isVisible()) return true;
+	const auto anchor = button->mapToGlobal(QPoint(0, -10));
+	const QPointer<RoomBottomBarWidget> self(this);
+	if (button == _uiaAudio) showAudioDeviceMenu(anchor);
+	else if (button == _uiaSpeaker) showSpeakerDeviceMenu(anchor);
+	else showVideoDeviceMenu(anchor);
+	if (self) focusToolbarMenu(_deviceMenu);
+	return true;
 }
 
 void RoomBottomBarWidget::mousePressEvent(QMouseEvent *e) {
@@ -1603,8 +1742,8 @@ void RoomBottomBarWidget::showMoreMenu(const QPoint &globalPos) {
 		: QCoreApplication::translate("MeetingUI", "Raise Hand"));
 	handAct->setObjectName(QStringLiteral("meetingToggleHandAction"));
 	handAct->setEnabled(!_inRecovery);
-	connect(handAct, &QAction::triggered, this, [this] {
-		if (_inRecovery) return;
+	connect(handAct, &QAction::triggered, this, [this, owner = QPointer<QMenu>(menu), raised = _handRaised] {
+		if (_inRecovery || !owner || owner != _deviceMenu || raised != _handRaised) return;
 		_toggleHandStream.fire({});
 	});
 

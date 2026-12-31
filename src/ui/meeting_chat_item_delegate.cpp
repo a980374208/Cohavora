@@ -524,6 +524,27 @@ void MeetingChatItemDelegate::paint(
     painter->restore();
 }
 
+bool MeetingChatItemDelegate::canInvoke(Action action, const ChatMessageItem &item) {
+    if (item.id.isEmpty() || item.isRecalled || item.status == MessageSendStatus::Receiving) return false;
+    switch (action) {
+    case Action::Retry: return item.isMine && item.status == MessageSendStatus::Failed;
+    case Action::Preview: return item.type == ChatMessageType::Image &&
+        (!item.fileData.isEmpty() || !item.localFilePath.isEmpty());
+    case Action::File: return item.type == ChatMessageType::File;
+    }
+    return false;
+}
+
+bool MeetingChatItemDelegate::invoke(Action action, const ChatMessageItem &item) {
+    if (!canInvoke(action, item)) return false;
+    switch (action) {
+    case Action::Retry: emit retryClicked(item.id); break;
+    case Action::Preview: emit imagePreviewRequested(item.id); break;
+    case Action::File: emit fileActionRequested(item.id); break;
+    }
+    return true;
+}
+
 bool MeetingChatItemDelegate::editorEvent(
     QEvent *event,
     QAbstractItemModel * /*model*/,
@@ -547,24 +568,9 @@ bool MeetingChatItemDelegate::editorEvent(
     const ItemLayout layout = computeLayout(option.rect, option.font, item, thumb);
     const QPoint pos = mouse->pos();
 
-    if (item.status == MessageSendStatus::Failed && !layout.retryRect.isEmpty() && layout.retryRect.contains(pos)) {
-        emit retryClicked(item.id);
-        return true;
-    }
-    if (item.type == ChatMessageType::Image &&
-        item.status != MessageSendStatus::Receiving &&
-        !layout.imageRect.isEmpty() &&
-        layout.imageRect.contains(pos)) {
-        emit imagePreviewRequested(item.id);
-        return true;
-    }
-    if (item.type == ChatMessageType::File &&
-        item.status != MessageSendStatus::Receiving &&
-        !layout.fileActionRect.isEmpty() &&
-        layout.fileActionRect.contains(pos)) {
-        emit fileActionRequested(item.id);
-        return true;
-    }
+    if (layout.retryRect.contains(pos)) return invoke(Action::Retry, item);
+    if (layout.imageRect.contains(pos)) return invoke(Action::Preview, item);
+    if (layout.fileActionRect.contains(pos)) return invoke(Action::File, item);
     return false;
 }
 

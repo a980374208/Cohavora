@@ -1137,6 +1137,46 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>Гостевой доступ</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>Запуск гостевой сессии...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>Не удалось запустить гостевую сессию. Проверьте подключение к серверу.</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>Автономный гостевой режим требует URL сервера LiveKit и пользовательский токен LiveKit, либо переподключитесь, когда сервер станет доступен.</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>Текущий пользователь: %1 (Автономный гость с прямым токеном)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>Сервер недоступен</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>Сервер был недоступен при входе в гостевой режим. Переподключитесь через «Сменить аккаунт / Войти» для запуска быстрой встречи или используйте «Войти во встречу &gt; Расширенное подключение LiveKit» с токеном.</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>В гостевой сессии нельзя изменить пароль аккаунта.</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>Требуется аккаунт</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>В гостевой сессии можно присоединяться к встречам и запускать быстрые встречи. Войдите в аккаунт, чтобы планировать встречи.</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>Для просмотра расписания и истории встреч требуется вход в аккаунт.</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ Настройки сервера ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Greeting: "%2"</source><translation>Отправить запрос на доб�
     <message><source>Audio playback test failed unexpectedly.</source><translation>Непредвиденный сбой проверки воспроизведения звука.</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>Не удалось запустить поток проверки динамика.</translation></message>
     <message><source>Screen Sharing Display</source><translation>Отображение демонстрации экрана</translation></message>
+    <message><source>Application Workspace Mode</source><translation>Режим рабочего пространства приложения</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>Переключение между классическим режимом запланированных/быстрых встреч и постоянными серверами сообщества с голосовыми каналами.</translation></message>
+    <message><source>Meeting Mode</source><translation>Режим встреч</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>Классический режим встреч: вход по ID встречи, календарь расписания и полноэкранная комната встреч.</translation></message>
+    <message><source>Channel Mode</source><translation>Режим каналов</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>Режим каналов сообщества: постоянные серверы, свободные голосовые каналы, текстовый чат и демонстрация экрана.</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>Режим рабочего пространства изменён на «%1». Перезапустите Cohavora для смены главного окна.</translation></message>
+    <message><source>Restart Now</source><translation>Перезапустить сейчас</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>Перезапустить Cohavora сейчас, чтобы применить выбранный режим рабочего пространства.</translation></message>
     <message><source>Display Mode</source><translation>Режим отображения</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>Умный режим сворачивает окно встречи только при демонстрации экрана, на котором оно расположено; при работе с двумя мониторами главное окно остаётся видимым.</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>Умный (сворачивать на общем экране)</translation></message>
@@ -8490,7 +8539,9 @@ Greeting: "%2"</source><translation>Отправить запрос на доб�
     <message><source>Send to:</source><translation>Кому:</translation></message>
     <message><source>Everyone</source><translation>Всем</translation></message>
     <message><source>Private: %1</source><translation>Лично: %1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>Собеседник покинул встречу. Переключено на «Всем».</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>Получатель личного сообщения недоступен. Выберите получателя перед отправкой.</translation></message>
+    <message><source>Expanded</source><translation>Развернуто</translation></message>
+    <message><source>Collapsed</source><translation>Свернуто</translation></message>
     <message><source>Export Chat History</source><translation>Экспорт истории чата</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Файлы Markdown (*.md);;Все файлы (*.*)</translation></message>
     <message><source>Export Failed</source><translation>Ошибка экспорта</translation></message>
@@ -9486,6 +9537,482 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>Разрешить чтение расписания и контактов в этом чате</translation></message>
     <message><source>In-Meeting</source><translation>На встрече</translation></message>
     <message><source>Hands raised</source><translation>Поднятые руки</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>Сервер не найден или больше не существует.</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>Код приглашения недействителен или истёк.</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>У вас нет прав для выполнения этого действия на данном сервере.</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>Канал не найден или был удалён.</translation></message>
+    <message><source>This voice channel is full.</source><translation>Этот голосовой канал переполнен.</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>Этот пользователь не принимает личные сообщения от вас.</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>Владелец сервера не может покинуть сервер.</translation></message>
+    <message><source>Member Profile</source><translation>Профиль участника</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>Локальная громкость приёма: %1%</translation></message>
+    <message><source>Direct Message</source><translation>Личное сообщение</translation></message>
+    <message><source>1v1 Voice</source><translation>Голос 1 на 1</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>Начать голосовой звонок 1 на 1</translation></message>
+    <message><source>1v1 Video</source><translation>Видео 1 на 1</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>Начать видеозвонок 1 на 1</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>Вы уверены, что хотите покинуть сервер «%1»? Для повторного входа потребуется код приглашения.</translation></message>
+    <message><source>Leave Server</source><translation>Покинуть сервер</translation></message>
+    <message><source>For 15 minutes</source><translation>На 15 минут</translation></message>
+    <message><source>For 1 hour</source><translation>На 1 час</translation></message>
+    <message><source>For 8 hours</source><translation>На 8 часов</translation></message>
+    <message><source>For 24 hours</source><translation>На 24 часа</translation></message>
+    <message><source>Until I turn it off</source><translation>Пока не выключу вручную</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>Выключить режим «Не беспокоить»</translation></message>
+    <message><source>Unpin Message</source><translation>Открепить сообщение</translation></message>
+    <message><source>Pin Message</source><translation>Закрепить сообщение</translation></message>
+    <message><source>Copy Message Text</source><translation>Копировать текст сообщения</translation></message>
+    <message><source>Delete Message</source><translation>Удалить сообщение</translation></message>
+    <message><source>Invite People</source><translation>Пригласить людей</translation></message>
+    <message><source>Create New Channel</source><translation>Создать новый канал</translation></message>
+    <message><source>Create New Category</source><translation>Создать новую категорию</translation></message>
+    <message><source>Notification Settings</source><translation>Настройки уведомлений</translation></message>
+    <message><source>Privacy Settings</source><translation>Настройки приватности</translation></message>
+    <message><source>My Server Nickname</source><translation>Мой ник на сервере</translation></message>
+    <message><source>Hide Muted Channels</source><translation>Скрыть заглушённые каналы</translation></message>
+    <message><source>Mark as Read</source><translation>Отметить как прочитанное</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>Не беспокоить (вкл.)</translation></message>
+    <message><source>Do Not Disturb</source><translation>Не беспокоить</translation></message>
+    <message><source>Collapse All Folders</source><translation>Свернуть все папки</translation></message>
+    <message><source>Expand All Folders</source><translation>Развернуть все папки</translation></message>
+    <message><source>Copy Server Name</source><translation>Копировать название сервера</translation></message>
+    <message><source>Join Voice Channel</source><translation>Войти в голосовой канал</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>Не беспокоить для канала (вкл.)</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>Не беспокоить для канала</translation></message>
+    <message><source>Invite Friends</source><translation>Пригласить друзей</translation></message>
+    <message><source>Follow Channel</source><translation>Подписаться на канал</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>Свернуть этот голосовой канал</translation></message>
+    <message><source>Collapse All Categories</source><translation>Свернуть все категории</translation></message>
+    <message><source>Locate My Channel</source><translation>Перейти к моему каналу</translation></message>
+    <message><source>Edit Channel</source><translation>Редактировать канал</translation></message>
+    <message><source>Copy Channel ID</source><translation>Копировать ID канала</translation></message>
+    <message><source>Delete Channel</source><translation>Удалить канал</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>Вы уверены, что хотите безвозвратно удалить канал «%1»? Это действие нельзя отменить.</translation></message>
+    <message><source>View Profile</source><translation>Просмотр профиля</translation></message>
+    <message><source>@Mention %1</source><translation>Упомянуть @%1</translation></message>
+    <message><source>User Volume</source><translation>Громкость пользователя</translation></message>
+    <message><source>Local receive volume for %1</source><translation>Локальная громкость приёма для %1</translation></message>
+    <message><source>Mute User Locally</source><translation>Локально заглушить пользователя</translation></message>
+    <message><source>Manage Roles</source><translation>Управление ролями</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>Отключить от голосового канала</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Игровой голосовой оверлей Cohavora</translation></message>
+    <message><source>Not in Voice</source><translation>Не в голосовом канале</translation></message>
+    <message><source>Voice Channel</source><translation>Голосовой канал</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Голос Cohavora неактивен</translation></message>
+    <message><source>User Busy</source><translation>Пользователь занят</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>Собеседник сейчас на звонке или встрече.</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>Собеседник отклонил ваше приглашение на звонок.</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>Собеседник не ответил вовремя.</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>Переключиться на голосовой канал</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>Сейчас активен звонок 1 на 1 или вызов. Завершить текущий звонок и войти в этот голосовой канал?</translation></message>
+    <message><source>End Call &amp; Join</source><translation>Завершить и войти</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>Входящие (%1 непрочитанных сообщений или заявок в друзья)</translation></message>
+    <message><source>Inbox</source><translation>Входящие</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>Настройки (требуется перезапуск для перехода в режим встреч)</translation></message>
+    <message><source>Screen Share</source><translation>Демонстрация экрана</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>Дважды нажмите, чтобы войти в голосовой канал перед началом демонстрации экрана.</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>Не обнаружено экранов или окон для демонстрации.</translation></message>
+    <message><source>Copy Account ID</source><translation>Копировать ID аккаунта</translation></message>
+    <message><source>Profile...</source><translation>Профиль…</translation></message>
+    <message><source>Settings...</source><translation>Настройки…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>Боковая панель AI Copilot</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>Показать/скрыть боковую панель AI Copilot</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>Панель навигации серверов и личных сообщений</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>Боковая панель каналов и голосовая консоль</translation></message>
+    <message><source>Channel Main Workspace</source><translation>Основная рабочая область канала</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>Переключиться в режим встреч</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>Покинуть текущий голосовой канал и сразу перезапустить приложение для перехода в режим встреч?</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>Выйти и перезапустить</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>Вы сейчас подключены к голосовому каналу. Вы уверены, что хотите закрыть %1?</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>Сессия входа не установлена. Пожалуйста, войдите снова.</translation></message>
+    <message><source>Signed In on Another Device</source><translation>Вход на другом устройстве</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>В ваш аккаунт выполнен вход на другом устройстве, текущий клиент вышел из системы.</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>Пароль вашего аккаунта был изменён. Войдите с новым паролем.</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>Сессия входа на этом устройстве отозвана. Пожалуйста, войдите снова.</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora свёрнут в системный трей и продолжит поддерживать голосовую связь и уведомления.</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [Это сообщение было удалено]</translation></message>
+    <message><source>Today</source><translation>Сегодня</translation></message>
+    <message><source>[This message was deleted]</source><translation>[Это сообщение было удалено]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>Приглашение в голосовой / прямой канал · Нажмите, чтобы войти</translation></message>
+    <message><source>Join Now</source><translation>Присоединиться</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>Всплывающее меню быстрых реакций эмодзи</translation></message>
+    <message><source>Replying to %1: %2</source><translation>Ответ %1: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>Вставить эмодзи</translation></message>
+    <message><source>Chat Message Input</source><translation>Поле ввода сообщения</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>Отправить карточку приглашения в текущий голосовой канал</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>Отправить приглашение в голосовой канал</translation></message>
+    <message><source>Send Message</source><translation>Отправить сообщение</translation></message>
+    <message><source>Cancel Reply</source><translation>Отменить ответ</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>Базовые права просмотра, переписки и голосового чата</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>Полные права управления сервером (каналы, роли, модерация голоса, закрепление, приглашения)</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>Управление текстовыми каналами, закрепление объявлений, удаление сообщений и создание приглашений</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>Управление лимитами/битрейтом голосовых каналов и отключение участников</translation></message>
+    <message><source>Friend Request</source><translation>Заявка в друзья</translation></message>
+    <message><source>Create Channel</source><translation>Создать канал</translation></message>
+    <message><source>Channel Type</source><translation>Тип канала</translation></message>
+    <message><source># Text Channel</source><translation># Текстовый канал</translation></message>
+    <message><source>Channel Name</source><translation>Название канала</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>напр. общий / игровой-голос</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>Тема канала (необязательно)</translation></message>
+    <message><source>Channel Topic</source><translation>Тема канала</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>Лимит участников (0 = без ограничений)</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>Лимит участников голосового канала</translation></message>
+    <message><source>Audio Bitrate</source><translation>Битрейт аудио</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>Битрейт аудио голосового канала</translation></message>
+    <message><source>Please enter a channel name.</source><translation>Введите название канала.</translation></message>
+    <message><source>Failed to save changes</source><translation>Не удалось сохранить изменения</translation></message>
+    <message><source>Failed to create channel</source><translation>Не удалось создать канал</translation></message>
+    <message><source>Server</source><translation>Сервер</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>Пригласить друзей в «%1»</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>Пригласить друзей в «%1 · %2»</translation></message>
+    <message><source>Server Invite Code</source><translation>Код приглашения на сервер</translation></message>
+    <message><source>Copy Invite Code</source><translation>Копировать код приглашения</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>Быстро пригласить друзей через ЛС</translation></message>
+    <message><source>Invitable Friends List</source><translation>Список друзей для приглашения</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>Приглашает вас на сервер «%1». Код приглашения: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>Настройки сервера · %1</translation></message>
+    <message><source>View Roles</source><translation>Просмотр ролей</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>Отключить уведомления @everyone и общие оповещения</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>Разрешить личные сообщения от участников сервера</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>Список ролей и прав сервера</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>Выберите экран или окно для демонстрации</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>Захват экрана или окна приложения:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>Источник захвата демонстрации экрана</translation></message>
+    <message><source>Display</source><translation>Экран</translation></message>
+    <message><source>Share Resolution</source><translation>Разрешение трансляции</translation></message>
+    <message><source>Frame Rate</source><translation>Частота кадров</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>Также передавать звук системы/игры (автоматически исключает голос Cohavora)</translation></message>
+    <message><source>System Audio Output Device</source><translation>Устройство вывода системного звука</translation></message>
+    <message><source>System Default Output Device</source><translation>Системное устройство вывода по умолчанию</translation></message>
+    <message><source>Stop Current Share</source><translation>Остановить текущую демонстрацию</translation></message>
+    <message><source>Start Screen Share</source><translation>Начать демонстрацию экрана</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>Всплывающее меню уведомлений входящих</translation></message>
+    <message><source>Sent you a friend request</source><translation>Отправил(а) вам заявку в друзья</translation></message>
+    <message><source>Sent a new direct message</source><translation>Отправил(а) новое личное сообщение</translation></message>
+    <message><source>Inbox (%1)</source><translation>Входящие (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>Всё прочитано! Нет непрочитанных личных сообщений и заявок в друзья.</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>Список непрочитанных ЛС и ожидающих заявок в друзья</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>Настроить клавишу режима рации (PTT)</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>Нажмите любую клавишу клавиатуры или боковую кнопку мыши (напр. V, F4, Мышь 4):</translation></message>
+    <message><source>Save Hotkey</source><translation>Сохранить клавишу</translation></message>
+    <message><source>Mouse 4</source><translation>Мышь 4</translation></message>
+    <message><source>Mouse 5</source><translation>Мышь 5</translation></message>
+    <message><source>Mouse 3</source><translation>Мышь 3</translation></message>
+    <message><source>Speaking...</source><translation>Говорит…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>Режим рации (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>Активация по голосу</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>Предоставьте разрешение «Мониторинг ввода» в Системных настройках &gt; Конфиденциальность и безопасность для глобального режима рации.</translation></message>
+    <message><source>Connecting</source><translation>Подключение</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · Свой сервер  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · Свой сервер  Ожидание</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>Всплывающее окно качества RTC-соединения</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>Качество RTC-соединения в реальном времени</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>Канал: %1
+Задержка (RTT): %2 мс
+Потери отдачи: %3%   Потери приёма: %4%
+Кодек: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>Сейчас в режиме ожидания (нет активного аудио/видеосоединения).
+Дважды нажмите на любой голосовой канал, чтобы мгновенно подключиться к узлу LiveKit.</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>Трёхуровневая консоль голоса и устройств</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>Просмотр задержки узла RTC, потерь пакетов и данных кодека</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>Сведения об узле RTC и задержке</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>Переключить ИИ-шумоподавление</translation></message>
+    <message><source>AI Noise Suppression</source><translation>ИИ-шумоподавление</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>Прозрачный игровой оверлей пока не поддерживается в Wayland</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>Прозрачный игровой оверлей не поддерживается в этой графической среде</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>Переключить игровой оверлей говорящих (оконный режим и без рамок)</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>Переключить игровой оверлей говорящих</translation></message>
+    <message><source>Game Overlay Window</source><translation>Игровое окно оверлея</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>Монитор ресурсов и аудио/видео телеметрии</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>Монитор ресурсов и телеметрии</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>Вернуться в голосовой канал и на сцену демонстрации экрана</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>Вернуться на сцену активного голосового канала</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>Отключиться от голосового канала</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>Включить или выключить камеру</translation></message>
+    <message><source>Toggle Camera</source><translation>Переключить камеру</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>Начать или остановить локальную запись голоса</translation></message>
+    <message><source>Toggle Local Recording</source><translation>Переключить локальную запись</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>Настройки демонстрации экрана и звука приложений</translation></message>
+    <message><source>Screen Share Settings</source><translation>Настройки демонстрации экрана</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>Нажмите для смены «Активация по голосу / Режим рации»; ПКМ — переназначить клавишу</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>Переключить режим голосового ввода</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>Изменить клавишу режима рации</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>Открыть настройки аудио и устройств</translation></message>
+    <message><source>Audio Settings</source><translation>Настройки аудио</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>Выключить / включить микрофон</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>Переключить отключение микрофона</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>Выключить звук наушников (также отключает микрофон)</translation></message>
+    <message><source>Toggle Deafen</source><translation>Переключить отключение звука</translation></message>
+    <message><source>Choose Server Template</source><translation>Выберите шаблон сервера</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>Сервер — это ваше постоянное пространство, куда вы и друзья можете зайти в любое время для голосового чата, демонстрации экрана и переписки.</translation></message>
+    <message><source>Create from Scratch</source><translation>Создать с нуля</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>Или выберите готовый шаблон</translation></message>
+    <message><source>Gaming with Friends</source><translation>Игры с друзьями</translation></message>
+    <message><source>Clan / Guild</source><translation>Клан / Гильдия</translation></message>
+    <message><source>Grow a Community</source><translation>Развитие сообщества</translation></message>
+    <message><source>Fan Club</source><translation>Фан-клуб</translation></message>
+    <message><source>Study Hub</source><translation>Учебный центр</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>Есть код приглашения или ID сервера? Войти сразу ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>Присоединиться к серверу по коду приглашения или ID</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>Предпросмотр каналов и ролей выбранного шаблона сервера</translation></message>
+    <message><source>Next</source><translation>Далее</translation></message>
+    <message><source>Choose This Server Template</source><translation>Выбрать этот шаблон сервера</translation></message>
+    <message><source>Server Name</source><translation>Название сервера</translation></message>
+    <message><source>Node Label (Optional)</source><translation>Метка узла (необязательно)</translation></message>
+    <message><source>Self-Hosted Node</source><translation>Собственный узел</translation></message>
+    <message><source>Server Node Label</source><translation>Метка узла сервера</translation></message>
+    <message><source>← Back to Templates</source><translation>← Назад к шаблонам</translation></message>
+    <message><source>Back to Templates</source><translation>Назад к шаблонам</translation></message>
+    <message><source>Create Now</source><translation>Создать сейчас</translation></message>
+    <message><source>Create Server Now</source><translation>Создать сервер сейчас</translation></message>
+    <message><source>Join Existing Server</source><translation>Присоединиться к серверу</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>Введите код приглашения или ID сервера, полученный от друга:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>Код приглашения или ID сервера</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>напр. INV-893201 или ID сервера</translation></message>
+    <message><source>Join Server</source><translation>Войти на сервер</translation></message>
+    <message><source>Confirm Join Server</source><translation>Подтвердить вход на сервер</translation></message>
+    <message><source>Template Channels</source><translation>Каналы шаблона</translation></message>
+    <message><source>Template Roles</source><translation>Роли шаблона</translation></message>
+    <message><source>Customize Your Server</source><translation>Настройте свой сервер</translation></message>
+    <message><source>Create Server from "%1"</source><translation>Создать сервер из шаблона «%1»</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>Будет создано %1 текстовых каналов, %2 голосовых каналов и полный набор ролей.</translation></message>
+    <message><source>%1 Server</source><translation>Сервер %1</translation></message>
+    <message><source>%1's %2</source><translation>%2 пользователя %1</translation></message>
+    <message><source>Please enter a server name.</source><translation>Введите название сервера.</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>Не удалось создать сервер. Повторите попытку позже.</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>Введите код приглашения или ID сервера.</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>Код приглашения недействителен или истёк.</translation></message>
+    <message><source>All</source><translation>Все</translation></message>
+    <message><source>Close Friends</source><translation>Близкие друзья</translation></message>
+    <message><source>Official</source><translation>Официальный</translation></message>
+    <message><source>Click to start direct message</source><translation>Нажмите, чтобы написать личное сообщение</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>Боковая панель фильтров друзей и личных сообщений</translation></message>
+    <message><source>Friends</source><translation>Друзья</translation></message>
+    <message><source>Add Friend</source><translation>Добавить друга</translation></message>
+    <message><source>Direct Messages</source><translation>Личные сообщения</translation></message>
+    <message><source>Start New Direct Message</source><translation>Начать новое личное сообщение</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>Быстрый переход (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>Список фильтров категорий друзей</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>Список диалогов личных сообщений</translation></message>
+    <message><source>Message</source><translation>Написать</translation></message>
+    <message><source>Voice</source><translation>Голос</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>Все личные сообщения и звонки от этого пользователя заблокированы</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>Отправить приглашение в голосовой канал</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>Сначала войдите в голосовой канал сервера, чтобы отправить приглашение.</translation></message>
+    <message><source>Online Friends (%1)</source><translation>Друзья в сети (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>Близкие друзья (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>Все друзья (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>Заявки в друзья (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>Заблокированные (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>Ваш ID аккаунта: %1#%2 (Друзья могут ввести ваш аккаунт или ID пользователя, чтобы добавить вас)</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>Написать %1 — Enter для отправки…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>Пригласить в активный голосовой канал</translation></message>
+    <message><source>Remove Close Friend</source><translation>Убрать из близких друзей</translation></message>
+    <message><source>Mark as Close Friend</source><translation>Добавить в близкие друзья</translation></message>
+    <message><source>Block User</source><translation>Заблокировать пользователя</translation></message>
+    <message><source>Remove Friend</source><translation>Удалить из друзей</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>Вы уверены, что хотите удалить «%1» из друзей?</translation></message>
+    <message><source>Remove</source><translation>Удалить</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>Пригласить в голосовой канал</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>Вы сейчас не в голосовом канале. Дважды нажмите на голосовой канал сервера, прежде чем приглашать друзей.</translation></message>
+    <message><source>Searching for user...</source><translation>Поиск пользователя…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>Пользователь не найден. Проверьте аккаунт или ID пользователя.</translation></message>
+    <message><source>Failed to send friend request.</source><translation>Не удалось отправить заявку в друзья.</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>Теперь вы друзья с «%1»!</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>Заявка в друзья отправлена «%1».</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>Рабочая область друзей и личных сообщений</translation></message>
+    <message><source>Search friends by name or account...</source><translation>Поиск друзей по имени или аккаунту…</translation></message>
+    <message><source>Search Friends</source><translation>Поиск друзей</translation></message>
+    <message><source>Friends Directory List</source><translation>Список друзей</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>Введите аккаунт или ID пользователя (напр. 10001)</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>Введите аккаунт или ID пользователя друга</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>Приветствие для проверки (необязательно)</translation></message>
+    <message><source>Friend Request Greeting</source><translation>Приветствие к заявке в друзья</translation></message>
+    <message><source>Send Friend Request</source><translation>Отправить запрос в друзья</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>Список ожидающих заявок в друзья</translation></message>
+    <message><source>Blocked Users List</source><translation>Список заблокированных пользователей</translation></message>
+    <message><source> Voice Call</source><translation> Голосовой звонок</translation></message>
+    <message><source> Video Call</source><translation> Видеозвонок</translation></message>
+    <message><source>Direct Message History</source><translation>История личных сообщений</translation></message>
+    <message><source>No new messages</source><translation>Новых сообщений нет</translation></message>
+    <message><source>LIVE</source><translation>ЭФИР</translation></message>
+    <message><source>Muted Locally</source><translation>Локально заглушён</translation></message>
+    <message><source>ID Copied</source><translation>ID скопирован</translation></message>
+    <message><source>No Server Selected</source><translation>Сервер не выбран</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>Боковая панель дерева каналов сервера</translation></message>
+    <message><source>Server Menu</source><translation>Меню сервера</translation></message>
+    <message><source>Click to copy server ID</source><translation>Нажмите, чтобы скопировать ID сервера</translation></message>
+    <message><source>Copy Server ID</source><translation>Копировать ID сервера</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>Дерево текстовых и голосовых каналов</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · Клик — развернуть/свернуть участников · Двойной клик — войти в голос</translation></message>
+    <message><source>Text Channels</source><translation>Текстовые каналы</translation></message>
+    <message><source>Voice Channels</source><translation>Голосовые каналы</translation></message>
+    <message><source>Online - %1</source><translation>В сети - %1</translation></message>
+    <message><source>Offline - %1</source><translation>Не в сети - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>В голосовом канале</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>Список участников сервера в сети и не в сети</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> Пригласить друзей / Собрать команду  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>Пригласить друзей на сервер</translation></message>
+    <message><source>Server Members List</source><translation>Список участников сервера</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>Личные сообщения и друзья</translation></message>
+    <message><source>Create or Join Server</source><translation>Создать или войти на сервер</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1 (Не беспокоить)</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · Нажмите для смены статуса и меню аккаунта</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>Панель навигации друзей и серверов</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>Раздел друзей и список серверов</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>Текущий статус пользователя и меню аккаунта</translation></message>
+    <message><source>Friend</source><translation>Друг</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · Голосовой канал</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>Поиск друзей, личных сообщений, текстовых и голосовых каналов или серверов</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>Введите для поиска друзей, ЛС, текстовых/голосовых каналов или серверов…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>Результаты быстрого перехода</translation></message>
+    <message><source>Text Channel</source><translation>Текстовый канал</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>Написать в #%1 — Enter для отправки (Shift+Enter — новая строка)…</translation></message>
+    <message><source>%1 results</source><translation>Результатов: %1</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>Всплывающее меню закреплённых сообщений канала</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 Закреплённые сообщения</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>Список закреплённых сообщений канала</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>Закреплённые сообщения (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>Рабочая область текстового канала</translation></message>
+    <message><source> Invite</source><translation> Пригласить</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>Пригласить друзей в канал</translation></message>
+    <message><source>Search messages in this channel...</source><translation>Поиск сообщений в этом канале…</translation></message>
+    <message><source>Search Channel Messages</source><translation>Поиск сообщений канала</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>Закрыть панель поиска канала</translation></message>
+    <message><source>Text Channel Messages</source><translation>Сообщения текстового канала</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>Быстрые настройки «Не беспокоить» для канала</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>Меню «Не беспокоить» канала</translation></message>
+    <message><source>View Pinned Messages</source><translation>Показать закреплённые сообщения</translation></message>
+    <message><source>Pinned Messages</source><translation>Закреплённые сообщения</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>Показать или скрыть список участников</translation></message>
+    <message><source>Toggle Member Roster</source><translation>Переключить список участников</translation></message>
+    <message><source>Toggle Channel Search</source><translation>Переключить поиск по каналу</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>Двойные карточки сцены голосового канала</translation></message>
+    <message><source>Waiting for Members</source><translation>Ожидание участников</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>Пригласите друзей для совместной игры или начните HD-демонстрацию экрана</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # Назад к текстовому каналу</translation></message>
+    <message><source>HD Share</source><translation>HD-экран</translation></message>
+    <message><source>Camera Video</source><translation>Видео с камеры</translation></message>
+    <message><source>Original · High FPS</source><translation>Оригинал · Высокий FPS</translation></message>
+    <message><source>HD Video</source><translation>HD-видео</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 Все участники (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>Чат голосового канала</translation></message>
+    <message><source>Message this voice channel...</source><translation>Написать в этот голосовой канал…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>Рабочая область голосового канала и демонстрации экрана</translation></message>
+    <message><source>Free Mode</source><translation>Свободный режим</translation></message>
+    <message><source>Share Focus</source><translation>Фокус на экране</translation></message>
+    <message><source>Share Focus Mode</source><translation>Режим фокуса на демонстрации</translation></message>
+    <message><source>Grid View Mode</source><translation>Режим сетки</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>Начать или остановить демонстрацию экрана</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>Быстрая кнопка демонстрации экрана</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>Показать или скрыть текстовый чат голосового канала</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>Переключить чат голосового канала</translation></message>
+    <message><source>App Audio</source><translation>Звук приложения</translation></message>
+    <message><source>Stream Receive Volume</source><translation>Громкость приёма трансляции</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>Карточки участников голосовой сцены</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>Панель всех участников голосового канала</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>Вернуться к последнему текстовому каналу (голосовая связь сохраняется)</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>Вернуться к последнему текстовому каналу</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>Переключить панель всех активных участников голоса</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>Свернуть чат голосового канала</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>Закрыть чат голосового канала</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>Выделенный чат реального времени для этого голосового канала — делитесь ссылками, не прерывая общение.</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>Сообщения чата голосового канала</translation></message>
+    <message><source>Mouse Button</source><translation>Кнопка мыши</translation></message>
+    <message><source>Push to Talk</source><translation>Режим рации</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>Настройки (требуется перезапуск для перехода в режим каналов)</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>Переключиться в режим каналов</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>Покинуть текущую встречу и сразу перезапустить приложение для перехода в режим каналов?</translation></message>
+    <message><source>Edit Category</source><translation>Редактировать категорию</translation></message>
+    <message><source>Type</source><translation>Тип</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 Голосовой канал</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 Категория каналов</translation></message>
+    <message><source>Category Name</source><translation>Название категории</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>напр. Игровая команда / Объявления</translation></message>
+    <message><source>Create Category</source><translation>Создать категорию</translation></message>
+    <message><source>Please enter a category name.</source><translation>Введите название категории.</translation></message>
+    <message><source>Failed to create</source><translation>Ошибка создания</translation></message>
+    <message><source>Server Display Nickname</source><translation>Отображаемый ник на сервере</translation></message>
+    <message><source>Server Nickname</source><translation>Ник на сервере</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>Введите ник для этого сервера</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>Этот ник действует только на данном сервере. Оставьте поле пустым и сохраните, чтобы вернуть обычный ник профиля.</translation></message>
+    <message><source>Failed to save nickname</source><translation>Не удалось сохранить ник</translation></message>
+    <message><source>Delete "%1"</source><translation>Удалить «%1»</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ Вы уверены, что хотите удалить %1? Всё существующее содержимое будет безвозвратно удалено!</translation></message>
+    <message><source>Enter Server Name</source><translation>Введите название сервера</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>Введите «%1» для подтверждения удаления</translation></message>
+    <message><source>Delete Server</source><translation>Удалить сервер</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>Не удалось удалить сервер. Убедитесь, что сервер обновлён, и повторите попытку.</translation></message>
+    <message><source>Untitled Server</source><translation>Сервер без названия</translation></message>
+    <message><source>Private Server</source><translation>Приватный сервер</translation></message>
+    <message><source>%1 Online</source><translation>%1 в сети</translation></message>
+    <message><source>Text</source><translation>Текст</translation></message>
+    <message><source>Category</source><translation>Категория</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>Лимит %1 · %2 кбит/с</translation></message>
+    <message><source>Unlimited</source><translation>Без ограничений</translation></message>
+    <message><source>Channel category group</source><translation>Группа категорий каналов</translation></message>
+    <message><source>No channel topic yet</source><translation>Тема канала пока не задана</translation></message>
+    <message><source>Kick</source><translation>Исключить</translation></message>
+    <message><source>Roles</source><translation>Роли</translation></message>
+    <message><source>Owner</source><translation>Владелец</translation></message>
+    <message><source>In Voice · %1</source><translation>В голосе · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>В сети · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>Не в сети · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>Роли и права</translation></message>
+    <message><source>Management</source><translation>Управление</translation></message>
+    <message><source>Channels</source><translation>Каналы</translation></message>
+    <message><source>User Management</source><translation>Управление пользователями</translation></message>
+    <message><source>Members</source><translation>Участники</translation></message>
+    <message><source>Invites</source><translation>Приглашения</translation></message>
+    <message><source>Personal Preferences</source><translation>Личные настройки</translation></message>
+    <message><source>Server Settings Navigation</source><translation>Навигация настроек сервера</translation></message>
+    <message><source>Server Overview</source><translation>Обзор сервера</translation></message>
+    <message><source>Server Basic Info</source><translation>Основная информация о сервере</translation></message>
+    <message><source>Server Icon Text</source><translation>Текст иконки сервера</translation></message>
+    <message><source>1–2 characters</source><translation>1–2 символа</translation></message>
+    <message><source>Server Icon</source><translation>Иконка сервера</translation></message>
+    <message><source>Server Description</source><translation>Описание сервера</translation></message>
+    <message><source>Briefly describe your server</source><translation>Кратко опишите ваш сервер</translation></message>
+    <message><source>Edit Server Info</source><translation>Редактировать данные сервера</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>Градиент карточки сервера</translation></message>
+    <message><source>Card Color %1</source><translation>Цвет карточки %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>Регион и ID сервера</translation></message>
+    <message><source>Server Region</source><translation>Регион сервера</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>Южный Китай (Шэньчжэнь)</translation></message>
+    <message><source>East China (Shanghai)</source><translation>Восточный Китай (Шанхай)</translation></message>
+    <message><source>North China (Beijing)</source><translation>Северный Китай (Пекин)</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>Юго-Западный Китай (Чэнду)</translation></message>
+    <message><source>Hong Kong, China</source><translation>Гонконг, Китай</translation></message>
+    <message><source>Singapore</source><translation>Сингапур</translation></message>
+    <message><source>Server ID</source><translation>ID сервера</translation></message>
+    <message><source>Copy ID</source><translation>Копировать ID</translation></message>
+    <message><source>+ Create Category</source><translation>+ Создать категорию</translation></message>
+    <message><source>+ Create Channel</source><translation>+ Создать канал</translation></message>
+    <message><source>Channel Management List</source><translation>Список управления каналами</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>Вы уверены, что хотите безвозвратно удалить «%1»? Это действие нельзя отменить.</translation></message>
+    <message><source>Confirm Delete</source><translation>Подтвердить удаление</translation></message>
+    <message><source>Search Server Members</source><translation>Поиск участников сервера</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>Поиск участников по имени или ID пользователя…</translation></message>
+    <message><source>Server Member Management List</source><translation>Список управления участниками сервера</translation></message>
+    <message><source>Remove from Server</source><translation>Удалить с сервера</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>Вы уверены, что хотите удалить «%1» с этого сервера?</translation></message>
+    <message><source>Confirm Remove</source><translation>Подтвердите удаление</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>Поделитесь кодом приглашения ниже или 8-значным ID сервера, чтобы друзья могли сразу присоединиться.</translation></message>
+    <message><source>Generate New Invite Code</source><translation>Создать новый код приглашения</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>Не беспокоить для сервера</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>Длительность «Не беспокоить» для сервера</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>Скрывать заглушённые каналы в списке каналов</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>Оставьте пустым для использования обычного ника</translation></message>
+    <message><source>Save Nickname</source><translation>Сохранить ник</translation></message>
+    <message><source>No description yet</source><translation>Описания пока нет</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>Название сервера не может быть пустым.</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>Не удалось обновить данные сервера. Убедитесь, что сервер обновлён.</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>Не удалось сохранить цвет карточки. Убедитесь, что сервер обновлён.</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>Не удалось сохранить регион сервера. Убедитесь, что сервер обновлён.</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

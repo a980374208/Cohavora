@@ -586,4 +586,26 @@ private:
 
 QIcon icon(Icon kind) { return QIcon(new ThemeIconEngine(kind)); }
 QIcon icon(Icon kind, ColorRole role) { return QIcon(new ThemeIconEngine(kind, role)); }
+
+QIcon settingsButtonIcon(bool restartPending, qreal dpr) {
+    if (!restartPending) {
+        return icon(Icon::Settings, ColorRole::TextSecondary);
+    }
+    const int logical = 18;
+    const qreal scale = std::max<qreal>(1.0, dpr);
+    QPixmap pix(static_cast<int>(logical * scale), static_cast<int>(logical * scale));
+    pix.setDevicePixelRatio(scale);
+    pix.fill(Qt::transparent);
+
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QPixmap base = icon(Icon::Settings, ColorRole::Accent).pixmap(QSize(16, 16));
+    p.drawPixmap(1, 1, base);
+
+    const QRectF badgeRect(logical - 6.5, 0.5, 6.0, 6.0);
+    p.setBrush(color(ColorRole::Warning));
+    p.setPen(QPen(color(ColorRole::Surface), 1.2));
+    p.drawEllipse(badgeRect);
+    return QIcon(pix);
+}
 } // namespace MeetingUI::AppTheme

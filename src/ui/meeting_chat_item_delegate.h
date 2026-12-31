@@ -17,6 +17,9 @@ class MeetingChatItemDelegate final : public QStyledItemDelegate {
     Q_OBJECT
 public:
     explicit MeetingChatItemDelegate(QObject *parent = nullptr);
+    enum class Action { Retry, Preview, File };
+    static bool canInvoke(Action action, const ChatMessageItem &item);
+    bool invoke(Action action, const ChatMessageItem &item);
 
     void paint(
         QPainter *painter,

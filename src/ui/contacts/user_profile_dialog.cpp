@@ -8,13 +8,19 @@
 #include "src/net/server_error_messages.h"
 #include "src/net/session_manager.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/contacts/initials_avatar_painter.h"
 #include "src/ui/contacts/org_history_item_delegate.h"
 #include "src/ui/contacts/org_history_list_model.h"
 #include "src/ui/detail/settings_ui_helpers.h"
 #include "src/ui/style/design_tokens.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QPointer>
+#include <QtGui/QImage>
+#include <QtGui/QImageReader>
+#include <QtGui/QPainter>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
@@ -25,10 +31,40 @@
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
+#include <algorithm>
+
 namespace MeetingUI {
 namespace Theme = MeetingUI::AppTheme;
 
 namespace {
+
+class ProfileAvatarPreviewWidget final : public QWidget {
+public:
+    explicit ProfileAvatarPreviewWidget(QWidget *parent = nullptr)
+        : QWidget(parent) {
+        setFixedSize(64, 64);
+    }
+
+    void setUser(const QString &userId, const QString &displayName) {
+        _userId = userId;
+        _displayName = displayName;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        InitialsAvatarPainter::paintAvatar(
+            p,
+            QRectF(2.0, 2.0, width() - 4.0, height() - 4.0),
+            _userId.isEmpty() ? QStringLiteral("self") : _userId,
+            _displayName.isEmpty() ? QStringLiteral("?") : _displayName);
+    }
+
+private:
+    QString _userId;
+    QString _displayName;
+};
 
 QString resolveDeptText(const OpenMeeting::UserProfile &profile, const std::vector<OpenMeeting::OrgDepartment> &depts) {
     if (!profile.departmentNames.isEmpty()) {
@@ -130,6 +166,66 @@ UserProfileDialog::UserProfileDialog(
     editForm->setContentsMargins(16, 14, 16, 14);
     editForm->setHorizontalSpacing(18);
     editForm->setVerticalSpacing(10);
+
+    // Avatar row
+    auto *avatarRowWidget = new QWidget(editCard);
+    auto *avatarRow = new QHBoxLayout(avatarRowWidget);
+    avatarRow->setContentsMargins(0, 0, 0, 4);
+    avatarRow->setSpacing(14);
+
+    auto *preview = new ProfileAvatarPreviewWidget(avatarRowWidget);
+    preview->setObjectName(QStringLiteral("profileAvatarPreview"));
+    _avatarPreviewWidget = preview;
+    avatarRow->addWidget(preview, 0, Qt::AlignVCenter);
+
+    auto *avatarCol = new QVBoxLayout();
+    avatarCol->setContentsMargins(0, 0, 0, 0);
+    avatarCol->setSpacing(6);
+
+    auto *avatarBtnsRow = new QHBoxLayout();
+    avatarBtnsRow->setContentsMargins(0, 0, 0, 0);
+    avatarBtnsRow->setSpacing(8);
+
+    _changeAvatarBtn = new QPushButton(
+        QCoreApplication::translate("MeetingUI", "Change Avatar..."), avatarRowWidget);
+    _changeAvatarBtn->setObjectName(QStringLiteral("profileChangeAvatarBtn"));
+    _changeAvatarBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_changeAvatarBtn, Style::ControlRole::Secondary);
+    connect(_changeAvatarBtn, &QPushButton::clicked, this, [this] { handleChooseAvatar(); });
+    avatarBtnsRow->addWidget(_changeAvatarBtn);
+
+    _resetAvatarBtn = new QPushButton(
+        QCoreApplication::translate("MeetingUI", "Reset Avatar"), avatarRowWidget);
+    _resetAvatarBtn->setObjectName(QStringLiteral("profileResetAvatarBtn"));
+    _resetAvatarBtn->setCursor(Qt::PointingHandCursor);
+    Style::setControlRole(*_resetAvatarBtn, Style::ControlRole::Secondary);
+    connect(_resetAvatarBtn, &QPushButton::clicked, this, [this] { handleResetAvatar(); });
+    avatarBtnsRow->addWidget(_resetAvatarBtn);
+    avatarBtnsRow->addStretch(1);
+    avatarCol->addLayout(avatarBtnsRow);
+
+    auto *avatarHint = new QLabel(
+        QCoreApplication::translate("MeetingUI", "Supports PNG / JPG / WebP (automatically cropped to 256×256)"),
+        avatarRowWidget);
+    avatarHint->setWordWrap(true);
+    Style::setTypographyRole(*avatarHint, Style::TypographyRole::Caption);
+    Style::setSemanticState(*avatarHint, Style::SemanticState::Muted);
+    avatarCol->addWidget(avatarHint);
+
+    avatarRow->addLayout(avatarCol, 1);
+    editForm->addRow(QCoreApplication::translate("MeetingUI", "Avatar"), avatarRowWidget);
+
+    InitialsAvatarPainter::setImageFetcher(
+        [](const QString &url, std::function<void(bool, const QByteArray &)> cb) {
+            OpenMeeting::SessionManager::instance().httpClient().downloadMediaBytes(
+                url,
+                [cb = std::move(cb)](bool ok, const QByteArray &bytes, const OpenMeeting::HttpError &) {
+                    if (cb) cb(ok, bytes);
+                });
+        });
+    InitialsAvatarPainter::registerAvatarChangedCallback(this, [this] {
+        if (_avatarPreviewWidget) _avatarPreviewWidget->update();
+    });
 
     _nicknameEdit = new QLineEdit(editCard);
     _nicknameEdit->setMaxLength(64);
@@ -329,6 +425,21 @@ UserProfileDialog::UserProfileDialog(
     connect(&_catalog, &OpenMeeting::ContactCatalogController::orgTreeChanged, this, [this] {
         populateFromCatalog(false);
     });
+    connect(&_session, &OpenMeeting::SessionManager::sessionInvalidated,
+            this, [this](OpenMeeting::SessionInvalidationReason) {
+                wipePasswordInputs();
+                reject();
+            });
+    connect(&_session, &OpenMeeting::SessionManager::authenticationReset,
+            this, [this]() {
+                wipePasswordInputs();
+                reject();
+            });
+    connect(&_session, &OpenMeeting::SessionManager::loggedOut,
+            this, [this]() {
+                wipePasswordInputs();
+                reject();
+            });
 
     applyThemeStyles();
     Theme::observeChanges(*this, [this] { applyThemeStyles(); });
@@ -375,9 +486,169 @@ void UserProfileDialog::populateFromCatalog(bool overwriteInputs) {
         _inputsDirty = false;
     }
 
+    _currentAvatarUrl = prof.avatarUrl.trimmed();
+    if (!prof.userId.isEmpty()) {
+        InitialsAvatarPainter::setUserAvatarUrl(prof.userId, _currentAvatarUrl);
+    }
+    if (auto *preview = static_cast<ProfileAvatarPreviewWidget *>(_avatarPreviewWidget)) {
+        preview->setUser(
+            prof.userId.isEmpty() ? _session.userId() : prof.userId,
+            prof.displayName());
+    }
+    if (_resetAvatarBtn) {
+        _resetAvatarBtn->setEnabled(!_uploadingAvatar && !_currentAvatarUrl.isEmpty());
+    }
+    if (_changeAvatarBtn) {
+        _changeAvatarBtn->setEnabled(!_uploadingAvatar && !_session.isLocalOnlyGuestSession());
+    }
+
     const auto &history = _catalog.selfOrgHistory();
     _historyModel->setRecords(history);
     _historySection->setVisible(!history.empty());
+}
+
+void UserProfileDialog::handleChooseAvatar() {
+    if (_uploadingAvatar || _session.isLocalOnlyGuestSession()) return;
+    if (!_session.isLoggedIn() || _session.authGeneration() != _expectedAuthGeneration) {
+        reject();
+        return;
+    }
+    const QPointer<UserProfileDialog> self(this);
+    const quint64 expectedAuthGen = _session.authGeneration();
+    const QString filePath = QFileDialog::getOpenFileName(
+        this,
+        QCoreApplication::translate("MeetingUI", "Choose Avatar Image"),
+        QString(),
+        QCoreApplication::translate("MeetingUI", "Images (*.png *.jpg *.jpeg *.webp)"));
+    if (!self || !_session.isLoggedIn() || _session.authGeneration() != expectedAuthGen) {
+        return;
+    }
+    if (filePath.isEmpty() || _uploadingAvatar || _session.isLocalOnlyGuestSession()) return;
+
+    QImageReader reader(filePath);
+    reader.setAutoTransform(true);
+    const QImage img = reader.read();
+    if (img.isNull() || img.width() <= 0 || img.height() <= 0) {
+        setStatusSemanticState(_statusLabel, Style::SemanticState::Danger);
+        _statusLabel->setText(QCoreApplication::translate("MeetingUI", "Failed to read the selected image file."));
+        _statusLabel->show();
+        return;
+    }
+
+    const int side = std::min(img.width(), img.height());
+    const QRect crop((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+    const QImage scaled = img.copy(crop).scaled(
+        256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+
+    QByteArray encoded;
+    QString mimeType = QStringLiteral("image/png");
+    {
+        QBuffer buf(&encoded);
+        buf.open(QIODevice::WriteOnly);
+        scaled.save(&buf, "PNG");
+    }
+    if (encoded.size() > 512 * 1024) {
+        encoded.clear();
+        QBuffer buf(&encoded);
+        buf.open(QIODevice::WriteOnly);
+        scaled.save(&buf, "JPEG", 90);
+        mimeType = QStringLiteral("image/jpeg");
+    }
+
+    _uploadingAvatar = true;
+    if (_changeAvatarBtn) _changeAvatarBtn->setEnabled(false);
+    if (_resetAvatarBtn) _resetAvatarBtn->setEnabled(false);
+    setStatusSemanticState(_statusLabel, Style::SemanticState::Muted);
+    _statusLabel->setText(QCoreApplication::translate("MeetingUI", "Uploading avatar..."));
+    _statusLabel->show();
+
+    _session.httpClient().uploadMedia(
+        encoded, mimeType, scaled.width(), scaled.height(),
+        [self, expectedAuthGen](bool ok, const OpenMeeting::UploadedMediaInfo &info, const OpenMeeting::HttpError &err) {
+            if (!self || !self->_session.isLoggedIn() ||
+                self->_session.authGeneration() != expectedAuthGen) {
+                return;
+            }
+            if (!ok || info.url.trimmed().isEmpty()) {
+                self->_uploadingAvatar = false;
+                if (self->_changeAvatarBtn) self->_changeAvatarBtn->setEnabled(true);
+                if (self->_resetAvatarBtn) self->_resetAvatarBtn->setEnabled(!self->_currentAvatarUrl.isEmpty());
+                setStatusSemanticState(self->_statusLabel, Style::SemanticState::Danger);
+                self->_statusLabel->setText(OpenMeeting::localizedServerErrorMessage(
+                    err, QCoreApplication::translate("MeetingUI", "Failed to upload avatar.")));
+                self->_statusLabel->show();
+                return;
+            }
+            const QString newUrl = info.url.trimmed();
+            self->_catalog.updateSelfProfile(
+                std::nullopt, std::nullopt, std::nullopt, std::nullopt, newUrl,
+                [self, expectedAuthGen, newUrl](bool saveOk, const OpenMeeting::UserProfile &prof, const OpenMeeting::HttpError &saveErr) {
+                    if (!self || !self->_session.isLoggedIn() ||
+                        self->_session.authGeneration() != expectedAuthGen) {
+                        return;
+                    }
+                    self->_uploadingAvatar = false;
+                    if (self->_changeAvatarBtn) self->_changeAvatarBtn->setEnabled(true);
+                    if (saveOk) {
+                        self->_currentAvatarUrl = prof.avatarUrl.trimmed().isEmpty() ? newUrl : prof.avatarUrl.trimmed();
+                        InitialsAvatarPainter::setUserAvatarUrl(self->_session.userId(), self->_currentAvatarUrl);
+                        if (self->_resetAvatarBtn) self->_resetAvatarBtn->setEnabled(!self->_currentAvatarUrl.isEmpty());
+                        if (self->_avatarPreviewWidget) self->_avatarPreviewWidget->update();
+                        setStatusSemanticState(self->_statusLabel, Style::SemanticState::Accent);
+                        self->_statusLabel->setText(QCoreApplication::translate("MeetingUI", "Avatar updated."));
+                        self->_statusLabel->show();
+                    } else {
+                        if (self->_resetAvatarBtn) self->_resetAvatarBtn->setEnabled(!self->_currentAvatarUrl.isEmpty());
+                        setStatusSemanticState(self->_statusLabel, Style::SemanticState::Danger);
+                        self->_statusLabel->setText(OpenMeeting::localizedServerErrorMessage(
+                            saveErr, QCoreApplication::translate("MeetingUI", "Failed to save avatar.")));
+                        self->_statusLabel->show();
+                    }
+                });
+        });
+}
+
+void UserProfileDialog::handleResetAvatar() {
+    if (_uploadingAvatar || _currentAvatarUrl.isEmpty()) return;
+    if (!_session.isLoggedIn() || _session.authGeneration() != _expectedAuthGeneration) {
+        reject();
+        return;
+    }
+    _uploadingAvatar = true;
+    if (_changeAvatarBtn) _changeAvatarBtn->setEnabled(false);
+    if (_resetAvatarBtn) _resetAvatarBtn->setEnabled(false);
+    setStatusSemanticState(_statusLabel, Style::SemanticState::Muted);
+    _statusLabel->setText(QCoreApplication::translate("MeetingUI", "Resetting avatar..."));
+    _statusLabel->show();
+
+    const QPointer<UserProfileDialog> self(this);
+    const std::uint64_t expectedAuthGen = _expectedAuthGeneration;
+    _catalog.updateSelfProfile(
+        std::nullopt, std::nullopt, std::nullopt, std::nullopt, QString(),
+        [self, expectedAuthGen](bool ok, const OpenMeeting::UserProfile &, const OpenMeeting::HttpError &err) {
+            if (!self) return;
+            self->_uploadingAvatar = false;
+            if (!self->_session.isLoggedIn() || self->_session.authGeneration() != expectedAuthGen) {
+                self->reject();
+                return;
+            }
+            if (self->_changeAvatarBtn) self->_changeAvatarBtn->setEnabled(true);
+            if (ok) {
+                self->_currentAvatarUrl.clear();
+                InitialsAvatarPainter::setUserAvatarUrl(self->_session.userId(), QString());
+                if (self->_resetAvatarBtn) self->_resetAvatarBtn->setEnabled(false);
+                if (self->_avatarPreviewWidget) self->_avatarPreviewWidget->update();
+                setStatusSemanticState(self->_statusLabel, Style::SemanticState::Accent);
+                self->_statusLabel->setText(QCoreApplication::translate("MeetingUI", "Avatar reset to default."));
+                self->_statusLabel->show();
+            } else {
+                if (self->_resetAvatarBtn) self->_resetAvatarBtn->setEnabled(!self->_currentAvatarUrl.isEmpty());
+                setStatusSemanticState(self->_statusLabel, Style::SemanticState::Danger);
+                self->_statusLabel->setText(OpenMeeting::localizedServerErrorMessage(
+                    err, QCoreApplication::translate("MeetingUI", "Failed to reset avatar.")));
+                self->_statusLabel->show();
+            }
+        });
 }
 
 void UserProfileDialog::handleSave() {

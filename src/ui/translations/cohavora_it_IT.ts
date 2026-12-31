@@ -1137,6 +1137,46 @@ Bilancia nitidezza e consumo di risorse. Il livello selezionato cambia al variar
         <translation>Accesso ospite</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>Avvio della sessione ospite...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>Impossibile avviare la sessione ospite. Controlla la connessione al server.</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>La modalità ospite offline richiede un URL server LiveKit e un token LiveKit personalizzato, oppure riconnettiti quando il server aziendale è raggiungibile.</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>Utente corrente: %1 (Ospite offline con token diretto)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>Server aziendale offline</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>Il server aziendale non era raggiungibile all'avvio della modalità ospite. Riconnettiti da Cambia account / Accedi per avviare una riunione rapida, oppure usa Partecipa a riunione &gt; Connessione LiveKit avanzata con un token.</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>Le sessioni ospite non possono modificare la password dell'account.</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>Account richiesto</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>Le sessioni ospite possono partecipare alle riunioni o avviare una riunione rapida. Accedi con un account per pianificare riunioni.</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>La cronologia delle riunioni pianificate richiede un account autenticato.</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ Impostazioni server ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Messaggio: "%2"</translation></message>
     <message><source>Audio playback test failed unexpectedly.</source><translation>Il test di riproduzione audio non è riuscito inaspettatamente.</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>Impossibile avviare il thread di test dell'altoparlante.</translation></message>
     <message><source>Screen Sharing Display</source><translation>Visualizzazione condivisione schermo</translation></message>
+    <message><source>Application Workspace Mode</source><translation>Modalità area di lavoro dell'applicazione</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>Scegli tra le riunioni tradizionali pianificate/istantanee e i server della community permanenti con canali vocali immediati.</translation></message>
+    <message><source>Meeting Mode</source><translation>Modalità Riunione</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>Modalità riunione tradizionale: partecipa tramite ID riunione, calendario pianificato e sala riunioni a schermo intero.</translation></message>
+    <message><source>Channel Mode</source><translation>Modalità Canale</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>Modalità canale community: server permanenti, canali vocali immediati, chat di testo e condivisione schermo.</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>Modalità area di lavoro modificata in %1. Riavvia Cohavora per cambiare la finestra principale.</translation></message>
+    <message><source>Restart Now</source><translation>Riavvia ora</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>Riavvia subito Cohavora per applicare la modalità area di lavoro selezionata.</translation></message>
     <message><source>Display Mode</source><translation>Modalità di visualizzazione</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>La modalità smart riduce a icona la finestra della riunione solo quando si condivide lo schermo su cui si trova; con due monitor mantiene visibile la finestra principale.</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>Smart (riduci a icona sullo schermo condiviso)</translation></message>
@@ -8490,7 +8539,9 @@ Messaggio: "%2"</translation></message>
     <message><source>Send to:</source><translation>Invia a:</translation></message>
     <message><source>Everyone</source><translation>Tutti</translation></message>
     <message><source>Private: %1</source><translation>Privato: %1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>Il destinatario privato ha lasciato la riunione. Passato a Tutti.</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>Il destinatario del messaggio privato non è disponibile. Seleziona un destinatario prima di inviare.</translation></message>
+    <message><source>Expanded</source><translation>Espanso</translation></message>
+    <message><source>Collapsed</source><translation>Compresso</translation></message>
     <message><source>Export Chat History</source><translation>Esporta cronologia chat</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>File Markdown (*.md);;Tutti i file (*.*)</translation></message>
     <message><source>Export Failed</source><translation>Esportazione non riuscita</translation></message>
@@ -9486,6 +9537,482 @@ Non disponibili senza stime (mai inventati): esposizione del sensore fotocamera,
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>Consenti lettura calendario e contatti in questa chat</translation></message>
     <message><source>In-Meeting</source><translation>In riunione</translation></message>
     <message><source>Hands raised</source><translation>Mani alzate</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>Server non trovato o non più esistente.</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>Il codice di invito non è valido o è scaduto.</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>Non disponi dei permessi necessari per eseguire questa azione su questo server.</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>Canale non trovato o eliminato.</translation></message>
+    <message><source>This voice channel is full.</source><translation>Questo canale vocale è pieno.</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>Questo utente non accetta messaggi diretti da te.</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>Il proprietario del server non può lasciare il server.</translation></message>
+    <message><source>Member Profile</source><translation>Profilo membro</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>Volume di ricezione locale: %1%</translation></message>
+    <message><source>Direct Message</source><translation>Messaggio diretto</translation></message>
+    <message><source>1v1 Voice</source><translation>Voce 1 a 1</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>Avvia chiamata vocale 1 a 1</translation></message>
+    <message><source>1v1 Video</source><translation>Video 1 a 1</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>Avvia videochiamata 1 a 1</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>Vuoi davvero lasciare il server «%1»? Ti servirà un codice di invito per rientrare.</translation></message>
+    <message><source>Leave Server</source><translation>Lascia server</translation></message>
+    <message><source>For 15 minutes</source><translation>Per 15 minuti</translation></message>
+    <message><source>For 1 hour</source><translation>Per 1 ora</translation></message>
+    <message><source>For 8 hours</source><translation>Per 8 ore</translation></message>
+    <message><source>For 24 hours</source><translation>Per 24 ore</translation></message>
+    <message><source>Until I turn it off</source><translation>Finché non lo disattivo</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>Disattiva Non disturbare</translation></message>
+    <message><source>Unpin Message</source><translation>Rimuovi messaggio fissato</translation></message>
+    <message><source>Pin Message</source><translation>Fissa messaggio</translation></message>
+    <message><source>Copy Message Text</source><translation>Copia testo del messaggio</translation></message>
+    <message><source>Delete Message</source><translation>Elimina messaggio</translation></message>
+    <message><source>Invite People</source><translation>Invita persone</translation></message>
+    <message><source>Create New Channel</source><translation>Crea nuovo canale</translation></message>
+    <message><source>Create New Category</source><translation>Crea nuova categoria</translation></message>
+    <message><source>Notification Settings</source><translation>Impostazioni notifiche</translation></message>
+    <message><source>Privacy Settings</source><translation>Impostazioni privacy</translation></message>
+    <message><source>My Server Nickname</source><translation>Il mio nickname sul server</translation></message>
+    <message><source>Hide Muted Channels</source><translation>Nascondi canali silenziati</translation></message>
+    <message><source>Mark as Read</source><translation>Segna come letto</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>Non disturbare (attivo)</translation></message>
+    <message><source>Do Not Disturb</source><translation>Non disturbare</translation></message>
+    <message><source>Collapse All Folders</source><translation>Comprimi tutte le cartelle</translation></message>
+    <message><source>Expand All Folders</source><translation>Espandi tutte le cartelle</translation></message>
+    <message><source>Copy Server Name</source><translation>Copia nome server</translation></message>
+    <message><source>Join Voice Channel</source><translation>Entra nel canale vocale</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>Non disturbare canale (attivo)</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>Non disturbare canale</translation></message>
+    <message><source>Invite Friends</source><translation>Invita amici</translation></message>
+    <message><source>Follow Channel</source><translation>Segui canale</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>Comprimi questo canale vocale</translation></message>
+    <message><source>Collapse All Categories</source><translation>Comprimi tutte le categorie</translation></message>
+    <message><source>Locate My Channel</source><translation>Trova il mio canale</translation></message>
+    <message><source>Edit Channel</source><translation>Modifica canale</translation></message>
+    <message><source>Copy Channel ID</source><translation>Copia ID canale</translation></message>
+    <message><source>Delete Channel</source><translation>Elimina canale</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>Vuoi davvero eliminare definitivamente il canale «%1»? Questa azione non può essere annullata.</translation></message>
+    <message><source>View Profile</source><translation>Visualizza profilo</translation></message>
+    <message><source>@Mention %1</source><translation>Menziona @%1</translation></message>
+    <message><source>User Volume</source><translation>Volume utente</translation></message>
+    <message><source>Local receive volume for %1</source><translation>Volume di ricezione locale per %1</translation></message>
+    <message><source>Mute User Locally</source><translation>Silenzia utente localmente</translation></message>
+    <message><source>Manage Roles</source><translation>Gestisci ruoli</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>Disconnetti dal canale vocale</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Overlay vocale in gioco Cohavora</translation></message>
+    <message><source>Not in Voice</source><translation>Non in canale vocale</translation></message>
+    <message><source>Voice Channel</source><translation>Canale vocale</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Voce Cohavora inattiva</translation></message>
+    <message><source>User Busy</source><translation>Utente occupato</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>L'altra persona è attualmente in chiamata o riunione.</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>L'altra persona ha rifiutato il tuo invito di chiamata.</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>L'altra persona non ha risposto in tempo.</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>Passa al canale vocale</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>Sei attualmente in una chiamata o invito 1 a 1. Terminare la chiamata 1 a 1 corrente ed entrare in questo canale vocale?</translation></message>
+    <message><source>End Call &amp; Join</source><translation>Termina chiamata ed entra</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>Posta in arrivo (%1 messaggi non letti o richieste di amicizia)</translation></message>
+    <message><source>Inbox</source><translation>Posta in arrivo</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>Impostazioni (riavvio in attesa per passare alla Modalità Riunione)</translation></message>
+    <message><source>Screen Share</source><translation>Condivisione schermo</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>Fai doppio clic per entrare in un canale vocale prima di avviare la condivisione schermo.</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>Nessuno schermo o finestra condivisibile rilevato.</translation></message>
+    <message><source>Copy Account ID</source><translation>Copia ID account</translation></message>
+    <message><source>Profile...</source><translation>Profilo…</translation></message>
+    <message><source>Settings...</source><translation>Impostazioni…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>Barra laterale AI Copilot</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>Mostra/nascondi barra laterale AI Copilot</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>Barra di navigazione server e messaggi diretti</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>Barra laterale canali e console vocale</translation></message>
+    <message><source>Channel Main Workspace</source><translation>Area di lavoro principale del canale</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>Passa alla Modalità Riunione</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>Lasciare il canale vocale corrente e riavviare subito per passare alla Modalità Riunione?</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>Lascia e riavvia</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>Sei attualmente connesso a un canale vocale. Vuoi davvero chiudere %1?</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>La sessione di accesso non è stata stabilita. Accedi di nuovo.</translation></message>
+    <message><source>Signed In on Another Device</source><translation>Accesso effettuato su un altro dispositivo</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>È stato effettuato l'accesso al tuo account su un altro dispositivo e questo client è stato disconnesso.</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>La password del tuo account è stata modificata. Accedi con la nuova password.</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>La sessione di accesso su questo dispositivo è stata revocata. Accedi di nuovo.</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora è stato ridotto nell'area di notifica e rimarrà connesso per canali vocali e notifiche.</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [Questo messaggio è stato eliminato]</translation></message>
+    <message><source>Today</source><translation>Oggi</translation></message>
+    <message><source>[This message was deleted]</source><translation>[Questo messaggio è stato eliminato]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>Invito canale vocale / live · Clicca per entrare</translation></message>
+    <message><source>Join Now</source><translation>Partecipa ora</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>Menu rapido reazioni emoji</translation></message>
+    <message><source>Replying to %1: %2</source><translation>In risposta a %1: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>Inserisci emoji</translation></message>
+    <message><source>Chat Message Input</source><translation>Campo di inserimento messaggio chat</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>Invia scheda invito del canale vocale corrente</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>Invia scheda invito vocale</translation></message>
+    <message><source>Send Message</source><translation>Invia messaggio</translation></message>
+    <message><source>Cancel Reply</source><translation>Annulla risposta</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>Permessi di base per navigazione, messaggistica e chat vocale</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>Permessi completi di gestione server (canali, ruoli, moderazione vocale, fissaggio, inviti)</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>Gestisci canali di testo, fissa annunci, elimina messaggi e crea inviti</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>Gestisci limiti/bitrate dei canali vocali e disconnetti membri vocali</translation></message>
+    <message><source>Friend Request</source><translation>Richiesta di amicizia</translation></message>
+    <message><source>Create Channel</source><translation>Crea canale</translation></message>
+    <message><source>Channel Type</source><translation>Tipo di canale</translation></message>
+    <message><source># Text Channel</source><translation># Canale testuale</translation></message>
+    <message><source>Channel Name</source><translation>Nome canale</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>es. generale / voce-squadra</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>Argomento canale (facoltativo)</translation></message>
+    <message><source>Channel Topic</source><translation>Argomento canale</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>Limite utenti (0 = illimitato)</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>Limite utenti canale vocale</translation></message>
+    <message><source>Audio Bitrate</source><translation>Bitrate audio</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>Bitrate audio canale vocale</translation></message>
+    <message><source>Please enter a channel name.</source><translation>Inserisci un nome per il canale.</translation></message>
+    <message><source>Failed to save changes</source><translation>Impossibile salvare le modifiche</translation></message>
+    <message><source>Failed to create channel</source><translation>Impossibile creare il canale</translation></message>
+    <message><source>Server</source><translation>Server</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>Invita amici in «%1»</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>Invita amici in «%1 · %2»</translation></message>
+    <message><source>Server Invite Code</source><translation>Codice di invito del server</translation></message>
+    <message><source>Copy Invite Code</source><translation>Copia codice di invito</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>Invita rapidamente amici tramite DM</translation></message>
+    <message><source>Invitable Friends List</source><translation>Elenco amici invitabili</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>Ti ha invitato a unirti al server «%1». Codice di invito: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>Impostazioni server · %1</translation></message>
+    <message><source>View Roles</source><translation>Visualizza ruoli</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>Disattiva avvisi @everyone e trasmissioni globali</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>Consenti messaggi diretti dai membri del server</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>Elenco ruoli e permessi del server</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>Seleziona schermo o finestra da condividere</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>Acquisisci schermo o finestra applicazione:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>Sorgente acquisizione condivisione schermo</translation></message>
+    <message><source>Display</source><translation>Schermo</translation></message>
+    <message><source>Share Resolution</source><translation>Risoluzione condivisione</translation></message>
+    <message><source>Frame Rate</source><translation>Frequenza fotogrammi</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>Condividi anche audio di sistema/gioco (esclude automaticamente la voce Cohavora)</translation></message>
+    <message><source>System Audio Output Device</source><translation>Dispositivo di uscita audio di sistema</translation></message>
+    <message><source>System Default Output Device</source><translation>Dispositivo di uscita predefinito di sistema</translation></message>
+    <message><source>Stop Current Share</source><translation>Interrompi condivisione corrente</translation></message>
+    <message><source>Start Screen Share</source><translation>Avvia condivisione schermo</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>Menu notifiche posta in arrivo</translation></message>
+    <message><source>Sent you a friend request</source><translation>Ti ha inviato una richiesta di amicizia</translation></message>
+    <message><source>Sent a new direct message</source><translation>Ha inviato un nuovo messaggio diretto</translation></message>
+    <message><source>Inbox (%1)</source><translation>Posta in arrivo (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>Tutto aggiornato! Nessun messaggio diretto non letto o richiesta di amicizia in sospeso.</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>Elenco messaggi diretti non letti e richieste di amicizia in sospeso</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>Imposta tasto rapido Premi per parlare (PTT)</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>Premi un tasto della tastiera o un pulsante laterale del mouse (es. V, F4, Mouse 4):</translation></message>
+    <message><source>Save Hotkey</source><translation>Salva tasto rapido</translation></message>
+    <message><source>Mouse 4</source><translation>Mouse 4</translation></message>
+    <message><source>Mouse 5</source><translation>Mouse 5</translation></message>
+    <message><source>Mouse 3</source><translation>Mouse 3</translation></message>
+    <message><source>Speaking...</source><translation>Sta parlando…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>Premi per parlare (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>Attività vocale</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>Concedi l'autorizzazione Monitoraggio input in Impostazioni di Sistema &gt; Privacy e sicurezza per Premi per parlare globale.</translation></message>
+    <message><source>Connecting</source><translation>Connessione</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · Self-hosted  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · Self-hosted  Inattivo</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>Menu qualità connessione RTC in tempo reale</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>Qualità connessione RTC in tempo reale</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>Canale: %1
+Tempo di andata e ritorno (RTT): %2 ms
+Perdita uplink: %3%   Perdita downlink: %4%
+Codec: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>Attualmente inattivo (nessuna connessione audio/video attiva).
+Fai doppio clic su un canale vocale per collegarti subito al nodo LiveKit.</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>Console vocale e dispositivi a tre livelli</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>Visualizza latenza nodo RTC, perdita pacchetti e dettagli codec</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>Dettagli nodo RTC e latenza</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>Attiva/disattiva riduzione rumore IA</translation></message>
+    <message><source>AI Noise Suppression</source><translation>Riduzione rumore IA</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>L'overlay cliccabile in gioco non è ancora supportato su Wayland</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>L'overlay cliccabile in gioco non è supportato in questo ambiente grafico</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>Attiva/disattiva overlay vocale in gioco (supporta finestra e schermo intero senza bordi)</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>Attiva/disattiva overlay vocale in gioco</translation></message>
+    <message><source>Game Overlay Window</source><translation>Finestra overlay di gioco</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>Monitor risorse e telemetria audio/video</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>Monitor risorse e telemetria</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>Torna al canale vocale e allo stage di condivisione schermo</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>Torna allo stage del canale vocale attivo</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>Disconnetti canale vocale</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>Accendi o spegni la fotocamera</translation></message>
+    <message><source>Toggle Camera</source><translation>Attiva/disattiva fotocamera</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>Avvia o interrompi registrazione vocale locale</translation></message>
+    <message><source>Toggle Local Recording</source><translation>Attiva/disattiva registrazione locale</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>Impostazioni condivisione schermo e audio processo</translation></message>
+    <message><source>Screen Share Settings</source><translation>Impostazioni condivisione schermo</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>Clicca per alternare Attività vocale / Premi per parlare; clic destro per cambiare tasto</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>Cambia modalità ingresso vocale</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>Cambia tasto rapido Premi per parlare</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>Apri impostazioni audio e dispositivi</translation></message>
+    <message><source>Audio Settings</source><translation>Impostazioni audio</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>Disattiva / riattiva microfono</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>Attiva/disattiva muto microfono</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>Silenzia audio in ingresso (disattiva anche il microfono)</translation></message>
+    <message><source>Toggle Deafen</source><translation>Attiva/disattiva silenzia audio</translation></message>
+    <message><source>Choose Server Template</source><translation>Scegli modello di server</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>Un server è il tuo spazio permanente dove tu e i tuoi amici potete ritrovarvi in qualsiasi momento per chat vocale, condivisione schermo e messaggi.</translation></message>
+    <message><source>Create from Scratch</source><translation>Crea da zero</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>Oppure scegli un modello predefinito</translation></message>
+    <message><source>Gaming with Friends</source><translation>Giocare con gli amici</translation></message>
+    <message><source>Clan / Guild</source><translation>Clan / Gilda</translation></message>
+    <message><source>Grow a Community</source><translation>Fai crescere una community</translation></message>
+    <message><source>Fan Club</source><translation>Fan club</translation></message>
+    <message><source>Study Hub</source><translation>Gruppo di studio</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>Hai un codice di invito o ID server? Entra subito ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>Unisciti a un server esistente con codice di invito o ID</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>Anteprima canali e ruoli del modello di server selezionato</translation></message>
+    <message><source>Next</source><translation>Avanti</translation></message>
+    <message><source>Choose This Server Template</source><translation>Scegli questo modello di server</translation></message>
+    <message><source>Server Name</source><translation>Nome server</translation></message>
+    <message><source>Node Label (Optional)</source><translation>Etichetta nodo (facoltativa)</translation></message>
+    <message><source>Self-Hosted Node</source><translation>Nodo self-hosted</translation></message>
+    <message><source>Server Node Label</source><translation>Etichetta nodo server</translation></message>
+    <message><source>← Back to Templates</source><translation>← Torna ai modelli</translation></message>
+    <message><source>Back to Templates</source><translation>Torna ai modelli</translation></message>
+    <message><source>Create Now</source><translation>Crea ora</translation></message>
+    <message><source>Create Server Now</source><translation>Crea server ora</translation></message>
+    <message><source>Join Existing Server</source><translation>Unisciti a un server esistente</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>Inserisci il codice di invito o l'ID del server condiviso da un amico:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>Codice di invito o ID server</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>es. INV-893201 o ID server</translation></message>
+    <message><source>Join Server</source><translation>Unisciti al server</translation></message>
+    <message><source>Confirm Join Server</source><translation>Conferma ingresso nel server</translation></message>
+    <message><source>Template Channels</source><translation>Canali modello</translation></message>
+    <message><source>Template Roles</source><translation>Ruoli modello</translation></message>
+    <message><source>Customize Your Server</source><translation>Personalizza il tuo server</translation></message>
+    <message><source>Create Server from "%1"</source><translation>Crea server da «%1»</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>Inizializza %1 canali testuali, %2 canali vocali e tutti i permessi dei ruoli.</translation></message>
+    <message><source>%1 Server</source><translation>Server %1</translation></message>
+    <message><source>%1's %2</source><translation>%2 di %1</translation></message>
+    <message><source>Please enter a server name.</source><translation>Inserisci un nome per il server.</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>Impossibile creare il server. Riprova più tardi.</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>Inserisci un codice di invito o un ID server.</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>Il codice di invito non è valido o è scaduto.</translation></message>
+    <message><source>All</source><translation>Tutti</translation></message>
+    <message><source>Close Friends</source><translation>Amici stretti</translation></message>
+    <message><source>Official</source><translation>Ufficiale</translation></message>
+    <message><source>Click to start direct message</source><translation>Clicca per avviare un messaggio diretto</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>Barra laterale filtri amici e messaggi diretti</translation></message>
+    <message><source>Friends</source><translation>Amici</translation></message>
+    <message><source>Add Friend</source><translation>Aggiungi amico</translation></message>
+    <message><source>Direct Messages</source><translation>Messaggi diretti</translation></message>
+    <message><source>Start New Direct Message</source><translation>Avvia nuovo messaggio diretto</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>Selettore rapido (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>Elenco filtri categoria amici</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>Elenco conversazioni messaggi diretti</translation></message>
+    <message><source>Message</source><translation>Messaggio</translation></message>
+    <message><source>Voice</source><translation>Voce</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>Bloccati tutti i messaggi diretti e le chiamate da questo utente</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>Invia invito canale vocale</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>Entra prima in un canale vocale del server per inviare una scheda di invito.</translation></message>
+    <message><source>Online Friends (%1)</source><translation>Amici online (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>Amici stretti (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>Tutti gli amici (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>Richieste di amicizia (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>Bloccati (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>Il tuo ID account: %1#%2 (Gli amici possono inserire il tuo account o ID utente per aggiungerti)</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>Messaggio a %1 — Invio per inviare…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>Invita nel canale vocale attivo</translation></message>
+    <message><source>Remove Close Friend</source><translation>Rimuovi dagli amici stretti</translation></message>
+    <message><source>Mark as Close Friend</source><translation>Segna come amico stretto</translation></message>
+    <message><source>Block User</source><translation>Blocca utente</translation></message>
+    <message><source>Remove Friend</source><translation>Rimuovi amico</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>Vuoi davvero rimuovere l'amico «%1»?</translation></message>
+    <message><source>Remove</source><translation>Rimuovi</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>Invita nel canale vocale</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>Non sei attualmente in alcun canale vocale. Fai doppio clic su un canale vocale del server prima di invitare amici.</translation></message>
+    <message><source>Searching for user...</source><translation>Ricerca utente in corso…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>Nessun utente corrispondente trovato. Controlla l'account o l'ID utente.</translation></message>
+    <message><source>Failed to send friend request.</source><translation>Invio della richiesta di amicizia non riuscito.</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>Ora sei amico di «%1»!</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>Richiesta di amicizia inviata a «%1».</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>Area di lavoro amici e messaggi diretti</translation></message>
+    <message><source>Search friends by name or account...</source><translation>Cerca amici per nome o account…</translation></message>
+    <message><source>Search Friends</source><translation>Cerca amici</translation></message>
+    <message><source>Friends Directory List</source><translation>Rubrica amici</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>Inserisci account o ID utente (es. 10001)</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>Inserisci account o ID utente dell'amico</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>Messaggio di verifica (facoltativo)</translation></message>
+    <message><source>Friend Request Greeting</source><translation>Messaggio richiesta di amicizia</translation></message>
+    <message><source>Send Friend Request</source><translation>Invia richiesta di amicizia</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>Elenco richieste di amicizia in sospeso</translation></message>
+    <message><source>Blocked Users List</source><translation>Elenco utenti bloccati</translation></message>
+    <message><source> Voice Call</source><translation> Chiamata vocale</translation></message>
+    <message><source> Video Call</source><translation> Videochiamata</translation></message>
+    <message><source>Direct Message History</source><translation>Cronologia messaggi diretti</translation></message>
+    <message><source>No new messages</source><translation>Nessun nuovo messaggio</translation></message>
+    <message><source>LIVE</source><translation>LIVE</translation></message>
+    <message><source>Muted Locally</source><translation>Silenziato localmente</translation></message>
+    <message><source>ID Copied</source><translation>ID copiato</translation></message>
+    <message><source>No Server Selected</source><translation>Nessun server selezionato</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>Barra laterale albero canali del server</translation></message>
+    <message><source>Server Menu</source><translation>Menu server</translation></message>
+    <message><source>Click to copy server ID</source><translation>Clicca per copiare l'ID server</translation></message>
+    <message><source>Copy Server ID</source><translation>Copia ID server</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>Albero canali testuali e vocali</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · Clic per espandere/comprimere membri · Doppio clic per entrare in voce</translation></message>
+    <message><source>Text Channels</source><translation>Canali testuali</translation></message>
+    <message><source>Voice Channels</source><translation>Canali vocali</translation></message>
+    <message><source>Online - %1</source><translation>Online - %1</translation></message>
+    <message><source>Offline - %1</source><translation>Offline - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>In canale vocale</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>Elenco membri online e offline del server</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> Invita amici / Crea squadra  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>Invita amici nel server</translation></message>
+    <message><source>Server Members List</source><translation>Elenco membri del server</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>Messaggi diretti e amici</translation></message>
+    <message><source>Create or Join Server</source><translation>Crea o unisciti a un server</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1 (Non disturbare)</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · Clicca per cambiare stato online e menu account</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>Barra di navigazione amici e server</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>Accesso amici ed elenco server a cui hai aderito</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>Stato utente corrente e menu account</translation></message>
+    <message><source>Friend</source><translation>Amico</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · Canale vocale</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>Cerca amici, messaggi diretti, canali testuali, canali vocali o server</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>Digita per cercare amici, DM, canali testuali/vocali o server…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>Risultati di ricerca selettore rapido</translation></message>
+    <message><source>Text Channel</source><translation>Canale testuale</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>Messaggio in #%1 — Invio per inviare (Shift+Invio a capo)…</translation></message>
+    <message><source>%1 results</source><translation>%1 risultati</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>Menu messaggi fissati del canale</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 Messaggi fissati</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>Elenco messaggi fissati del canale</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>Messaggi fissati (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>Area di lavoro canale testuale</translation></message>
+    <message><source> Invite</source><translation> Invita</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>Invita amici nel canale</translation></message>
+    <message><source>Search messages in this channel...</source><translation>Cerca messaggi in questo canale…</translation></message>
+    <message><source>Search Channel Messages</source><translation>Cerca messaggi del canale</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>Chiudi barra di ricerca canale</translation></message>
+    <message><source>Text Channel Messages</source><translation>Messaggi canale testuale</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>Impostazioni rapide Non disturbare del canale</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>Menu Non disturbare del canale</translation></message>
+    <message><source>View Pinned Messages</source><translation>Visualizza messaggi fissati</translation></message>
+    <message><source>Pinned Messages</source><translation>Messaggi fissati</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>Mostra o nascondi elenco membri</translation></message>
+    <message><source>Toggle Member Roster</source><translation>Attiva/disattiva elenco membri</translation></message>
+    <message><source>Toggle Channel Search</source><translation>Attiva/disattiva ricerca canale</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>Schede principali dello stage solo voce</translation></message>
+    <message><source>Waiting for Members</source><translation>In attesa di membri</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>Invita amici per giocare insieme o condividi lo schermo in HD</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # Torna al canale testuale</translation></message>
+    <message><source>HD Share</source><translation>Condivisione HD</translation></message>
+    <message><source>Camera Video</source><translation>Video fotocamera</translation></message>
+    <message><source>Original · High FPS</source><translation>Originale · FPS elevati</translation></message>
+    <message><source>HD Video</source><translation>Video HD</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 Tutti i membri (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>Chat canale vocale</translation></message>
+    <message><source>Message this voice channel...</source><translation>Scrivi in questo canale vocale…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>Area di lavoro canale vocale e stage condivisione schermo</translation></message>
+    <message><source>Free Mode</source><translation>Modalità libera</translation></message>
+    <message><source>Share Focus</source><translation>Focus condivisione</translation></message>
+    <message><source>Share Focus Mode</source><translation>Modalità focus condivisione</translation></message>
+    <message><source>Grid View Mode</source><translation>Modalità griglia</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>Avvia o interrompi condivisione schermo</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>Pulsante rapido condivisione schermo</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>Mostra o nascondi chat di testo del canale vocale</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>Attiva/disattiva chat canale vocale</translation></message>
+    <message><source>App Audio</source><translation>Audio app</translation></message>
+    <message><source>Stream Receive Volume</source><translation>Volume ricezione streaming</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>Schede membri stage vocale</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>Pannello di tutti i membri del canale vocale</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>Torna all'ultimo canale testuale visualizzato (mantiene la connessione vocale)</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>Torna all'ultimo canale testuale visualizzato</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>Attiva/disattiva pannello di tutti i membri vocali attivi</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>Comprimi chat canale vocale</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>Chiudi chat canale vocale</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>Chat in tempo reale dedicata a questo canale vocale: condividi link senza interrompere la voce.</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>Messaggi chat canale vocale</translation></message>
+    <message><source>Mouse Button</source><translation>Pulsante del mouse</translation></message>
+    <message><source>Push to Talk</source><translation>Premi per parlare</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>Impostazioni (riavvio in attesa per passare alla Modalità Canale)</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>Passa alla Modalità Canale</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>Lasciare la riunione corrente e riavviare subito per passare alla Modalità Canale?</translation></message>
+    <message><source>Edit Category</source><translation>Modifica categoria</translation></message>
+    <message><source>Type</source><translation>Tipo</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 Canale vocale</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 Categoria canale</translation></message>
+    <message><source>Category Name</source><translation>Nome categoria</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>es. Squadra di gioco / Annunci</translation></message>
+    <message><source>Create Category</source><translation>Crea categoria</translation></message>
+    <message><source>Please enter a category name.</source><translation>Inserisci un nome per la categoria.</translation></message>
+    <message><source>Failed to create</source><translation>Creazione non riuscita</translation></message>
+    <message><source>Server Display Nickname</source><translation>Nickname visualizzato nel server</translation></message>
+    <message><source>Server Nickname</source><translation>Nickname server</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>Inserisci un nickname per questo server</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>Questo nickname si applica solo a questo server. Lascia vuoto e salva per ripristinare il nickname predefinito.</translation></message>
+    <message><source>Failed to save nickname</source><translation>Impossibile salvare il nickname</translation></message>
+    <message><source>Delete "%1"</source><translation>Elimina «%1»</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ Vuoi davvero eliminare %1? Tutti i contenuti esistenti andranno persi definitivamente e non potranno essere recuperati!</translation></message>
+    <message><source>Enter Server Name</source><translation>Inserisci nome server</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>Digita «%1» per confermare l'eliminazione</translation></message>
+    <message><source>Delete Server</source><translation>Elimina server</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>Impossibile eliminare il server. Assicurati che il server sia aggiornato e riprova.</translation></message>
+    <message><source>Untitled Server</source><translation>Server senza titolo</translation></message>
+    <message><source>Private Server</source><translation>Server privato</translation></message>
+    <message><source>%1 Online</source><translation>%1 online</translation></message>
+    <message><source>Text</source><translation>Testo</translation></message>
+    <message><source>Category</source><translation>Categoria</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>Limite %1 · %2 kbps</translation></message>
+    <message><source>Unlimited</source><translation>Illimitato</translation></message>
+    <message><source>Channel category group</source><translation>Gruppo categoria canale</translation></message>
+    <message><source>No channel topic yet</source><translation>Nessun argomento del canale</translation></message>
+    <message><source>Kick</source><translation>Espelli</translation></message>
+    <message><source>Roles</source><translation>Ruoli</translation></message>
+    <message><source>Owner</source><translation>Proprietario</translation></message>
+    <message><source>In Voice · %1</source><translation>In voce · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>Online · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>Offline · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>Ruoli e permessi</translation></message>
+    <message><source>Management</source><translation>Gestione</translation></message>
+    <message><source>Channels</source><translation>Canali</translation></message>
+    <message><source>User Management</source><translation>Gestione utenti</translation></message>
+    <message><source>Members</source><translation>Membri</translation></message>
+    <message><source>Invites</source><translation>Inviti</translation></message>
+    <message><source>Personal Preferences</source><translation>Preferenze personali</translation></message>
+    <message><source>Server Settings Navigation</source><translation>Navigazione impostazioni server</translation></message>
+    <message><source>Server Overview</source><translation>Panoramica server</translation></message>
+    <message><source>Server Basic Info</source><translation>Informazioni di base del server</translation></message>
+    <message><source>Server Icon Text</source><translation>Testo icona server</translation></message>
+    <message><source>1–2 characters</source><translation>1–2 caratteri</translation></message>
+    <message><source>Server Icon</source><translation>Icona server</translation></message>
+    <message><source>Server Description</source><translation>Descrizione server</translation></message>
+    <message><source>Briefly describe your server</source><translation>Descrivi brevemente il tuo server</translation></message>
+    <message><source>Edit Server Info</source><translation>Modifica informazioni server</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>Colore sfumato scheda server</translation></message>
+    <message><source>Card Color %1</source><translation>Colore scheda %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>Regione e ID server</translation></message>
+    <message><source>Server Region</source><translation>Regione server</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>Cina meridionale (Shenzhen)</translation></message>
+    <message><source>East China (Shanghai)</source><translation>Cina orientale (Shanghai)</translation></message>
+    <message><source>North China (Beijing)</source><translation>Cina settentrionale (Pechino)</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>Cina sud-occidentale (Chengdu)</translation></message>
+    <message><source>Hong Kong, China</source><translation>Hong Kong, Cina</translation></message>
+    <message><source>Singapore</source><translation>Singapore</translation></message>
+    <message><source>Server ID</source><translation>ID server</translation></message>
+    <message><source>Copy ID</source><translation>Copia ID</translation></message>
+    <message><source>+ Create Category</source><translation>+ Crea categoria</translation></message>
+    <message><source>+ Create Channel</source><translation>+ Crea canale</translation></message>
+    <message><source>Channel Management List</source><translation>Elenco gestione canali</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>Vuoi davvero eliminare definitivamente «%1»? Questa azione non può essere annullata.</translation></message>
+    <message><source>Confirm Delete</source><translation>Conferma eliminazione</translation></message>
+    <message><source>Search Server Members</source><translation>Cerca membri del server</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>Cerca membri per nome o ID utente…</translation></message>
+    <message><source>Server Member Management List</source><translation>Elenco gestione membri del server</translation></message>
+    <message><source>Remove from Server</source><translation>Rimuovi dal server</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>Vuoi davvero rimuovere «%1» da questo server?</translation></message>
+    <message><source>Confirm Remove</source><translation>Conferma rimozione</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>Condividi il codice di invito qui sotto o l'ID server a 8 cifre affinché gli amici possano unirsi direttamente.</translation></message>
+    <message><source>Generate New Invite Code</source><translation>Genera nuovo codice di invito</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>Non disturbare server</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>Durata Non disturbare server</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>Nascondi canali silenziati nell'elenco canali</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>Lascia vuoto per usare il tuo nickname predefinito</translation></message>
+    <message><source>Save Nickname</source><translation>Salva nickname</translation></message>
+    <message><source>No description yet</source><translation>Nessuna descrizione ancora</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>Il nome del server non può essere vuoto.</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>Impossibile aggiornare le informazioni del server. Assicurati che il server sia aggiornato.</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>Impossibile salvare il colore della scheda. Assicurati che il server sia aggiornato.</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>Impossibile salvare la regione del server. Assicurati che il server sia aggiornato.</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

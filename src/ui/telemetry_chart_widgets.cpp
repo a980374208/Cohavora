@@ -365,6 +365,9 @@ void TelemetryStallWidget::RebuildData() {
         ++totalIntervals_;
         row.intervals.push_back(std::move(entry));
     }
+    // Each merged half-open interval contributes one binding at most.
+    std::vector<std::pair<std::uint64_t, int>> changes;
+    changes.reserve(totalIntervals_ * 2);
     for(auto &row : rows_) {
         std::sort(row.intervals.begin(), row.intervals.end(), [](const IntervalEntry &a, const IntervalEntry &b) {
             return a.beginUs<b.beginUs;
@@ -372,15 +375,20 @@ void TelemetryStallWidget::RebuildData() {
         // Merge intervals only within a single binding to compute in-window duration; never sum across bindings.
         std::uint64_t merged=0, curBegin=0, curEnd=0;
         bool hasCur=false;
+        const auto finishInterval = [&] {
+            merged += curEnd - curBegin;
+            changes.emplace_back(curBegin, 1);
+            changes.emplace_back(curEnd, -1);
+        };
         for(const auto &iv : row.intervals) {
             const auto cb=std::max(iv.beginUs, winBegin);
             const auto ce=std::min(iv.endUs, winEnd);
-            if(ce<cb) continue;
+            if(ce<=cb) continue;
             if(!hasCur) { curBegin=cb; curEnd=ce; hasCur=true; }
             else if(cb<=curEnd) { curEnd=std::max(curEnd, ce); }
-            else { merged+=curEnd-curBegin; curBegin=cb; curEnd=ce; }
+            else { finishInterval(); curBegin=cb; curEnd=ce; }
         }
-        if(hasCur) merged+=curEnd-curBegin;
+        if(hasCur) finishInterval();
         row.totalDurationUs=merged;
     }
     std::sort(rows_.begin(), rows_.end(), [](const BindingRow &a, const BindingRow &b) {
@@ -399,30 +407,42 @@ void TelemetryStallWidget::RebuildData() {
         heatSlots_[s].beginUs=winBegin+std::uint64_t(span*double(s)/double(kSlotCount));
         heatSlots_[s].endUs=winBegin+std::uint64_t(span*double(s+1)/double(kSlotCount));
     }
-    std::vector<std::uint8_t> seen(kSlotCount, 0);
+    // Buckets retain interval classifications. Their intensity is the actual
+    // simultaneous peak, not the number of bindings seen anywhere in a bucket.
     for(const auto &row : rows_) {
-        std::fill(seen.begin(), seen.end(), 0);
         for(const auto &iv : row.intervals) {
-            const auto cb=std::max(iv.beginUs, winBegin);
-            const auto ce=std::min(iv.endUs, winEnd);
-            if(ce<cb) continue;
-            const size_t s0=std::min(kSlotCount-1, size_t(std::clamp((double(cb)-double(winBegin))/span, 0.0, 1.0)*double(kSlotCount)));
-            const size_t s1=std::min(kSlotCount-1, size_t(std::clamp((double(ce)-double(winBegin))/span, 0.0, 1.0)*double(kSlotCount)));
-            for(size_t s=s0; s<=s1; ++s) {
-                if(!seen[s]) {
-                    seen[s]=1;
-                    ++heatSlots_[s].concurrentBindings;
-                }
-                if(iv.boundary=="open") ++heatSlots_[s].openCount;
-                else if(iv.boundary=="recovered") ++heatSlots_[s].recoveredCount;
-                else ++heatSlots_[s].truncatedCount;
+            auto slot = std::upper_bound(heatSlots_.begin(), heatSlots_.end(), iv.beginUs,
+                [](std::uint64_t begin, const HeatSlot &s) { return begin < s.endUs; });
+            for(; slot != heatSlots_.end() && slot->beginUs < iv.endUs; ++slot) {
+                if(slot->beginUs == slot->endUs || iv.beginUs >= iv.endUs) continue;
+                if(iv.boundary=="open") ++slot->openCount;
+                else if(iv.boundary=="recovered") ++slot->recoveredCount;
+                else ++slot->truncatedCount;
             }
         }
     }
-    for(const auto &slot : heatSlots_) {
-        if(slot.concurrentBindings>peakConcurrent_) {
-            peakConcurrent_=slot.concurrentBindings;
-            peakTimeUs_=slot.beginUs;
+    std::sort(changes.begin(), changes.end()); // Ends before starts at the same microsecond.
+    auto change = changes.begin();
+    std::size_t active = 0;
+    for(auto &slot : heatSlots_) {
+        if(slot.beginUs == slot.endUs) continue;
+        while(change != changes.end() && change->first <= slot.beginUs) {
+            if(change->second == 1) ++active; else --active;
+            ++change;
+        }
+        slot.concurrentBindings = active;
+        auto peakAt = slot.beginUs;
+        while(change != changes.end() && change->first < slot.endUs) {
+            if(change->second == 1) ++active; else --active;
+            if(active > slot.concurrentBindings) {
+                slot.concurrentBindings = active;
+                peakAt = change->first;
+            }
+            ++change;
+        }
+        if(slot.concurrentBindings > peakConcurrent_) {
+            peakConcurrent_ = slot.concurrentBindings;
+            peakTimeUs_ = peakAt;
         }
     }
     RebuildGeometry();

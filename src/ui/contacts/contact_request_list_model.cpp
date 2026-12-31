@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "src/ui/contacts/contact_request_list_model.h"
+#include <QtCore/QCoreApplication>
 
 namespace MeetingUI {
 
@@ -21,6 +22,26 @@ QVariant ContactRequestListModel::data(const QModelIndex &index, int role) const
     case Qt::DisplayRole:
     case RequestPeerNameRole:
         return e.peerDisplayName;
+    case Qt::AccessibleTextRole:
+        return e.incoming
+            ? QCoreApplication::translate("MeetingUI", "%1 wants to add you").arg(e.peerDisplayName)
+            : QCoreApplication::translate("MeetingUI", "Request sent to %1").arg(e.peerDisplayName);
+    case Qt::AccessibleDescriptionRole:
+        switch (e.status) {
+        case OpenMeeting::ContactRequestStatus::Pending:
+            if (e.incoming && !e.requestId.isEmpty() && !e.peerUserId.isEmpty()) {
+                return QStringLiteral("Enter / Shift+F10 · %1 / %2")
+                    .arg(QCoreApplication::translate("MeetingUI", "Accept"),
+                         QCoreApplication::translate("MeetingUI", "Decline"));
+            }
+            return QCoreApplication::translate("MeetingUI", "Pending");
+        case OpenMeeting::ContactRequestStatus::Accepted:
+            return QCoreApplication::translate("MeetingUI", "Accepted");
+        case OpenMeeting::ContactRequestStatus::Rejected:
+            return QCoreApplication::translate("MeetingUI", "Declined");
+        default:
+            return QCoreApplication::translate("MeetingUI", "Unsupported");
+        }
     case RequestIdRole:
         return e.requestId;
     case RequestPeerUserIdRole:

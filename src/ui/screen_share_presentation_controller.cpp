@@ -585,7 +585,7 @@ void ScreenSharePresentationController::syncToolbarState() {
     _toolbar->setAudioState(_audioMuted, _mediaAvailable);
     _toolbar->setVideoState(_videoEnabled, _mediaAvailable);
     _toolbar->setEncrypted(_encrypted);
-    _toolbar->setAnnotationAvailable(_annotationAvailable || _snapshot.annotation_binding.has_value());
+    _toolbar->setAnnotationAvailable(_annotationAvailable);
     _toolbar->setAnnotationActive(_annotationActive);
     _toolbar->setRemoteControlActive(_remoteControlActive, _remoteControlStatus);
     _toolbar->setParticipantCount(_participantCount);

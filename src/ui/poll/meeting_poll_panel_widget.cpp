@@ -16,6 +16,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
 #include <QtCore/QMetaObject>
+#include <QtCore/QPersistentModelIndex>
 #include <QtCore/QPointer>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSet>
@@ -23,6 +24,8 @@
 #include <QtGui/QFont>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QHideEvent>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QContextMenuEvent>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QPalette>
@@ -190,10 +193,24 @@ private:
     bool isError_ = false;
 };
 
+bool currentPollFooter(const QPersistentModelIndex &footer, const QString &id) {
+    return footer.isValid() && !id.isEmpty() &&
+        footer.data(MeetingPollModel::RowKindRole).toInt() == static_cast<int>(PollRowKind::PollFooter) &&
+        footer.data(MeetingPollModel::PollIdRole).toString() == id;
+}
+
+bool canShowVoters(const QPersistentModelIndex &footer, const QString &id) {
+    return currentPollFooter(footer, id) && !footer.data(MeetingPollModel::AnonymousRole).toBool() &&
+        footer.data(MeetingPollModel::CountsVisibleRole).toBool() &&
+        footer.data(MeetingPollModel::TotalVotersRole).toInt() > 0;
+}
+
 struct VoterDetailRow {
     bool isSectionHeader = false;
     QString primary;
     QString secondary;
+    std::size_t option = 0;
+    QString voterId;
 };
 
 class VoterDetailListModel final : public QAbstractListModel {
@@ -201,10 +218,20 @@ public:
     explicit VoterDetailListModel(QObject *parent = nullptr)
         : QAbstractListModel(parent) {}
 
-    void setRows(std::vector<VoterDetailRow> rows) {
+    int setRows(std::vector<VoterDetailRow> rows, int current) {
+        int next = rows.empty() ? -1 : 0;
+        if (current >= 0 && current < static_cast<int>(_rows.size())) {
+            const auto &old = _rows[static_cast<std::size_t>(current)];
+            const auto it = std::find_if(rows.begin(), rows.end(), [&](const auto &item) {
+                return item.option == old.option && item.isSectionHeader == old.isSectionHeader &&
+                    item.voterId == old.voterId;
+            });
+            if (it != rows.end()) next = static_cast<int>(it - rows.begin());
+        }
         beginResetModel();
         _rows = std::move(rows);
         endResetModel();
+        return next;
     }
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override {
@@ -218,6 +245,9 @@ public:
         const VoterDetailRow &r = _rows[static_cast<std::size_t>(index.row())];
         if (role == Qt::DisplayRole) {
             return r.primary;
+        }
+        if (role == Qt::AccessibleTextRole) {
+            return r.secondary.isEmpty() ? r.primary : r.primary + QStringLiteral(" · ") + r.secondary;
         }
         if (role == Qt::UserRole + 1) {
             return r.isSectionHeader;
@@ -283,11 +313,31 @@ public:
                 Qt::AlignVCenter | Qt::AlignLeft,
                 fm.elidedText(primary, Qt::ElideRight, r.width()));
         }
+        if (option.state.testFlag(QStyle::State_HasFocus)) {
+            painter->setPen(QPen(Theme::color(Theme::ColorRole::Accent), 2.0));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRoundedRect(option.rect.adjusted(5, 1, -5, -1), 6, 6);
+        }
         painter->restore();
     }
 };
 
 } // namespace
+
+struct MeetingPollPanelWidget::ExportRequest {
+    QPersistentModelIndex footer;
+    QString pollId;
+    bool countsVisible = footer.data(MeetingPollModel::CountsVisibleRole).toBool();
+    bool named = !footer.data(MeetingPollModel::AnonymousRole).toBool();
+    bool authority = footer.data(MeetingPollModel::LocalIsAuthorityRole).toBool();
+
+    bool current() const {
+        return currentPollFooter(footer, pollId) &&
+            (!countsVisible || footer.data(MeetingPollModel::CountsVisibleRole).toBool()) &&
+            (!named || !footer.data(MeetingPollModel::AnonymousRole).toBool()) &&
+            (!authority || footer.data(MeetingPollModel::LocalIsAuthorityRole).toBool());
+    }
+};
 
 MeetingPollPanelWidget::MeetingPollPanelWidget(QWidget *parent)
     : QWidget(parent) {
@@ -447,6 +497,8 @@ QWidget *MeetingPollPanelWidget::buildListPage() {
     _delegate = new PollItemDelegate(this);
     _listView = new QListView(page);
     _listView->setObjectName(QStringLiteral("meetingPollListView"));
+    _listView->installEventFilter(this);
+    _listView->viewport()->installEventFilter(this);
     _listView->setAutoFillBackground(false);
     Style::setSurfaceRole(*_listView, Style::SurfaceRole::ContentTransparent);
     _listView->setModel(_model);
@@ -466,6 +518,12 @@ QWidget *MeetingPollPanelWidget::buildListPage() {
     connect(_model, &MeetingPollModel::openUnvotedCountChanged,
             this, &MeetingPollPanelWidget::openUnvotedCountChanged);
     connect(_model, &MeetingPollModel::pollsUpdated, this, [this]() {
+        const QPointer<MeetingPollPanelWidget> self(this);
+        if (_exportRequest && !_exportRequest->current()) retireExport();
+        if (!self) return;
+        if (_subPage == SubPage::VoterDetail && !canShowVoters(_detailFooter, _detailPollId))
+            switchSubPage(SubPage::PollList);
+        if (!self) return;
         updateEmptyState();
         syncCountdownTimer();
     });
@@ -485,10 +543,22 @@ QWidget *MeetingPollPanelWidget::buildListPage() {
     connect(_delegate, &PollItemDelegate::manageActionRequested,
             this, &MeetingPollPanelWidget::managePollRequested);
     connect(_delegate, &PollItemDelegate::detailRequested, this, [this](const QString &pollId) {
+        const QPointer<MeetingPollPanelWidget> self(this);
+        const QPersistentModelIndex footer(footerFor(pollId));
+        if (!canShowVoters(footer, pollId)) return;
         resetVoterDetail();
+        if (!self || !canShowVoters(footer, pollId) || _subPage != SubPage::PollList) return;
+        _detailFooter = footer;
         _detailPollId = pollId;
         refreshVoterRows();
+        const auto current = [&] {
+            return self && _detailFooter == footer && _detailPollId == pollId && canShowVoters(footer, pollId);
+        };
+        if (!current() || _subPage != SubPage::PollList) return;
         switchSubPage(SubPage::VoterDetail);
+        if (!current() || _subPage != SubPage::VoterDetail) return;
+        _detailListView->setFocus(Qt::OtherFocusReason);
+        if (!current()) return;
         requestVoterPage();
     });
     connect(_delegate, &PollItemDelegate::exportRequested,
@@ -811,6 +881,11 @@ QWidget *MeetingPollPanelWidget::buildVoterDetailPage() {
     Style::setControlRole(*_detailMoreBtn, Style::ControlRole::Primary);
     Style::setSizeVariant(*_detailMoreBtn, Style::SizeVariant::Compact);
     _detailMoreBtn->setMinimumHeight(32);
+    _detailListView->installEventFilter(this);
+    _detailMoreBtn->installEventFilter(this);
+    _backBtn->installEventFilter(this);
+    _windowModeBtn->installEventFilter(this);
+    _closeBtn->installEventFilter(this);
     connect(_detailMoreBtn, &QPushButton::clicked, this, &MeetingPollPanelWidget::requestVoterPage);
     layout->addWidget(_detailMoreBtn, 0, Qt::AlignLeft);
     _detailMoreBtn->hide();
@@ -818,13 +893,114 @@ QWidget *MeetingPollPanelWidget::buildVoterDetailPage() {
     return page;
 }
 
-void MeetingPollPanelWidget::switchSubPage(SubPage page) {
-    if (_subPage == SubPage::VoterDetail && page != SubPage::VoterDetail) {
-        resetVoterDetail();
+QModelIndex MeetingPollPanelWidget::footerFor(const QString &pollId) const {
+    if (pollId.isEmpty()) return {};
+    for (int row = 0; row < _model->rowCount(); ++row) {
+        const auto index = _model->index(row, 0);
+        if (index.data(MeetingPollModel::RowKindRole).toInt() == static_cast<int>(PollRowKind::PollFooter) &&
+            index.data(MeetingPollModel::PollIdRole).toString() == pollId) return index;
     }
+    return {};
+}
+
+void MeetingPollPanelWidget::showPollActions(const QModelIndex &index) {
+    const auto footer = footerFor(index.data(MeetingPollModel::PollIdRole).toString());
+    if (!footer.isValid()) return;
+    if (auto *visible = findChild<QMenu *>(QStringLiteral("pollActionsMenu")); visible && visible->isVisible()) return;
+    const auto anchor = _listView->visualRect(index).intersected(_listView->viewport()->rect()).center();
+    const auto pos = _listView->viewport()->mapToGlobal(anchor);
+    auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("pollActionsMenu"));
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    Theme::styleMenu(*menu, _tone);
+    _delegate->populateActions(*menu, footer, pos);
+    if (!prepareSharePopup(*menu, window() && window()->property("cohavoraExcludeFromCapture").toBool())) {
+        menu->deleteLater();
+        return;
+    }
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    // Do not preselect a destructive management action on keyboard entry.
+    auto *initial = footer.data(MeetingPollModel::CanSubmitVoteRole).toBool()
+        ? menu->actions().first() : menu->actions().last();
+    const QPointer<QMenu> guard(menu);
+    menu->popup(pos);
+    if (guard && guard->isVisible()) guard->setActiveAction(initial);
+}
+
+bool MeetingPollPanelWidget::eventFilter(QObject *watched, QEvent *event) {
+    const bool pollList = _subPage == SubPage::PollList && _listView &&
+        (watched == _listView || watched == _listView->viewport());
+    if (pollList && event->type() == QEvent::ContextMenu &&
+        static_cast<QContextMenuEvent *>(event)->reason() == QContextMenuEvent::Keyboard) {
+        showPollActions(_listView->currentIndex());
+        return true;
+    }
+    if (event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (_subPage == SubPage::VoterDetail && key->key() == Qt::Key_Escape) {
+            const QPointer<QListView> list(_listView);
+            switchSubPage(SubPage::PollList);
+            if (list) list->setFocus(Qt::BacktabFocusReason);
+            return true;
+        }
+        const bool context = key->key() == Qt::Key_Menu ||
+            (key->key() == Qt::Key_F10 && key->modifiers() == Qt::ShiftModifier);
+        const bool activate = (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) &&
+            (key->key() == Qt::Key_Space || key->key() == Qt::Key_Enter || key->key() == Qt::Key_Return);
+        if (pollList && (context || activate)) {
+            if (key->isAutoRepeat()) return true;
+            const auto index = _listView->currentIndex();
+            if (activate && _delegate->editorEvent(event, _model, {}, index)) return true;
+            showPollActions(index);
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void MeetingPollPanelWidget::revealPoll(const QString &pollId) {
+    if (!_model || !_listView || pollId.isEmpty() || !_model->findPoll(pollId)) return;
+    // The banner opens the result card. Voter details keep their own access checks.
+    const QPointer<MeetingPollPanelWidget> self(this);
+    switchSubPage(SubPage::PollList);
+    if (!self) return;
+    const auto header = [&] {
+        for (int row = 0; row < _model->rowCount(); ++row) {
+            const auto index = _model->index(row);
+            if (index.data(MeetingPollModel::RowKindRole).toInt() == static_cast<int>(PollRowKind::PollHeader) &&
+                index.data(MeetingPollModel::PollIdRole).toString() == pollId) return index;
+        }
+        return QModelIndex();
+    };
+    QPersistentModelIndex target(header());
+    if (!target.isValid() && !_model->isHistoryExpanded() && _model->findPoll(pollId)) {
+        _model->toggleHistoryExpanded();
+        if (!self) return;
+        target = header();
+    }
+    if (!target.isValid()) return;
+    _listView->doItemsLayout();
+    if (!self || !target.isValid() || _subPage != SubPage::PollList) return;
+    _listView->setCurrentIndex(target);
+    if (!self || !target.isValid() || _subPage != SubPage::PollList ||
+        target != _listView->currentIndex() || target.data(MeetingPollModel::PollIdRole).toString() != pollId) return;
+    _listView->scrollTo(target, QAbstractItemView::PositionAtTop);
+    if (self && target.isValid() && target == _listView->currentIndex() && _subPage == SubPage::PollList) {
+        _listView->setFocus(Qt::OtherFocusReason);
+    }
+}
+
+void MeetingPollPanelWidget::switchSubPage(SubPage page) {
+    const QPointer<MeetingPollPanelWidget> self(this);
+    const auto previous = _subPage;
     _subPage = page;
+    if (previous == SubPage::VoterDetail && page != SubPage::VoterDetail) {
+        resetVoterDetail();
+        if (!self || _subPage != page) return;
+    }
     if (_pageStack) {
         _pageStack->setCurrentIndex(static_cast<int>(page));
+        if (!self || _subPage != page) return;
     }
     if (_backBtn) {
         _backBtn->setVisible(page != SubPage::PollList);
@@ -1003,6 +1179,9 @@ void MeetingPollPanelWidget::updateParticipantNames(QHash<QString, QString> name
 }
 
 void MeetingPollPanelWidget::clear() {
+    const QPointer<MeetingPollPanelWidget> self(this);
+    retireExport();
+    if (!self) return;
     _lastRevision = 0;
     _lastBannerPollId.clear();
     _lastBannerRev = 0;
@@ -1034,13 +1213,6 @@ void MeetingPollPanelWidget::onStateJson(const QString &stateJson, quint64 revis
     if (revision > 0) {
         _lastRevision = revision;
     }
-    if (_subPage == SubPage::VoterDetail) {
-        const auto poll = _model->findPoll(_detailPollId);
-        if (!poll || poll->anonymous || !poll->countsVisible) {
-            switchSubPage(SubPage::PollList);
-        }
-    }
-
     if (const auto published = _model->latestPublishedPoll()) {
         if (published->pollId != _lastBannerPollId || published->revision > _lastBannerRev) {
             _lastBannerPollId = published->pollId;
@@ -1092,9 +1264,11 @@ void MeetingPollPanelWidget::onDetailResult(
     const QString &pollId,
     const QString &detailJson,
     const QString &errorCode) {
-    if (!_detailLoading || requestId != _detailRequestId || pollId != _detailPollId) {
+    if (!_detailLoading || requestId != _detailRequestId || pollId != _detailPollId ||
+        !canShowVoters(_detailFooter, _detailPollId)) {
         return;
     }
+    const QPointer<MeetingPollPanelWidget> self(this);
     _detailLoading = false;
     auto detail = ok ? cohavora::poll::DecodeSyncRpcResponse(detailJson.toStdString()) : std::nullopt;
     _detailFailed = !detail || !detail->ok || detail->detail_poll_id != pollId.toStdString() ||
@@ -1107,6 +1281,7 @@ void MeetingPollPanelWidget::onDetailResult(
             _detailOffset = 0;
             _detailHasMore = false;
             refreshVoterRows();
+            if (!self || requestId != _detailRequestId || !canShowVoters(_detailFooter, pollId)) return;
         }
         onActionResult(false, errorCode.isEmpty() ? QStringLiteral("invalid_response") : errorCode, pollId);
     } else {
@@ -1126,13 +1301,37 @@ void MeetingPollPanelWidget::onDetailResult(
         _detailHasMore = detail->detail_has_more;
         refreshVoterRows();
     }
-    refreshVoterPageButton();
+    if (self && requestId == _detailRequestId) refreshVoterPageButton();
+}
+
+void MeetingPollPanelWidget::retireExport() {
+    _exportRequest.reset();
+    if (auto *dialog = findChild<QDialog *>(QStringLiteral("pollExportDialog"))) {
+        dialog->reject();
+    }
 }
 
 void MeetingPollPanelWidget::presentExportSaveDialog(
     const QString &pollId,
     cohavora::poll::PollExportFormat format,
     const QString &content) {
+    const auto request = std::make_shared<ExportRequest>(ExportRequest{footerFor(pollId), pollId});
+    if (!request->current()) return;
+    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("pollExportDialog"))) {
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
+    _exportRequest = request;
+    showExportDialog(request, format, content);
+}
+
+void MeetingPollPanelWidget::showExportDialog(
+    std::shared_ptr<const ExportRequest> request,
+    cohavora::poll::PollExportFormat format,
+    const QString &content) {
+    if (_exportRequest != request || !request->current()) return;
+    const auto &pollId = request->pollId;
     const bool isCsv = format == cohavora::poll::PollExportFormat::Csv;
     const QString ext = isCsv ? QStringLiteral("csv") : QStringLiteral("json");
     const QString filter = isCsv
@@ -1141,11 +1340,6 @@ void MeetingPollPanelWidget::presentExportSaveDialog(
     const QString defaultName = QStringLiteral("poll_%1.%2")
         .arg(pollId.isEmpty() ? QStringLiteral("snapshot") : pollId, ext);
 
-    if (auto *existing = findChild<QFileDialog *>(QStringLiteral("pollExportDialog"))) {
-        existing->raise();
-        existing->activateWindow();
-        return;
-    }
     auto *dlg = new QFileDialog(this, QCoreApplication::translate("MeetingUI", "Export Poll Results"));
     dlg->setObjectName(QStringLiteral("pollExportDialog"));
     dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -1159,10 +1353,12 @@ void MeetingPollPanelWidget::presentExportSaveDialog(
     Theme::styleChoiceControls(*dlg, _tone);
     QPointer<MeetingPollPanelWidget> self(this);
     QPointer<QFileDialog> dlgGuard(dlg);
-    connect(dlg, &QDialog::finished, this, [self, dlgGuard, isCsv, content](int result) {
-        if (!self || !dlgGuard || result != QDialog::Accepted) {
-            return;
-        }
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, request, isCsv, content](int result) {
+        if (!self || !dlgGuard) return;
+        dlgGuard->setObjectName(QString());
+        if (!self || !dlgGuard || self->_exportRequest != request) return;
+        self->_exportRequest.reset();
+        if (result != QDialog::Accepted || !request->current()) return;
         const QStringList files = dlgGuard->selectedFiles();
         if (files.isEmpty()) {
             return;
@@ -1184,7 +1380,8 @@ void MeetingPollPanelWidget::presentExportSaveDialog(
         }
         self->showFeedback(QCoreApplication::translate("MeetingUI", "Poll results exported."), false);
     });
-    dlg->open();
+    if (_exportRequest == request && request->current()) dlg->open();
+    else dlg->deleteLater();
 }
 
 void MeetingPollPanelWidget::openCreatePollDialog() {
@@ -1315,6 +1512,8 @@ void MeetingPollPanelWidget::showFeedback(const QString &message, bool isError) 
 }
 
 void MeetingPollPanelWidget::triggerExportMenu(const QString &pollId, const QPoint &globalPos) {
+    const QPersistentModelIndex footer(footerFor(pollId));
+    if (!footer.isValid()) return;
     if (auto *existing = findChild<QMenu *>(QStringLiteral("pollExportMenu"))) {
         existing->close();
     }
@@ -1325,12 +1524,14 @@ void MeetingPollPanelWidget::triggerExportMenu(const QString &pollId, const QPoi
 
     QAction *jsonAction = menu->addAction(
         QCoreApplication::translate("MeetingUI", "Export as JSON (.json)"));
-    connect(jsonAction, &QAction::triggered, this, [this, pollId]() {
+    connect(jsonAction, &QAction::triggered, this, [this, pollId, footer]() {
+        if (!footer.isValid() || footer.data(MeetingPollModel::PollIdRole).toString() != pollId) return;
         triggerExportFormat(pollId, cohavora::poll::PollExportFormat::Json);
     });
     QAction *csvAction = menu->addAction(
         QCoreApplication::translate("MeetingUI", "Export as CSV (.csv)"));
-    connect(csvAction, &QAction::triggered, this, [this, pollId]() {
+    connect(csvAction, &QAction::triggered, this, [this, pollId, footer]() {
+        if (!footer.isValid() || footer.data(MeetingPollModel::PollIdRole).toString() != pollId) return;
         triggerExportFormat(pollId, cohavora::poll::PollExportFormat::Csv);
     });
 
@@ -1340,31 +1541,42 @@ void MeetingPollPanelWidget::triggerExportMenu(const QString &pollId, const QPoi
         return;
     }
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    const QPointer<QMenu> guard(menu);
     menu->popup(globalPos);
+    if (guard && guard->isVisible()) guard->setActiveAction(jsonAction);
 }
 
 void MeetingPollPanelWidget::triggerExportFormat(
     const QString &pollId,
     cohavora::poll::PollExportFormat format) {
     if (_exportProvider) {
+        if (auto *existing = findChild<QFileDialog *>(QStringLiteral("pollExportDialog"))) {
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
         QPointer<MeetingPollPanelWidget> self(this);
-        _exportProvider(pollId, format, [self, pollId, format](std::optional<QString> exported) {
+        const auto request = std::make_shared<ExportRequest>(ExportRequest{footerFor(pollId), pollId});
+        if (!request->current()) return;
+        _exportRequest = request;
+        _exportProvider(pollId, format, [self, format, pending = std::weak_ptr<const ExportRequest>(request)](std::optional<QString> exported) {
             if (!self) {
                 return;
             }
             QMetaObject::invokeMethod(
                 self.data(),
-                [self, pollId, format, exported = std::move(exported)]() {
-                    if (!self) {
-                        return;
-                    }
+                [self, format, pending, exported = std::move(exported)]() {
+                    const auto active = pending.lock();
+                    if (!self || !active || active != self->_exportRequest || !active->current() ||
+                        self->findChild<QFileDialog *>(QStringLiteral("pollExportDialog"))) return;
                     if (!exported.has_value() || exported->isEmpty()) {
+                        self->_exportRequest.reset();
                         self->showFeedback(
                             QCoreApplication::translate("MeetingUI", "Export snapshot is unavailable."),
                             true);
                         return;
                     }
-                    self->presentExportSaveDialog(pollId, format, *exported);
+                    self->showExportDialog(active, format, *exported);
                 },
                 Qt::QueuedConnection);
         });
@@ -1418,17 +1630,25 @@ void MeetingPollPanelWidget::triggerExportFormat(
 }
 
 void MeetingPollPanelWidget::requestVoterPage() {
-    if (_subPage != SubPage::VoterDetail || _detailPollId.isEmpty() || _detailLoading ||
+    if (_subPage != SubPage::VoterDetail || !canShowVoters(_detailFooter, _detailPollId) || _detailLoading ||
         (!_detailVoterIds.empty() && !_detailHasMore && !_detailFailed)) {
         return;
     }
+    const QPointer<MeetingPollPanelWidget> self(this);
+    const auto footer = _detailFooter;
+    const auto pollId = _detailPollId;
+    const auto requestId = ++_detailRequestId;
     _detailLoading = true;
     _detailFailed = false;
     refreshVoterPageButton();
-    emit detailRequested(_detailPollId, _detailOffset, ++_detailRequestId);
+    if (!self || !_detailLoading || requestId != _detailRequestId || _subPage != SubPage::VoterDetail ||
+        _detailFooter != footer || _detailPollId != pollId || !canShowVoters(footer, pollId)) return;
+    emit detailRequested(pollId, _detailOffset, requestId);
 }
 
 void MeetingPollPanelWidget::resetVoterDetail() {
+    const QPointer<MeetingPollPanelWidget> self(this);
+    _detailFooter = QPersistentModelIndex();
     _detailPollId.clear();
     _detailVoterIds.clear();
     _detailOffset = 0;
@@ -1436,7 +1656,7 @@ void MeetingPollPanelWidget::resetVoterDetail() {
     _detailHasMore = false;
     _detailFailed = false;
     refreshVoterRows();
-    refreshVoterPageButton();
+    if (self) refreshVoterPageButton();
 }
 
 void MeetingPollPanelWidget::refreshVoterRows() {
@@ -1452,18 +1672,24 @@ void MeetingPollPanelWidget::refreshVoterRows() {
             : QCoreApplication::translate("MeetingUI", "Option %1").arg(static_cast<int>(i + 1));
         const auto &voters = _detailVoterIds[i];
         rows.push_back({true, optionTitle,
-                        QCoreApplication::translate("MeetingUI", "%1 votes").arg(voters.size())});
+                        QCoreApplication::translate("MeetingUI", "%1 votes").arg(voters.size()), i, {}});
         for (const QString &identity : voters) {
-            rows.push_back({false, _model->participantDisplayName(identity), {}});
+            rows.push_back({false, _model->participantDisplayName(identity), {}, i, identity});
         }
     }
 
     auto *scroll = _detailListView->verticalScrollBar();
     const int position = scroll->value();
     auto *model = static_cast<VoterDetailListModel *>(_detailListView->model());
-    model->setRows(std::move(rows));
+    const QPointer<MeetingPollPanelWidget> self(this);
+    const auto footer = _detailFooter;
+    const int current = model->setRows(std::move(rows), _detailListView->currentIndex().row());
+    if (!self || footer != _detailFooter) return;
     _detailListView->doItemsLayout();
+    if (!self || footer != _detailFooter) return;
     scroll->setValue(position);
+    if (self && current >= 0 && canShowVoters(footer, _detailPollId))
+        _detailListView->setCurrentIndex(model->index(current, 0));
 }
 
 void MeetingPollPanelWidget::refreshVoterPageButton() {
@@ -1525,6 +1751,8 @@ void MeetingPollPanelWidget::applyToneStyles() {
 }
 
 void MeetingPollPanelWidget::retranslateUi() {
+    if (_listView) _listView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Polls"));
+    if (_detailListView) _detailListView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Poll Voters"));
     if (_titleLabel) {
         switch (_subPage) {
         case SubPage::PollList:

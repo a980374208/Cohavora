@@ -239,11 +239,12 @@ public:
         QAccessible::State result;
         result.invalid = !isValid();
         if (result.invalid) return result;
-        result.selectable = true;
-        result.focusable = true;
-        result.disabled = !view_->selectable(index_);
+        const bool enabled = view_->selectable(index_);
+        result.selectable = enabled;
+        result.focusable = enabled;
+        result.disabled = !enabled;
         result.selected = isSelected();
-        result.focused = view_->hasFocus() && view_->currentIndex() == index_;
+        result.focused = enabled && view_->hasFocus() && view_->currentIndex() == index_;
         result.offscreen = rect().isEmpty();
         return result;
     }
@@ -260,7 +261,10 @@ public:
     int columnExtent() const override { return 1; }
     int rowExtent() const override { return 1; }
     QAccessibleInterface *table() const override { return parent(); }
-    QStringList actionNames() const override { return {pressAction(), toggleAction()}; }
+    QStringList actionNames() const override {
+        if (!isValid() || !view_->selectable(index_)) return {};
+        return {pressAction(), toggleAction()};
+    }
     void doAction(const QString &action) override {
         if (!isValid()) return;
         // Qt 5's Windows SelectionItem.Select toggles the requested item and
@@ -320,7 +324,11 @@ public:
         const auto index = view_->indexAt(view_->viewport()->mapFromGlobal(QPoint(x, y)));
         return index.isValid() ? child(index.row()) : nullptr;
     }
-    QAccessibleInterface *focusChild() const override { return selectedCellCount() ? child(view_->combo->currentIndex()) : nullptr; }
+    QAccessibleInterface *focusChild() const override {
+        if (!view_ || !view_->hasFocus()) return nullptr;
+        const auto index = view_->currentIndex();
+        return view_->selectable(index) ? child(index.row()) : nullptr;
+    }
     void *interface_cast(QAccessible::InterfaceType type) override {
         if (type == QAccessible::TableInterface) return static_cast<QAccessibleTableInterface *>(this);
         return QAccessibleWidget::interface_cast(type);

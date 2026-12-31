@@ -1137,6 +1137,46 @@ Netlik ve kaynak kullanımını dengeler. Seçilen katman görüntüleme boyutun
         <translation>Konuk Erişimi</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>Misafir oturumu başlatılıyor...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>Misafir oturumu başlatılamadı. Sunucu bağlantınızı kontrol edin.</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>Çevrimdışı misafir modu için bir LiveKit Sunucu URL'si ve Özel LiveKit Jetonu gerekir veya iş sunucusu erişilebilir olduğunda yeniden bağlanın.</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>Geçerli Kullanıcı: %1 (Çevrimdışı Doğrudan Jetonlu Misafir)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>İş Sunucusu Çevrimdışı</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>Misafir moduna girilirken iş sunucusuna ulaşılamadı. Hızlı Toplantı başlatmak için Hesap Değiştir / Oturum Aç üzerinden yeniden bağlanın veya Toplantıya Katıl &gt; Gelişmiş LiveKit Bağlantısı ile jeton kullanın.</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>Misafir oturumları hesap şifresini değiştiremez.</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>Hesap Gerekli</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>Misafir oturumları toplantılara katılabilir veya Hızlı Toplantı başlatabilir. Toplantı planlamak için bir hesapla oturum açın.</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>Toplantı takvim geçmişini görüntülemek için oturum açılmış bir hesap gerekir.</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ Sunucu Ayarları ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Mesaj: "%2"</translation></message>
     <message><source>Audio playback test failed unexpectedly.</source><translation>Ses oynatma testi beklenmedik şekilde başarısız oldu.</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>Hoparlör testi iş parçacığı başlatılamıyor.</translation></message>
     <message><source>Screen Sharing Display</source><translation>Ekran Paylaşımı Görünümü</translation></message>
+    <message><source>Application Workspace Mode</source><translation>Uygulama Çalışma Alanı Modu</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>Geleneksel planlı/anlık toplantılar ile sürekli açık ses kanallarına sahip topluluk sunucuları arasında seçim yapın.</translation></message>
+    <message><source>Meeting Mode</source><translation>Toplantı Modu</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>Geleneksel toplantı modu: toplantı kimliğiyle katılım, planlı takvim ve tam ekran toplantı odası.</translation></message>
+    <message><source>Channel Mode</source><translation>Kanal Modu</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>Topluluk kanal modu: kalıcı sunucular, anında katılınabilen ses kanalları, metin sohbeti ve ekran paylaşımı.</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>Çalışma alanı modu %1 olarak değiştirildi. Ana pencereyi değiştirmek için Cohavora'yı yeniden başlatın.</translation></message>
+    <message><source>Restart Now</source><translation>Şimdi Yeniden Başlat</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>Seçilen çalışma alanı modunu uygulamak için Cohavora'yı şimdi yeniden başlatın.</translation></message>
     <message><source>Display Mode</source><translation>Görüntüleme Modu</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>Akıllı mod, toplantı penceresini yalnızca üzerinde bulunduğu ekran paylaşıldığında simge durumuna küçültür; çift monitör paylaşımında ana pencere görünür kalır.</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>Akıllı (Paylaşılan Monitörde Küçült)</translation></message>
@@ -8490,7 +8539,9 @@ Mesaj: "%2"</translation></message>
     <message><source>Send to:</source><translation>Alıcı:</translation></message>
     <message><source>Everyone</source><translation>Herkes</translation></message>
     <message><source>Private: %1</source><translation>Özel: %1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>Özel mesaj alıcısı toplantıdan ayrıldı. Herkes seçeneğine geçildi.</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>Özel mesaj alıcısı artık mevcut değil. Göndermeden önce bir alıcı seçin.</translation></message>
+    <message><source>Expanded</source><translation>Genişletildi</translation></message>
+    <message><source>Collapsed</source><translation>Daraltıldı</translation></message>
     <message><source>Export Chat History</source><translation>Sohbet Geçmişini Dışa Aktar</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Markdown Dosyaları (*.md);;Tüm Dosyalar (*.*)</translation></message>
     <message><source>Export Failed</source><translation>Dışa Aktarma Başarısız</translation></message>
@@ -9486,6 +9537,482 @@ Tahmin olmadan kullanılamayanlar (asla uydurulmaz): kamera sensörü pozlaması
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>Bu sohbette takvim ve kişilerin okunmasına izin ver</translation></message>
     <message><source>In-Meeting</source><translation>Toplantıda</translation></message>
     <message><source>Hands raised</source><translation>El kaldıranlar</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>Sunucu bulunamadı veya artık mevcut değil.</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>Davet kodu geçersiz veya süresi dolmuş.</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>Bu sunucuda bu işlemi gerçekleştirme izniniz yok.</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>Kanal bulunamadı veya silinmiş.</translation></message>
+    <message><source>This voice channel is full.</source><translation>Bu ses kanalı dolu.</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>Bu kullanıcı sizden direkt mesaj kabul etmiyor.</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>Sunucu sahibi sunucudan ayrılamaz.</translation></message>
+    <message><source>Member Profile</source><translation>Üye Profili</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>Yerel Alım Ses Düzeyi: %1%</translation></message>
+    <message><source>Direct Message</source><translation>Direkt Mesaj</translation></message>
+    <message><source>1v1 Voice</source><translation>1e1 Ses</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>1e1 Sesli Arama Başlat</translation></message>
+    <message><source>1v1 Video</source><translation>1e1 Video</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>1e1 Görüntülü Arama Başlat</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>"%1" sunucusundan ayrılmak istediğinizden emin misiniz? Yeniden katılmak için bir davet koduna ihtiyacınız olacak.</translation></message>
+    <message><source>Leave Server</source><translation>Sunucudan Ayrıl</translation></message>
+    <message><source>For 15 minutes</source><translation>15 dakika boyunca</translation></message>
+    <message><source>For 1 hour</source><translation>1 saat boyunca</translation></message>
+    <message><source>For 8 hours</source><translation>8 saat boyunca</translation></message>
+    <message><source>For 24 hours</source><translation>24 saat boyunca</translation></message>
+    <message><source>Until I turn it off</source><translation>Ben kapatana kadar</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>Rahatsız Etme Modunu Kapat</translation></message>
+    <message><source>Unpin Message</source><translation>Mesaj Sabitlemesini Kaldır</translation></message>
+    <message><source>Pin Message</source><translation>Mesajı Sabitle</translation></message>
+    <message><source>Copy Message Text</source><translation>Mesaj Metnini Kopyala</translation></message>
+    <message><source>Delete Message</source><translation>Mesajı Sil</translation></message>
+    <message><source>Invite People</source><translation>Kişileri Davet Et</translation></message>
+    <message><source>Create New Channel</source><translation>Yeni Kanal Oluştur</translation></message>
+    <message><source>Create New Category</source><translation>Yeni Kategori Oluştur</translation></message>
+    <message><source>Notification Settings</source><translation>Bildirim Ayarları</translation></message>
+    <message><source>Privacy Settings</source><translation>Gizlilik Ayarları</translation></message>
+    <message><source>My Server Nickname</source><translation>Sunucu Takma Adım</translation></message>
+    <message><source>Hide Muted Channels</source><translation>Sessize Alınan Kanalları Gizle</translation></message>
+    <message><source>Mark as Read</source><translation>Okundu Olarak İşaretle</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>Rahatsız Etme (Açık)</translation></message>
+    <message><source>Do Not Disturb</source><translation>Rahatsız Etme</translation></message>
+    <message><source>Collapse All Folders</source><translation>Tüm Klasörleri Daralt</translation></message>
+    <message><source>Expand All Folders</source><translation>Tüm Klasörleri Genişlet</translation></message>
+    <message><source>Copy Server Name</source><translation>Sunucu Adını Kopyala</translation></message>
+    <message><source>Join Voice Channel</source><translation>Ses Kanalına Katıl</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>Kanal Rahatsız Etme (Açık)</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>Kanal Rahatsız Etme</translation></message>
+    <message><source>Invite Friends</source><translation>Arkadaşları Davet Et</translation></message>
+    <message><source>Follow Channel</source><translation>Kanalı Takip Et</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>Bu Ses Kanalını Daralt</translation></message>
+    <message><source>Collapse All Categories</source><translation>Tüm Kategorileri Daralt</translation></message>
+    <message><source>Locate My Channel</source><translation>Kanalımı Bul</translation></message>
+    <message><source>Edit Channel</source><translation>Kanalı Düzenle</translation></message>
+    <message><source>Copy Channel ID</source><translation>Kanal Kimliğini Kopyala</translation></message>
+    <message><source>Delete Channel</source><translation>Kanalı Sil</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>"%1" kanalını kalıcı olarak silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.</translation></message>
+    <message><source>View Profile</source><translation>Profili Görüntüle</translation></message>
+    <message><source>@Mention %1</source><translation>@%1 Bahset</translation></message>
+    <message><source>User Volume</source><translation>Kullanıcı Ses Düzeyi</translation></message>
+    <message><source>Local receive volume for %1</source><translation>%1 için yerel alım ses düzeyi</translation></message>
+    <message><source>Mute User Locally</source><translation>Kullanıcıyı Yerel Olarak Sessize Al</translation></message>
+    <message><source>Manage Roles</source><translation>Rolleri Yönet</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>Ses Kanalından Bağlantıyı Kes</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Cohavora Oyun İçi Sesli Konuşma Katmanı</translation></message>
+    <message><source>Not in Voice</source><translation>Ses Kanalında Değil</translation></message>
+    <message><source>Voice Channel</source><translation>Ses Kanalı</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Cohavora Ses Boşta</translation></message>
+    <message><source>User Busy</source><translation>Kullanıcı Meşgul</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>Karşı taraf şu anda bir aramada veya toplantıda.</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>Karşı taraf arama davetinizi reddetti.</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>Karşı taraf zamanında yanıt vermedi.</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>Ses Kanalına Geç</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>Şu anda bir 1e1 aramada veya arama davetindesiniz. Mevcut 1e1 aramayı sonlandırıp bu ses kanalına katılsın mı?</translation></message>
+    <message><source>End Call &amp; Join</source><translation>Aramayı Bitir ve Katıl</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>Gelen Kutusu (%1 okunmamış mesaj veya arkadaşlık isteği)</translation></message>
+    <message><source>Inbox</source><translation>Gelen Kutusu</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>Ayarlar (Toplantı Moduna geçmek için yeniden başlatma bekleniyor)</translation></message>
+    <message><source>Screen Share</source><translation>Ekran Paylaşımı</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>Ekran paylaşımını başlatmadan önce bir ses kanalına katılmak için çift tıklayın.</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>Paylaşılabilir ekran veya pencere algılanmadı.</translation></message>
+    <message><source>Copy Account ID</source><translation>Hesap Kimliğini Kopyala</translation></message>
+    <message><source>Profile...</source><translation>Profil…</translation></message>
+    <message><source>Settings...</source><translation>Ayarlar…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>AI Copilot Kenar Çubuğu</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>AI Copilot Kenar Çubuğunu Aç/Kapat</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>Sunucu ve Direkt Mesaj Gezinme Çubuğu</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>Kanal Kenar Çubuğu ve Ses Konsolu</translation></message>
+    <message><source>Channel Main Workspace</source><translation>Kanal Ana Çalışma Alanı</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>Toplantı Moduna Geç</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>Mevcut ses kanalından ayrılıp Toplantı Moduna geçmek için şimdi yeniden başlatılsın mı?</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>Ayrıl ve Yeniden Başlat</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>Şu anda bir ses kanalına bağlısınız. %1 uygulamasından çıkmak istediğinizden emin misiniz?</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>Oturum açma bağlantısı kurulamadı. Lütfen tekrar oturum açın.</translation></message>
+    <message><source>Signed In on Another Device</source><translation>Başka Bir Cihazda Oturum Açıldı</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>Hesabınız başka bir cihazda açıldı ve bu istemcide oturum kapatıldı.</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>Hesap şifreniz değiştirildi. Lütfen yeni şifrenizle oturum açın.</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>Bu cihazdaki oturum iptal edildi. Lütfen tekrar oturum açın.</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora sistem tepsisine küçültüldü; ses kanalları ve bildirimler için bağlı kalacaktır.</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [Bu mesaj silindi]</translation></message>
+    <message><source>Today</source><translation>Bugün</translation></message>
+    <message><source>[This message was deleted]</source><translation>[Bu mesaj silindi]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>Ses / Canlı Kanal Daveti · Katılmak için tıklayın</translation></message>
+    <message><source>Join Now</source><translation>Şimdi Katıl</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>Hızlı Emoji Tepkileri Açılır Penceresi</translation></message>
+    <message><source>Replying to %1: %2</source><translation>%1 yanıtlanıyor: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>Emoji Ekle</translation></message>
+    <message><source>Chat Message Input</source><translation>Sohbet Mesajı Girişi</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>Mevcut Ses Kanalı Davet Kartını Gönder</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>Ses Davet Kartı Gönder</translation></message>
+    <message><source>Send Message</source><translation>Mesaj Gönder</translation></message>
+    <message><source>Cancel Reply</source><translation>Yanıtı İptal Et</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>Temel gezinme, mesajlaşma ve sesli sohbet izinleri</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>Tam sunucu yönetimi izinleri (kanallar, roller, ses denetimi, sabitleme, davetler)</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>Metin kanallarını yönetme, duyuruları sabitleme, mesaj silme ve davet oluşturma</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>Ses kanalı sınırlarını/bit hızlarını yönetme ve ses üyelerinin bağlantısını kesme</translation></message>
+    <message><source>Friend Request</source><translation>Arkadaşlık İsteği</translation></message>
+    <message><source>Create Channel</source><translation>Kanal Oluştur</translation></message>
+    <message><source>Channel Type</source><translation>Kanal Türü</translation></message>
+    <message><source># Text Channel</source><translation># Metin Kanalı</translation></message>
+    <message><source>Channel Name</source><translation>Kanal Adı</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>örn. genel / ekip-ses</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>Kanal Konusu (İsteğe bağlı)</translation></message>
+    <message><source>Channel Topic</source><translation>Kanal Konusu</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>Kullanıcı Sınırı (0 = sınırsız)</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>Ses Kanalı Kullanıcı Sınırı</translation></message>
+    <message><source>Audio Bitrate</source><translation>Ses Bit Hızı</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>Ses Kanalı Bit Hızı</translation></message>
+    <message><source>Please enter a channel name.</source><translation>Lütfen bir kanal adı girin.</translation></message>
+    <message><source>Failed to save changes</source><translation>Değişiklikler kaydedilemedi</translation></message>
+    <message><source>Failed to create channel</source><translation>Kanal oluşturulamadı</translation></message>
+    <message><source>Server</source><translation>Sunucu</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>"%1" sunucusuna arkadaş davet et</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>"%1 · %2" kanalına arkadaş davet et</translation></message>
+    <message><source>Server Invite Code</source><translation>Sunucu Davet Kodu</translation></message>
+    <message><source>Copy Invite Code</source><translation>Davet Kodunu Kopyala</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>DM ile Arkadaşları Hızlı Davet Et</translation></message>
+    <message><source>Invitable Friends List</source><translation>Davet Edilebilir Arkadaşlar Listesi</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>Sizi "%1" sunucusuna davet etti. Davet kodu: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>Sunucu Ayarları · %1</translation></message>
+    <message><source>View Roles</source><translation>Rolleri Görüntüle</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>@everyone ve genel yayın uyarılarını bastır</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>Sunucu üyelerinden direkt mesajlara izin ver</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>Sunucu Rolleri ve İzinleri Listesi</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>Paylaşılacak Ekranı veya Pencereyi Seçin</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>Ekran veya Uygulama Penceresi Yakala:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>Ekran Paylaşımı Yakalama Kaynağı</translation></message>
+    <message><source>Display</source><translation>Ekran</translation></message>
+    <message><source>Share Resolution</source><translation>Paylaşım Çözünürlüğü</translation></message>
+    <message><source>Frame Rate</source><translation>Kare Hızı</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>Sistem/oyun sesini de paylaş (Cohavora sesini otomatik hariç tutar)</translation></message>
+    <message><source>System Audio Output Device</source><translation>Sistem Ses Çıkış Aygıtı</translation></message>
+    <message><source>System Default Output Device</source><translation>Sistem Varsayılan Çıkış Aygıtı</translation></message>
+    <message><source>Stop Current Share</source><translation>Mevcut Paylaşımı Durdur</translation></message>
+    <message><source>Start Screen Share</source><translation>Ekran Paylaşımını Başlat</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>Gelen Kutusu Bildirimleri Açılır Penceresi</translation></message>
+    <message><source>Sent you a friend request</source><translation>Size arkadaşlık isteği gönderdi</translation></message>
+    <message><source>Sent a new direct message</source><translation>Yeni bir direkt mesaj gönderdi</translation></message>
+    <message><source>Inbox (%1)</source><translation>Gelen Kutusu (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>Her şey güncel! Okunmamış direkt mesaj veya bekleyen arkadaşlık isteği yok.</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>Okunmamış Direkt Mesajlar ve Bekleyen Arkadaşlık İstekleri Listesi</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>Bas-Konuş (PTT) Kısayol Tuşunu Ayarla</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>Herhangi bir klavye tuşuna veya fare yan düğmesine basın (örn. V, F4, Fare 4):</translation></message>
+    <message><source>Save Hotkey</source><translation>Kısayolu Kaydet</translation></message>
+    <message><source>Mouse 4</source><translation>Fare 4</translation></message>
+    <message><source>Mouse 5</source><translation>Fare 5</translation></message>
+    <message><source>Mouse 3</source><translation>Fare 3</translation></message>
+    <message><source>Speaking...</source><translation>Konuşuyor…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>Bas-Konuş (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>Ses Etkinliği</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>Genel Bas-Konuş için Sistem Ayarları &gt; Gizlilik ve Güvenlik bölümünden Giriş İzleme izni verin.</translation></message>
+    <message><source>Connecting</source><translation>Bağlanıyor</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · Kendi Sunucusu  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · Kendi Sunucusu  Boşta</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>RTC Canlı Bağlantı Kalitesi Açılır Penceresi</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>RTC Canlı Bağlantı Kalitesi</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>Kanal: %1
+Gidiş-Dönüş Süresi (RTT): %2 ms
+Yükleme Kaybı: %3%   İndirme Kaybı: %4%
+Kodek: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>Şu anda boşta (etkin ses/video bağlantısı yok).
+LiveKit düğümüne anında katılmak için herhangi bir ses kanalına çift tıklayın.</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>Üç Katmanlı Ses ve Aygıt Konsolu</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>RTC düğüm gecikmesi, paket kaybı ve kodek ayrıntılarını görüntüle</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>RTC Düğüm ve Gecikme Ayrıntıları</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>Yapay Zeka Gürültü Bastırmayı Aç/Kapat</translation></message>
+    <message><source>AI Noise Suppression</source><translation>Yapay Zeka Gürültü Bastırma</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>Oyun içi tıklama geçiren katman Wayland'de henüz desteklenmiyor</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>Oyun içi tıklama geçiren katman bu görüntü ortamında desteklenmiyor</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>Oyun İçi Konuşmacı Katmanını Aç/Kapat (pencereli ve çerçevesiz tam ekran desteklenir)</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>Oyun İçi Konuşmacı Katmanını Aç/Kapat</translation></message>
+    <message><source>Game Overlay Window</source><translation>Oyun Katmanı Penceresi</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>Kaynak ve Ses/Video Telemetri Monitörü</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>Kaynak ve Telemetri Monitörü</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>Ses Kanalı ve Ekran Paylaşımı Sahnesine Dön</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>Etkin Ses Kanalı Sahnesine Dön</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>Ses Kanalı Bağlantısını Kes</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>Kamerayı Aç veya Kapat</translation></message>
+    <message><source>Toggle Camera</source><translation>Kamerayı Aç/Kapat</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>Yerel Ses Kaydını Başlat veya Durdur</translation></message>
+    <message><source>Toggle Local Recording</source><translation>Yerel Kaydı Aç/Kapat</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>Ekran Paylaşımı ve İşlem Sesi Ayarları</translation></message>
+    <message><source>Screen Share Settings</source><translation>Ekran Paylaşımı Ayarları</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>Ses Etkinliği / Bas-Konuş değiştirmek için tıklayın; kısayolu değiştirmek için sağ tıklayın</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>Ses Giriş Modunu Değiştir</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>Bas-Konuş Kısayolunu Değiştir</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>Ses ve Aygıt Ayarlarını Aç</translation></message>
+    <message><source>Audio Settings</source><translation>Ses Ayarları</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>Mikrofonu Sessize Al / Sesi Aç</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>Mikrofon Sessize Almayı Değiştir</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>Sesi Kapat / Sağırlaştır (mikrofonu da sessize alır)</translation></message>
+    <message><source>Toggle Deafen</source><translation>Sağırlaştırmayı Değiştir</translation></message>
+    <message><source>Choose Server Template</source><translation>Sunucu Şablonu Seçin</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>Sunucu, arkadaşlarınızla istediğiniz zaman sesli sohbet, ekran paylaşımı ve mesajlaşma için buluşabileceğiniz kalıcı alanınızdır.</translation></message>
+    <message><source>Create from Scratch</source><translation>Sıfırdan Oluştur</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>Veya Hazır Şablon Seçin</translation></message>
+    <message><source>Gaming with Friends</source><translation>Arkadaşlarla Oyun</translation></message>
+    <message><source>Clan / Guild</source><translation>Klan / Lonca</translation></message>
+    <message><source>Grow a Community</source><translation>Topluluk Büyüt</translation></message>
+    <message><source>Fan Club</source><translation>Hayran Kulübü</translation></message>
+    <message><source>Study Hub</source><translation>Çalışma Merkezi</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>Davet kodunuz veya sunucu kimliğiniz mi var? Doğrudan katılın ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>Davet Kodu veya Kimlik ile Mevcut Sunucuya Katıl</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>Seçili Sunucu Şablonu Kanallar ve Roller Önizlemesi</translation></message>
+    <message><source>Next</source><translation>İleri</translation></message>
+    <message><source>Choose This Server Template</source><translation>Bu Sunucu Şablonunu Seç</translation></message>
+    <message><source>Server Name</source><translation>Sunucu Adı</translation></message>
+    <message><source>Node Label (Optional)</source><translation>Düğüm Etiketi (İsteğe bağlı)</translation></message>
+    <message><source>Self-Hosted Node</source><translation>Kendi Barındırılan Düğüm</translation></message>
+    <message><source>Server Node Label</source><translation>Sunucu Düğüm Etiketi</translation></message>
+    <message><source>← Back to Templates</source><translation>← Şablonlara Dön</translation></message>
+    <message><source>Back to Templates</source><translation>Şablonlara Dön</translation></message>
+    <message><source>Create Now</source><translation>Şimdi Oluştur</translation></message>
+    <message><source>Create Server Now</source><translation>Sunucuyu Şimdi Oluştur</translation></message>
+    <message><source>Join Existing Server</source><translation>Mevcut Sunucuya Katıl</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>Bir arkadaşınızın paylaştığı sunucu davet kodunu veya sunucu kimliğini girin:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>Davet Kodu veya Sunucu Kimliği</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>örn. INV-893201 veya sunucu kimliği</translation></message>
+    <message><source>Join Server</source><translation>Sunucuya Katıl</translation></message>
+    <message><source>Confirm Join Server</source><translation>Sunucuya Katılmayı Onayla</translation></message>
+    <message><source>Template Channels</source><translation>Şablon Kanalları</translation></message>
+    <message><source>Template Roles</source><translation>Şablon Rolleri</translation></message>
+    <message><source>Customize Your Server</source><translation>Sunucunuzu Özelleştirin</translation></message>
+    <message><source>Create Server from "%1"</source><translation>"%1" Şablonundan Sunucu Oluştur</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>%1 metin kanalı, %2 ses kanalı ve tam rol izinleri başlatılır.</translation></message>
+    <message><source>%1 Server</source><translation>%1 Sunucusu</translation></message>
+    <message><source>%1's %2</source><translation>%1 - %2</translation></message>
+    <message><source>Please enter a server name.</source><translation>Lütfen bir sunucu adı girin.</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>Sunucu oluşturulamadı. Lütfen daha sonra tekrar deneyin.</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>Lütfen bir davet kodu veya sunucu kimliği girin.</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>Davet kodu geçersiz veya süresi dolmuş.</translation></message>
+    <message><source>All</source><translation>Tümü</translation></message>
+    <message><source>Close Friends</source><translation>Yakın Arkadaşlar</translation></message>
+    <message><source>Official</source><translation>Resmî</translation></message>
+    <message><source>Click to start direct message</source><translation>Direkt mesaj başlatmak için tıklayın</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>Arkadaş Filtresi ve Direkt Mesajlar Kenar Çubuğu</translation></message>
+    <message><source>Friends</source><translation>Arkadaşlar</translation></message>
+    <message><source>Add Friend</source><translation>Arkadaş Ekle</translation></message>
+    <message><source>Direct Messages</source><translation>Direkt Mesajlar</translation></message>
+    <message><source>Start New Direct Message</source><translation>Yeni Direkt Mesaj Başlat</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>Hızlı Değiştirici (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>Arkadaş Kategori Filtre Listesi</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>Direkt Mesaj Sohbetleri Listesi</translation></message>
+    <message><source>Message</source><translation>Mesaj</translation></message>
+    <message><source>Voice</source><translation>Ses</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>Bu kullanıcıdan gelen tüm direkt mesajlar ve arama istekleri engellendi</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>Ses Kanalı Daveti Gönder</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>Ses kanalı davet kartı göndermek için önce bir sunucu ses kanalına katılın.</translation></message>
+    <message><source>Online Friends (%1)</source><translation>Çevrimiçi Arkadaşlar (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>Yakın Arkadaşlar (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>Tüm Arkadaşlar (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>Arkadaşlık İstekleri (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>Engellenenler (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>Hesap Kimliğiniz: %1#%2 (Arkadaşlarınız sizi eklemek için hesabınızı veya kullanıcı kimliğinizi girebilir)</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>%1 kişisine mesaj yaz — Göndermek için Enter…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>Etkin Ses Kanalına Davet Et</translation></message>
+    <message><source>Remove Close Friend</source><translation>Yakın Arkadaşlardan Çıkar</translation></message>
+    <message><source>Mark as Close Friend</source><translation>Yakın Arkadaş Olarak İşaretle</translation></message>
+    <message><source>Block User</source><translation>Kullanıcıyı Engelle</translation></message>
+    <message><source>Remove Friend</source><translation>Arkadaşı Kaldır</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>"%1" arkadaşını kaldırmak istediğinizden emin misiniz?</translation></message>
+    <message><source>Remove</source><translation>Kaldır</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>Ses Kanalına Davet Et</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>Şu anda bir ses kanalında değilsiniz. Arkadaş davet etmeden önce bir sunucu ses kanalına çift tıklayarak katılın.</translation></message>
+    <message><source>Searching for user...</source><translation>Kullanıcı aranıyor…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>Eşleşen kullanıcı bulunamadı. Lütfen hesap veya kullanıcı kimliğini kontrol edin.</translation></message>
+    <message><source>Failed to send friend request.</source><translation>Arkadaşlık isteği gönderilemedi.</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>Artık "%1" ile arkadaşsınız!</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>"%1" kullanıcısına arkadaşlık isteği gönderildi.</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>Arkadaşlar ve Direkt Mesajlar Çalışma Alanı</translation></message>
+    <message><source>Search friends by name or account...</source><translation>Ada veya hesaba göre arkadaş ara…</translation></message>
+    <message><source>Search Friends</source><translation>Arkadaş Ara</translation></message>
+    <message><source>Friends Directory List</source><translation>Arkadaş Rehberi Listesi</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>Hesap veya kullanıcı kimliği girin (örn. 10001)</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>Arkadaşın Hesap veya Kullanıcı Kimliğini Girin</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>Doğrulama mesajı (isteğe bağlı)</translation></message>
+    <message><source>Friend Request Greeting</source><translation>Arkadaşlık İsteği Mesajı</translation></message>
+    <message><source>Send Friend Request</source><translation>Arkadaşlık İsteği Gönder</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>Bekleyen Arkadaşlık İstekleri Listesi</translation></message>
+    <message><source>Blocked Users List</source><translation>Engellenen Kullanıcılar Listesi</translation></message>
+    <message><source> Voice Call</source><translation> Sesli Arama</translation></message>
+    <message><source> Video Call</source><translation> Görüntülü Arama</translation></message>
+    <message><source>Direct Message History</source><translation>Direkt Mesaj Geçmişi</translation></message>
+    <message><source>No new messages</source><translation>Yeni mesaj yok</translation></message>
+    <message><source>LIVE</source><translation>CANLI</translation></message>
+    <message><source>Muted Locally</source><translation>Yerel Sessize Alındı</translation></message>
+    <message><source>ID Copied</source><translation>Kimlik Kopyalandı</translation></message>
+    <message><source>No Server Selected</source><translation>Sunucu Seçilmedi</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>Sunucu Kanal Ağacı Kenar Çubuğu</translation></message>
+    <message><source>Server Menu</source><translation>Sunucu Menüsü</translation></message>
+    <message><source>Click to copy server ID</source><translation>Sunucu kimliğini kopyalamak için tıklayın</translation></message>
+    <message><source>Copy Server ID</source><translation>Sunucu Kimliğini Kopyala</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>Metin ve Ses Kanalları Ağacı</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · Üyeleri genişletmek/daraltmak için tıklayın · Sese katılmak için çift tıklayın</translation></message>
+    <message><source>Text Channels</source><translation>Metin Kanalları</translation></message>
+    <message><source>Voice Channels</source><translation>Ses Kanalları</translation></message>
+    <message><source>Online - %1</source><translation>Çevrimiçi - %1</translation></message>
+    <message><source>Offline - %1</source><translation>Çevrimdışı - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>Ses Kanalında</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>Sunucu Çevrimiçi ve Çevrimdışı Üye Listesi</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> Arkadaş Davet Et / Takım Kur  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>Sunucuya Arkadaş Davet Et</translation></message>
+    <message><source>Server Members List</source><translation>Sunucu Üyeleri Listesi</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>Direkt Mesajlar ve Arkadaşlar</translation></message>
+    <message><source>Create or Join Server</source><translation>Sunucu Oluştur veya Katıl</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1 (Rahatsız Etme)</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · Çevrimiçi durumu ve hesap menüsünü değiştirmek için tıklayın</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>Arkadaşlar ve Sunucular Gezinme Çubuğu</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>Arkadaşlar Girişi ve Katılınan Sunucular Listesi</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>Geçerli Kullanıcı Durumu ve Hesap Menüsü</translation></message>
+    <message><source>Friend</source><translation>Arkadaş</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · Ses Kanalı</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>Arkadaş, direkt mesaj, metin kanalı, ses kanalı veya sunucu ara</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>Arkadaş, DM, metin/ses kanalı veya sunucu aramak için yazın…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>Hızlı Değiştirici Arama Sonuçları</translation></message>
+    <message><source>Text Channel</source><translation>Metin Kanalı</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>#%1 kanalına mesaj yaz — Göndermek için Enter (yeni satır Shift+Enter)…</translation></message>
+    <message><source>%1 results</source><translation>%1 sonuç</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>Kanal Sabitlenen Mesajları Açılır Penceresi</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 Sabitlenen Mesajlar</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>Kanal Sabitlenen Mesajları Listesi</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>Sabitlenen Mesajlar (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>Metin Kanalı Çalışma Alanı</translation></message>
+    <message><source> Invite</source><translation> Davet Et</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>Kanala Arkadaş Davet Et</translation></message>
+    <message><source>Search messages in this channel...</source><translation>Bu kanaldaki mesajlarda ara…</translation></message>
+    <message><source>Search Channel Messages</source><translation>Kanal Mesajlarında Ara</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>Kanal Arama Çubuğunu Kapat</translation></message>
+    <message><source>Text Channel Messages</source><translation>Metin Kanalı Mesajları</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>Kanal Rahatsız Etme Hızlı Ayarları</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>Kanal Rahatsız Etme Menüsü</translation></message>
+    <message><source>View Pinned Messages</source><translation>Sabitlenen Mesajları Görüntüle</translation></message>
+    <message><source>Pinned Messages</source><translation>Sabitlenen Mesajlar</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>Üye Listesini Göster veya Gizle</translation></message>
+    <message><source>Toggle Member Roster</source><translation>Üye Listesini Aç/Kapat</translation></message>
+    <message><source>Toggle Channel Search</source><translation>Kanal Aramasını Aç/Kapat</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>Yalnızca Ses Sahnesi Çift Kartları</translation></message>
+    <message><source>Waiting for Members</source><translation>Üyeler Bekleniyor</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>Arkadaşlarınızı davet edin veya HD ekran paylaşımı başlatın</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # Metin Kanalına Dön</translation></message>
+    <message><source>HD Share</source><translation>HD Paylaşım</translation></message>
+    <message><source>Camera Video</source><translation>Kamera Videosu</translation></message>
+    <message><source>Original · High FPS</source><translation>Orijinal · Yüksek FPS</translation></message>
+    <message><source>HD Video</source><translation>HD Video</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 Tüm Üyeler (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>Ses Kanalı Sohbeti</translation></message>
+    <message><source>Message this voice channel...</source><translation>Bu ses kanalına mesaj yaz…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>Ses Kanalı ve Ekran Paylaşımı Sahnesi Çalışma Alanı</translation></message>
+    <message><source>Free Mode</source><translation>Serbest Mod</translation></message>
+    <message><source>Share Focus</source><translation>Paylaşım Odağı</translation></message>
+    <message><source>Share Focus Mode</source><translation>Paylaşım Odak Modu</translation></message>
+    <message><source>Grid View Mode</source><translation>Izgara Görünümü Modu</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>Ekran Paylaşımını Başlat veya Durdur</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>Ekran Paylaşımı Hızlı Düğmesi</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>Ses Kanalı Metin Sohbetini Göster veya Gizle</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>Ses Kanalı Sohbetini Aç/Kapat</translation></message>
+    <message><source>App Audio</source><translation>Uygulama Sesi</translation></message>
+    <message><source>Stream Receive Volume</source><translation>Yayın Alım Ses Düzeyi</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>Ses Sahnesi Üye Kartları</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>Ses Kanalı Tüm Üyeler Çekmecesi</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>Son görüntülenen metin kanalına dön (ses bağlantısı sürer)</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>Son Görüntülenen Metin Kanalına Dön</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>Etkin Ses Üyeleri Çekmecesini Aç/Kapat</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>Ses Kanalı Sohbetini Daralt</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>Ses Kanalı Sohbetini Kapat</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>Bu ses kanalına özel gerçek zamanlı sohbet — sesi kesmeden bağlantı paylaşın.</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>Ses Kanalı Sohbet Mesajları</translation></message>
+    <message><source>Mouse Button</source><translation>Fare Düğmesi</translation></message>
+    <message><source>Push to Talk</source><translation>Bas-Konuş</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>Ayarlar (Kanal Moduna geçmek için yeniden başlatma bekleniyor)</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>Kanal Moduna Geç</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>Mevcut toplantıdan ayrılıp Kanal Moduna geçmek için şimdi yeniden başlatılsın mı?</translation></message>
+    <message><source>Edit Category</source><translation>Kategoriyi Düzenle</translation></message>
+    <message><source>Type</source><translation>Tür</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 Ses Kanalı</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 Kanal Kategorisi</translation></message>
+    <message><source>Category Name</source><translation>Kategori Adı</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>örn. Oyun Ekibi / Duyurular</translation></message>
+    <message><source>Create Category</source><translation>Kategori Oluştur</translation></message>
+    <message><source>Please enter a category name.</source><translation>Lütfen bir kategori adı girin.</translation></message>
+    <message><source>Failed to create</source><translation>Oluşturulamadı</translation></message>
+    <message><source>Server Display Nickname</source><translation>Sunucu Görünen Takma Adı</translation></message>
+    <message><source>Server Nickname</source><translation>Sunucu Takma Adı</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>Bu sunucu için bir takma ad girin</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>Bu takma ad yalnızca bu sunucuda geçerlidir. Varsayılan profil takma adınıza dönmek için boş bırakıp kaydedin.</translation></message>
+    <message><source>Failed to save nickname</source><translation>Takma ad kaydedilemedi</translation></message>
+    <message><source>Delete "%1"</source><translation>"%1" Sil</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ %1 sunucusunu silmek istediğinizden emin misiniz? Mevcut tüm içerikler kalıcı olarak silinecek ve geri alınamayacaktır!</translation></message>
+    <message><source>Enter Server Name</source><translation>Sunucu Adını Girin</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>Silmeyi onaylamak için "%1" yazın</translation></message>
+    <message><source>Delete Server</source><translation>Sunucuyu Sil</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>Sunucu silinemedi. Sunucunun güncel olduğundan emin olup tekrar deneyin.</translation></message>
+    <message><source>Untitled Server</source><translation>Adsız Sunucu</translation></message>
+    <message><source>Private Server</source><translation>Özel Sunucu</translation></message>
+    <message><source>%1 Online</source><translation>%1 Çevrimiçi</translation></message>
+    <message><source>Text</source><translation>Metin</translation></message>
+    <message><source>Category</source><translation>Kategori</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>Sınır %1 · %2 kbps</translation></message>
+    <message><source>Unlimited</source><translation>Sınırsız</translation></message>
+    <message><source>Channel category group</source><translation>Kanal kategori grubu</translation></message>
+    <message><source>No channel topic yet</source><translation>Henüz kanal konusu yok</translation></message>
+    <message><source>Kick</source><translation>Çıkar</translation></message>
+    <message><source>Roles</source><translation>Roller</translation></message>
+    <message><source>Owner</source><translation>Sahip</translation></message>
+    <message><source>In Voice · %1</source><translation>Ses Kanalında · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>Çevrimiçi · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>Çevrimdışı · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>Roller ve İzinler</translation></message>
+    <message><source>Management</source><translation>Yönetim</translation></message>
+    <message><source>Channels</source><translation>Kanallar</translation></message>
+    <message><source>User Management</source><translation>Kullanıcı Yönetimi</translation></message>
+    <message><source>Members</source><translation>Üyeler</translation></message>
+    <message><source>Invites</source><translation>Davetler</translation></message>
+    <message><source>Personal Preferences</source><translation>Kişisel Tercihler</translation></message>
+    <message><source>Server Settings Navigation</source><translation>Sunucu Ayarları Gezinmesi</translation></message>
+    <message><source>Server Overview</source><translation>Sunucu Genel Bakış</translation></message>
+    <message><source>Server Basic Info</source><translation>Sunucu Temel Bilgileri</translation></message>
+    <message><source>Server Icon Text</source><translation>Sunucu Simge Metni</translation></message>
+    <message><source>1–2 characters</source><translation>1–2 karakter</translation></message>
+    <message><source>Server Icon</source><translation>Sunucu Simgesi</translation></message>
+    <message><source>Server Description</source><translation>Sunucu Açıklaması</translation></message>
+    <message><source>Briefly describe your server</source><translation>Sunucunuzu kısaca açıklayın</translation></message>
+    <message><source>Edit Server Info</source><translation>Sunucu Bilgilerini Düzenle</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>Sunucu Kartı Gradyan Rengi</translation></message>
+    <message><source>Card Color %1</source><translation>Kart Rengi %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>Sunucu Bölgesi ve Kimliği</translation></message>
+    <message><source>Server Region</source><translation>Sunucu Bölgesi</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>Güney Çin (Shenzhen)</translation></message>
+    <message><source>East China (Shanghai)</source><translation>Doğu Çin (Şanghay)</translation></message>
+    <message><source>North China (Beijing)</source><translation>Kuzey Çin (Pekin)</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>Güneybatı Çin (Chengdu)</translation></message>
+    <message><source>Hong Kong, China</source><translation>Hong Kong, Çin</translation></message>
+    <message><source>Singapore</source><translation>Singapur</translation></message>
+    <message><source>Server ID</source><translation>Sunucu Kimliği</translation></message>
+    <message><source>Copy ID</source><translation>Kimliği Kopyala</translation></message>
+    <message><source>+ Create Category</source><translation>+ Kategori Oluştur</translation></message>
+    <message><source>+ Create Channel</source><translation>+ Kanal Oluştur</translation></message>
+    <message><source>Channel Management List</source><translation>Kanal Yönetim Listesi</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>"%1" öğesini kalıcı olarak silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.</translation></message>
+    <message><source>Confirm Delete</source><translation>Silmeyi Onayla</translation></message>
+    <message><source>Search Server Members</source><translation>Sunucu Üyelerinde Ara</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>Ada veya kullanıcı kimliğine göre üye ara…</translation></message>
+    <message><source>Server Member Management List</source><translation>Sunucu Üye Yönetim Listesi</translation></message>
+    <message><source>Remove from Server</source><translation>Sunucudan Kaldır</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>"%1" üyesini bu sunucudan kaldırmak istediğinizden emin misiniz?</translation></message>
+    <message><source>Confirm Remove</source><translation>Kaldırmayı Onayla</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>Arkadaşlarınızın doğrudan katılması için aşağıdaki davet kodunu veya 8 haneli sunucu kimliğini paylaşın.</translation></message>
+    <message><source>Generate New Invite Code</source><translation>Yeni Davet Kodu Oluştur</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>Sunucu Rahatsız Etme</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>Sunucu Rahatsız Etme Süresi</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>Kanal listesinde sessize alınan kanalları gizle</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>Varsayılan takma adınızı kullanmak için boş bırakın</translation></message>
+    <message><source>Save Nickname</source><translation>Takma Adı Kaydet</translation></message>
+    <message><source>No description yet</source><translation>Henüz açıklama yok</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>Sunucu adı boş olamaz.</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>Sunucu bilgileri güncellenemedi. Sunucunun güncel olduğundan emin olun.</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>Kart rengi kaydedilemedi. Sunucunun güncel olduğundan emin olun.</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>Sunucu bölgesi kaydedilemedi. Sunucunun güncel olduğundan emin olun.</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

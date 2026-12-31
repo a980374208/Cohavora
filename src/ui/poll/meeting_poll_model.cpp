@@ -3,6 +3,7 @@
 
 #include "src/ui/poll/meeting_poll_model.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -28,6 +29,31 @@ QVariant MeetingPollModel::data(const QModelIndex &index, int role) const {
     switch (role) {
     case Qt::DisplayRole:
         return r.kind == PollRowKind::PollOption ? r.optionText : r.title;
+    case Qt::AccessibleTextRole:
+        if (r.kind == PollRowKind::HistorySectionHeader) {
+            const auto state = r.historyExpanded ? QCoreApplication::translate("MeetingUI", "Expanded")
+                                                 : QCoreApplication::translate("MeetingUI", "Collapsed");
+            return QCoreApplication::translate("MeetingUI", "History (%1)").arg(r.historyCount)
+                + QStringLiteral(" · ") + state;
+        }
+        if (r.kind == PollRowKind::PollFooter) {
+            const auto action = r.canSubmitVote
+                ? (r.isSubmitUpdate ? QCoreApplication::translate("MeetingUI", "Update Vote")
+                                    : QCoreApplication::translate("MeetingUI", "Submit Vote"))
+                : QCoreApplication::translate("MeetingUI", "More actions");
+            return r.title + QStringLiteral(" · ") + action;
+        }
+        if (r.kind == PollRowKind::PollOption) {
+            auto text = r.optionText;
+            if (r.isDraftSelected || (!r.canInteractOption && r.isMyOption))
+                text += QStringLiteral(" · ") + QCoreApplication::translate("MeetingUI", "Selected");
+            if (r.countsVisible)
+                text += QStringLiteral(" · %1 (%2%)").arg(r.optionCount).arg(QString::number(r.optionPercentage, 'f', 0));
+            else if (r.isMyOption)
+                text += QStringLiteral(" · ") + QCoreApplication::translate("MeetingUI", "Voted");
+            return text;
+        }
+        return r.title;
     case RowKindRole:
         return static_cast<int>(r.kind);
     case PollIdRole:
@@ -290,7 +316,7 @@ bool MeetingPollModel::toggleDraftOption(const QString &pollId, int optionIndex)
 }
 
 void MeetingPollModel::clearDraftSelection(const QString &pollId) {
-    if (_draftSelections.remove(pollId) > 0) {
+    if (_draftSelections.remove(pollId)) {
         reconcileRows(buildTargetRows());
     }
 }
@@ -482,6 +508,7 @@ std::vector<PollFlatRow> MeetingPollModel::buildTargetRows() const {
         footer.rowKey = QStringLiteral("F:") + poll.pollId;
         footer.kind = PollRowKind::PollFooter;
         footer.pollId = poll.pollId;
+        footer.title = poll.title;
         footer.status = poll.status;
         footer.anonymous = poll.anonymous;
         footer.countsVisible = poll.countsVisible;

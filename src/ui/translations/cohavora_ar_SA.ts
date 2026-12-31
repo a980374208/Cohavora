@@ -1137,6 +1137,46 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>دخول الضيف</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>جارٍ بدء جلسة الضيف...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>تعذر بدء جلسة الضيف. يرجى التحقق من اتصالك بالخادم.</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>يتطلب وضع الضيف دون اتصال عنوان URL لخادم LiveKit ورمز LiveKit مخصصًا، أو أعد الاتصال عند توفر خادم الأعمال.</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>المستخدم الحالي: %1 (ضيف دون اتصال برمز مباشر)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>خادم الأعمال غير متصل</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>تعذر الوصول إلى خادم الأعمال عند الدخول في وضع الضيف. أعد الاتصال من تبديل الحساب / تسجيل الدخول لبدء اجتماع سريع، أو استخدم الانضمام إلى اجتماع &gt; اتصال LiveKit متقدم باستخدام رمز.</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>لا يمكن لجلسات الضيف تغيير كلمة مرور الحساب.</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>يلزم وجود حساب</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>يمكن لجلسات الضيف الانضمام إلى الاجتماعات أو بدء اجتماع سريع. سجّل الدخول بحساب لجدولة الاجتماعات.</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>يتطلب سجل جدولة الاجتماعات تسجيل الدخول بحساب.</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ إعدادات الخادم ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Greeting: "%2"</source><translation>إرسال طلب جهة اتصال إلى %
     <message><source>Audio playback test failed unexpectedly.</source><translation>فشل اختبار تشغيل الصوت بشكل غير متوقع.</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>تعذّر بدء خيط اختبار مكبر الصوت.</translation></message>
     <message><source>Screen Sharing Display</source><translation>عرض مشاركة الشاشة</translation></message>
+    <message><source>Application Workspace Mode</source><translation>وضع مساحة عمل التطبيق</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>اختر بين الاجتماعات التقليدية المجدولة/الفورية وخوادم المجتمع الدائمة المزودة بقنوات صوتية فورية.</translation></message>
+    <message><source>Meeting Mode</source><translation>وضع الاجتماع</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>وضع الاجتماع التقليدي: الانضمام برقم الاجتماع والتقويم المجدول وغرفة الاجتماعات بملء الشاشة.</translation></message>
+    <message><source>Channel Mode</source><translation>وضع القنوات</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>وضع قنوات المجتمع: خوادم دائمة وقنوات صوتية فورية ودردشة نصية ومشاركة الشاشة.</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>تم تغيير وضع مساحة العمل إلى %1. أعد تشغيل Cohavora لتبديل النافذة الرئيسية.</translation></message>
+    <message><source>Restart Now</source><translation>إعادة التشغيل الآن</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>أعد تشغيل Cohavora الآن لتطبيق وضع مساحة العمل المحدد.</translation></message>
     <message><source>Display Mode</source><translation>وضع العرض</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>يقوم الوضع الذكي بتصغير نافذة الاجتماع فقط عند مشاركة الشاشة الموجودة عليها؛ وتحافظ المشاركة على شاشتين على بقاء النافذة الرئيسية مرئية.</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>ذكي (تصغير على الشاشة المشتركة)</translation></message>
@@ -8490,7 +8539,9 @@ Greeting: "%2"</source><translation>إرسال طلب جهة اتصال إلى %
     <message><source>Send to:</source><translation>إرسال إلى:</translation></message>
     <message><source>Everyone</source><translation>الجميع</translation></message>
     <message><source>Private: %1</source><translation>خاص: %1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>غادر مستلم الرسالة الخاصة الاجتماع. تم التبديل إلى الجميع.</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>مستلم الرسالة الخاصة غير متاح. اختر مستلمًا قبل الإرسال.</translation></message>
+    <message><source>Expanded</source><translation>موسّع</translation></message>
+    <message><source>Collapsed</source><translation>مطويّ</translation></message>
     <message><source>Export Chat History</source><translation>تصدير سجل الدردشة</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>ملفات Markdown (*.md);;جميع الملفات (*.*)</translation></message>
     <message><source>Export Failed</source><translation>فشل التصدير</translation></message>
@@ -9486,6 +9537,482 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>السماح بقراءة الجدول وجهات الاتصال في هذه الدردشة</translation></message>
     <message><source>In-Meeting</source><translation>أثناء الاجتماع</translation></message>
     <message><source>Hands raised</source><translation>الأيدي المرفوعة</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>الخادم غير موجود أو لم يعد متاحًا.</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>رمز الدعوة غير صالح أو منتهي الصلاحية.</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>ليس لديك صلاحية لتنفيذ هذا الإجراء في هذا الخادم.</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>القناة غير موجودة أو تم حذفها.</translation></message>
+    <message><source>This voice channel is full.</source><translation>هذه القناة الصوتية ممتلئة.</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>لا يقبل هذا المستخدم رسائل مباشرة منك.</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>لا يمكن لمالك الخادم مغادرة الخادم.</translation></message>
+    <message><source>Member Profile</source><translation>ملف العضو</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>مستوى صوت الاستقبال المحلي: %1%</translation></message>
+    <message><source>Direct Message</source><translation>رسالة مباشرة</translation></message>
+    <message><source>1v1 Voice</source><translation>صوت 1 لـ 1</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>بدء مكالمة صوتية 1 لـ 1</translation></message>
+    <message><source>1v1 Video</source><translation>فيديو 1 لـ 1</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>بدء مكالمة فيديو 1 لـ 1</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>هل أنت متأكد من مغادرة الخادم «%1»؟ ستحتاج إلى رمز دعوة للانضمام مجددًا.</translation></message>
+    <message><source>Leave Server</source><translation>مغادرة الخادم</translation></message>
+    <message><source>For 15 minutes</source><translation>لمدة 15 دقيقة</translation></message>
+    <message><source>For 1 hour</source><translation>لمدة ساعة واحدة</translation></message>
+    <message><source>For 8 hours</source><translation>لمدة 8 ساعات</translation></message>
+    <message><source>For 24 hours</source><translation>لمدة 24 ساعة</translation></message>
+    <message><source>Until I turn it off</source><translation>حتى أقوم بإيقافه</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>إيقاف وضع عدم الإزعاج</translation></message>
+    <message><source>Unpin Message</source><translation>إلغاء تثبيت الرسالة</translation></message>
+    <message><source>Pin Message</source><translation>تثبيت الرسالة</translation></message>
+    <message><source>Copy Message Text</source><translation>نسخ نص الرسالة</translation></message>
+    <message><source>Delete Message</source><translation>حذف الرسالة</translation></message>
+    <message><source>Invite People</source><translation>دعوة أشخاص</translation></message>
+    <message><source>Create New Channel</source><translation>إنشاء قناة جديدة</translation></message>
+    <message><source>Create New Category</source><translation>إنشاء فئة جديدة</translation></message>
+    <message><source>Notification Settings</source><translation>إعدادات الإشعارات</translation></message>
+    <message><source>Privacy Settings</source><translation>إعدادات الخصوصية</translation></message>
+    <message><source>My Server Nickname</source><translation>لقبي في الخادم</translation></message>
+    <message><source>Hide Muted Channels</source><translation>إخفاء القنوات المكتومة</translation></message>
+    <message><source>Mark as Read</source><translation>تحديد كمقروء</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>عدم الإزعاج (مُفعّل)</translation></message>
+    <message><source>Do Not Disturb</source><translation>عدم الإزعاج</translation></message>
+    <message><source>Collapse All Folders</source><translation>طي جميع المجلدات</translation></message>
+    <message><source>Expand All Folders</source><translation>توسيع جميع المجلدات</translation></message>
+    <message><source>Copy Server Name</source><translation>نسخ اسم الخادم</translation></message>
+    <message><source>Join Voice Channel</source><translation>الانضمام إلى القناة الصوتية</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>عدم إزعاج القناة (مُفعّل)</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>عدم إزعاج القناة</translation></message>
+    <message><source>Invite Friends</source><translation>دعوة الأصدقاء</translation></message>
+    <message><source>Follow Channel</source><translation>متابعة القناة</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>طي هذه القناة الصوتية</translation></message>
+    <message><source>Collapse All Categories</source><translation>طي جميع الفئات</translation></message>
+    <message><source>Locate My Channel</source><translation>الانتقال إلى قناتي</translation></message>
+    <message><source>Edit Channel</source><translation>تعديل القناة</translation></message>
+    <message><source>Copy Channel ID</source><translation>نسخ معرّف القناة</translation></message>
+    <message><source>Delete Channel</source><translation>حذف القناة</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>هل أنت متأكد من حذف القناة «%1» نهائيًا؟ لا يمكن التراجع عن هذا الإجراء.</translation></message>
+    <message><source>View Profile</source><translation>عرض الملف الشخصي</translation></message>
+    <message><source>@Mention %1</source><translation>الإشارة إلى @%1</translation></message>
+    <message><source>User Volume</source><translation>مستوى صوت المستخدم</translation></message>
+    <message><source>Local receive volume for %1</source><translation>مستوى صوت الاستقبال المحلي لـ %1</translation></message>
+    <message><source>Mute User Locally</source><translation>كتم المستخدم محليًا</translation></message>
+    <message><source>Manage Roles</source><translation>إدارة الأدوار</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>قطع الاتصال من القناة الصوتية</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>طبقة صوت المتحدثين داخل اللعبة من Cohavora</translation></message>
+    <message><source>Not in Voice</source><translation>غير متصل بالصوت</translation></message>
+    <message><source>Voice Channel</source><translation>قناة صوتية</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>صوت Cohavora خامل</translation></message>
+    <message><source>User Busy</source><translation>المستخدم مشغول</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>الطرف الآخر في مكالمة أو اجتماع حاليًا.</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>رفض الطرف الآخر دعوة المكالمة.</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>لم يرد الطرف الآخر في الوقت المناسب.</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>التبديل إلى القناة الصوتية</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>أنت حاليًا في مكالمة 1 لـ 1 أو دعوة مكالمة. هل تريد إنهاء المكالمة الحالية والانضمام إلى هذه القناة الصوتية؟</translation></message>
+    <message><source>End Call &amp; Join</source><translation>إنهاء المكالمة والانضمام</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>صندوق الوارد (%1 رسائل غير مقروءة أو طلبات صداقة)</translation></message>
+    <message><source>Inbox</source><translation>صندوق الوارد</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>الإعدادات (بانتظار إعادة التشغيل للتبديل إلى وضع الاجتماع)</translation></message>
+    <message><source>Screen Share</source><translation>مشاركة الشاشة</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>انقر نقرًا مزدوجًا للانضمام إلى قناة صوتية قبل بدء مشاركة الشاشة.</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>لم يتم العثور على شاشات أو نوافذ قابلة للمشاركة.</translation></message>
+    <message><source>Copy Account ID</source><translation>نسخ معرّف الحساب</translation></message>
+    <message><source>Profile...</source><translation>الملف الشخصي…</translation></message>
+    <message><source>Settings...</source><translation>الإعدادات…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>الشريط الجانبي لـ AI Copilot</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>تبديل الشريط الجانبي لـ AI Copilot</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>شريط التنقل للخوادم والرسائل المباشرة</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>الشريط الجانبي للقنوات ولوحة الصوت</translation></message>
+    <message><source>Channel Main Workspace</source><translation>مساحة العمل الرئيسية للقناة</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>التبديل إلى وضع الاجتماع</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>هل تريد مغادرة القناة الصوتية الحالية وإعادة التشغيل فورًا للتبديل إلى وضع الاجتماع؟</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>مغادرة وإعادة التشغيل</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>أنت متصل حاليًا بقناة صوتية. هل أنت متأكد من إغلاق %1؟</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>لم يتم إنشاء جلسة تسجيل الدخول. يرجى تسجيل الدخول مرة أخرى.</translation></message>
+    <message><source>Signed In on Another Device</source><translation>تم تسجيل الدخول على جهاز آخر</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>تم تسجيل الدخول إلى حسابك على جهاز آخر وتم تسجيل خروج هذا العميل.</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>تم تغيير كلمة مرور حسابك. يرجى تسجيل الدخول بكلمة المرور الجديدة.</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>تم إلغاء جلسة تسجيل الدخول على هذا الجهاز. يرجى تسجيل الدخول مرة أخرى.</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>تم تصغير Cohavora إلى علبة النظام وسيبقى متصلاً للقنوات الصوتية والإشعارات.</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [تم حذف هذه الرسالة]</translation></message>
+    <message><source>Today</source><translation>اليوم</translation></message>
+    <message><source>[This message was deleted]</source><translation>[تم حذف هذه الرسالة]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>دعوة قناة صوتية / مباشرة · انقر للانضمام</translation></message>
+    <message><source>Join Now</source><translation>انضم الآن</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>قائمة التفاعلات السريعة بالرموز التعبيرية</translation></message>
+    <message><source>Replying to %1: %2</source><translation>ردًا على %1: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>إدراج رمز تعبيري</translation></message>
+    <message><source>Chat Message Input</source><translation>حقل إدخال رسالة الدردشة</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>إرسال بطاقة دعوة القناة الصوتية الحالية</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>إرسال بطاقة دعوة صوتية</translation></message>
+    <message><source>Send Message</source><translation>إرسال رسالة</translation></message>
+    <message><source>Cancel Reply</source><translation>إلغاء الرد</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>صلاحيات أساسية للتصفح والمراسلة والدردشة الصوتية</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>صلاحيات إدارة الخادم الكاملة (القنوات، الأدوار، إدارة الصوت، التثبيت، الدعوات)</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>إدارة القنوات النصية وتثبيت الإعلانات وحذف الرسائل وإنشاء الدعوات</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>إدارة حدود/معدل بت القنوات الصوتية وفصل الأعضاء من الصوت</translation></message>
+    <message><source>Friend Request</source><translation>طلب صداقة</translation></message>
+    <message><source>Create Channel</source><translation>إنشاء قناة</translation></message>
+    <message><source>Channel Type</source><translation>نوع القناة</translation></message>
+    <message><source># Text Channel</source><translation># قناة نصية</translation></message>
+    <message><source>Channel Name</source><translation>اسم القناة</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>مثال: عام / صوت-الفريق</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>موضوع القناة (اختياري)</translation></message>
+    <message><source>Channel Topic</source><translation>موضوع القناة</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>حد المستخدمين (0 = غير محدود)</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>حد المستخدمين للقناة الصوتية</translation></message>
+    <message><source>Audio Bitrate</source><translation>معدل بت الصوت</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>معدل بت الصوت للقناة الصوتية</translation></message>
+    <message><source>Please enter a channel name.</source><translation>يرجى إدخال اسم للقناة.</translation></message>
+    <message><source>Failed to save changes</source><translation>تعذر حفظ التغييرات</translation></message>
+    <message><source>Failed to create channel</source><translation>تعذر إنشاء القناة</translation></message>
+    <message><source>Server</source><translation>الخادم</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>دعوة الأصدقاء إلى «%1»</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>دعوة الأصدقاء إلى «%1 · %2»</translation></message>
+    <message><source>Server Invite Code</source><translation>رمز دعوة الخادم</translation></message>
+    <message><source>Copy Invite Code</source><translation>نسخ رمز الدعوة</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>دعوة سريعة للأصدقاء عبر الرسائل المباشرة</translation></message>
+    <message><source>Invitable Friends List</source><translation>قائمة الأصدقاء القابلين للدعوة</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>دعاك للانضمام إلى الخادم «%1». رمز الدعوة: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>إعدادات الخادم · %1</translation></message>
+    <message><source>View Roles</source><translation>عرض الأدوار</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>كتم تنبيهات @everyone والبث العام</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>السماح بالرسائل المباشرة من أعضاء الخادم</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>قائمة أدوار الخادم وصلاحياته</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>اختر شاشة أو نافذة للمشاركة</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>التقاط شاشة عرض أو نافذة تطبيق:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>مصدر التقاط مشاركة الشاشة</translation></message>
+    <message><source>Display</source><translation>شاشة العرض</translation></message>
+    <message><source>Share Resolution</source><translation>دقة المشاركة</translation></message>
+    <message><source>Frame Rate</source><translation>معدل الإطارات</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>مشاركة صوت النظام/اللعبة أيضًا (يستثني صوت Cohavora تلقائيًا)</translation></message>
+    <message><source>System Audio Output Device</source><translation>جهاز إخراج صوت النظام</translation></message>
+    <message><source>System Default Output Device</source><translation>جهاز الإخراج الافتراضي للنظام</translation></message>
+    <message><source>Stop Current Share</source><translation>إيقاف المشاركة الحالية</translation></message>
+    <message><source>Start Screen Share</source><translation>بدء مشاركة الشاشة</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>قائمة إشعارات صندوق الوارد</translation></message>
+    <message><source>Sent you a friend request</source><translation>أرسل لك طلب صداقة</translation></message>
+    <message><source>Sent a new direct message</source><translation>أرسل رسالة مباشرة جديدة</translation></message>
+    <message><source>Inbox (%1)</source><translation>صندوق الوارد (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>كل شيء محدّث! لا توجد رسائل مباشرة غير مقروءة أو طلبات صداقة معلقة.</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>قائمة الرسائل المباشرة غير المقروءة وطلبات الصداقة المعلقة</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>تعيين اختصار اضغط للتحدث (PTT)</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>اضغط أي مفتاح في لوحة المفاتيح أو زر جانبي بالماوس (مثل V أو F4 أو ماوس 4):</translation></message>
+    <message><source>Save Hotkey</source><translation>حفظ الاختصار</translation></message>
+    <message><source>Mouse 4</source><translation>ماوس 4</translation></message>
+    <message><source>Mouse 5</source><translation>ماوس 5</translation></message>
+    <message><source>Mouse 3</source><translation>ماوس 3</translation></message>
+    <message><source>Speaking...</source><translation>يتحدث…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>اضغط للتحدث (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>النشاط الصوتي</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>امنح إذن مراقبة الإدخال في إعدادات النظام &gt; الخصوصية والأمان لتفعيل اضغط للتحدث العام.</translation></message>
+    <message><source>Connecting</source><translation>جارٍ الاتصال</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · استضافة ذاتية  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · استضافة ذاتية  خامل</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>تفاصيل جودة اتصال RTC المباشر</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>جودة اتصال RTC المباشر</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>القناة: %1
+زمن الذهاب والعودة (RTT): %2 مللي ثانية
+فقدان الإرسال: %3%   فقدان الاستقبال: %4%
+الترميز: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>خامل حاليًا (لا يوجد اتصال صوت/فيديو نشط).
+انقر نقرًا مزدوجًا على أي قناة صوتية للانضمام إلى عقدة LiveKit فورًا.</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>لوحة الصوت والأجهزة ثلاثية المستويات</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>عرض زمن وصول عقدة RTC وفقدان الحزم وتفاصيل الترميز</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>تفاصيل عقدة RTC وزمن الوصول</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>تبديل كتم الضوضاء بالذكاء الاصطناعي</translation></message>
+    <message><source>AI Noise Suppression</source><translation>كتم الضوضاء بالذكاء الاصطناعي</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>الطبقة الشفافة داخل اللعبة غير مدعومة على Wayland بعد</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>الطبقة الشفافة داخل اللعبة غير مدعومة في بيئة العرض هذه</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>تبديل طبقة المتحدثين داخل اللعبة (يدعم وضع النافذة وملء الشاشة بلا حدود)</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>تبديل طبقة المتحدثين داخل اللعبة</translation></message>
+    <message><source>Game Overlay Window</source><translation>نافذة طبقة اللعبة</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>مراقب الموارد وقياسات الصوت والفيديو</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>مراقب الموارد والقياسات</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>العودة إلى القناة الصوتية ومنصة مشاركة الشاشة</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>العودة إلى منصة القناة الصوتية النشطة</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>قطع الاتصال عن القناة الصوتية</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>تشغيل أو إيقاف الكاميرا</translation></message>
+    <message><source>Toggle Camera</source><translation>تبديل الكاميرا</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>بدء أو إيقاف التسجيل الصوتي المحلي</translation></message>
+    <message><source>Toggle Local Recording</source><translation>تبديل التسجيل المحلي</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>إعدادات مشاركة الشاشة وصوت التطبيقات</translation></message>
+    <message><source>Screen Share Settings</source><translation>إعدادات مشاركة الشاشة</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>انقر لتبديل النشاط الصوتي / اضغط للتحدث؛ انقر بزر الفأرة الأيمن لتغيير الاختصار</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>تبديل وضع إدخال الصوت</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>تغيير اختصار اضغط للتحدث</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>فتح إعدادات الصوت والأجهزة</translation></message>
+    <message><source>Audio Settings</source><translation>إعدادات الصوت</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>كتم / إلغاء كتم الميكروفون</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>تبديل كتم الميكروفون</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>كتم صوت السماعة (يكتم الميكروفون أيضًا)</translation></message>
+    <message><source>Toggle Deafen</source><translation>تبديل كتم السماعة</translation></message>
+    <message><source>Choose Server Template</source><translation>اختر قالب الخادم</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>الخادم هو مساحتك الدائمة حيث يمكنك أنت وأصدقاؤك الالتقاء في أي وقت للدردشة الصوتية ومشاركة الشاشة والمراسلة.</translation></message>
+    <message><source>Create from Scratch</source><translation>إنشاء من الصفر</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>أو اختر قالبًا جاهزًا</translation></message>
+    <message><source>Gaming with Friends</source><translation>اللعب مع الأصدقاء</translation></message>
+    <message><source>Clan / Guild</source><translation>عشيرة / فريق</translation></message>
+    <message><source>Grow a Community</source><translation>بناء مجتمع</translation></message>
+    <message><source>Fan Club</source><translation>نادي المعجبين</translation></message>
+    <message><source>Study Hub</source><translation>مركز الدراسة</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>هل لديك رمز دعوة أو معرّف خادم؟ انضم مباشرة ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>الانضمام إلى خادم حالي برمز الدعوة أو المعرّف</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>معاينة القنوات والأدوار لقالب الخادم المحدد</translation></message>
+    <message><source>Next</source><translation>التالي</translation></message>
+    <message><source>Choose This Server Template</source><translation>اختيار قالب الخادم هذا</translation></message>
+    <message><source>Server Name</source><translation>اسم الخادم</translation></message>
+    <message><source>Node Label (Optional)</source><translation>تسمية العقدة (اختياري)</translation></message>
+    <message><source>Self-Hosted Node</source><translation>عقدة ذاتية الاستضافة</translation></message>
+    <message><source>Server Node Label</source><translation>تسمية عقدة الخادم</translation></message>
+    <message><source>← Back to Templates</source><translation>← العودة إلى القوالب</translation></message>
+    <message><source>Back to Templates</source><translation>العودة إلى القوالب</translation></message>
+    <message><source>Create Now</source><translation>إنشاء الآن</translation></message>
+    <message><source>Create Server Now</source><translation>إنشاء الخادم الآن</translation></message>
+    <message><source>Join Existing Server</source><translation>الانضمام إلى خادم حالي</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>أدخل رمز دعوة الخادم أو معرّف الخادم الذي شاركه صديقك:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>رمز الدعوة أو معرّف الخادم</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>مثال: INV-893201 أو معرّف الخادم</translation></message>
+    <message><source>Join Server</source><translation>الانضمام إلى الخادم</translation></message>
+    <message><source>Confirm Join Server</source><translation>تأكيد الانضمام إلى الخادم</translation></message>
+    <message><source>Template Channels</source><translation>قنوات القالب</translation></message>
+    <message><source>Template Roles</source><translation>أدوار القالب</translation></message>
+    <message><source>Customize Your Server</source><translation>خصص خادمك</translation></message>
+    <message><source>Create Server from "%1"</source><translation>إنشاء خادم من «%1»</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>يتم تهيئة %1 قناة نصية و%2 قناة صوتية مع جميع صلاحيات الأدوار.</translation></message>
+    <message><source>%1 Server</source><translation>خادم %1</translation></message>
+    <message><source>%1's %2</source><translation>%2 الخاص بـ %1</translation></message>
+    <message><source>Please enter a server name.</source><translation>يرجى إدخال اسم للخادم.</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>تعذر إنشاء الخادم. يرجى المحاولة لاحقًا.</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>يرجى إدخال رمز دعوة أو معرّف خادم.</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>رمز الدعوة غير صالح أو منتهي الصلاحية.</translation></message>
+    <message><source>All</source><translation>الكل</translation></message>
+    <message><source>Close Friends</source><translation>أصدقاء مقربون</translation></message>
+    <message><source>Official</source><translation>رسمي</translation></message>
+    <message><source>Click to start direct message</source><translation>انقر لبدء رسالة مباشرة</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>الشريط الجانبي لتصفية الأصدقاء والرسائل المباشرة</translation></message>
+    <message><source>Friends</source><translation>الأصدقاء</translation></message>
+    <message><source>Add Friend</source><translation>إضافة صديق</translation></message>
+    <message><source>Direct Messages</source><translation>الرسائل المباشرة</translation></message>
+    <message><source>Start New Direct Message</source><translation>بدء رسالة مباشرة جديدة</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>المبدّل السريع (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>قائمة تصفية فئات الأصدقاء</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>قائمة محادثات الرسائل المباشرة</translation></message>
+    <message><source>Message</source><translation>رسالة</translation></message>
+    <message><source>Voice</source><translation>صوت</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>تم حظر جميع الرسائل المباشرة وطلبات المكالمات من هذا المستخدم</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>إرسال دعوة قناة صوتية</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>انضم إلى قناة صوتية في خادم أولاً لإرسال بطاقة دعوة صوتية.</translation></message>
+    <message><source>Online Friends (%1)</source><translation>الأصدقاء المتصلون (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>الأصدقاء المقربون (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>جميع الأصدقاء (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>طلبات الصداقة (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>المحظورون (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>معرّف حسابك: %1#%2 (يمكن للأصدقاء إدخال حسابك أو معرّف المستخدم لإضافتك)</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>مراسلة %1 — اضغط Enter للإرسال…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>دعوة إلى القناة الصوتية النشطة</translation></message>
+    <message><source>Remove Close Friend</source><translation>إزالة من الأصدقاء المقربين</translation></message>
+    <message><source>Mark as Close Friend</source><translation>تحديد كصديق مقرب</translation></message>
+    <message><source>Block User</source><translation>حظر المستخدم</translation></message>
+    <message><source>Remove Friend</source><translation>إزالة الصديق</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>هل أنت متأكد من إزالة الصديق «%1»؟</translation></message>
+    <message><source>Remove</source><translation>إزالة</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>دعوة إلى قناة صوتية</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>لست متصلًا بأي قناة صوتية حاليًا. انقر نقرًا مزدوجًا للانضمام إلى قناة صوتية قبل دعوة الأصدقاء.</translation></message>
+    <message><source>Searching for user...</source><translation>جارٍ البحث عن المستخدم…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>لم يتم العثور على مستخدم مطابق. يرجى التحقق من الحساب أو معرّف المستخدم.</translation></message>
+    <message><source>Failed to send friend request.</source><translation>فشل إرسال طلب الصداقة.</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>أصبحت الآن صديقًا مع «%1»!</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>تم إرسال طلب صداقة إلى «%1».</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>مساحة عمل الأصدقاء والرسائل المباشرة</translation></message>
+    <message><source>Search friends by name or account...</source><translation>ابحث عن الأصدقاء بالاسم أو الحساب…</translation></message>
+    <message><source>Search Friends</source><translation>بحث عن الأصدقاء</translation></message>
+    <message><source>Friends Directory List</source><translation>دليل الأصدقاء</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>أدخل الحساب أو معرّف المستخدم (مثال: 10001)</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>أدخل حساب الصديق أو معرّف المستخدم</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>رسالة تحية للتحقق (اختياري)</translation></message>
+    <message><source>Friend Request Greeting</source><translation>تحية طلب الصداقة</translation></message>
+    <message><source>Send Friend Request</source><translation>إرسال طلب صداقة</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>قائمة طلبات الصداقة المعلقة</translation></message>
+    <message><source>Blocked Users List</source><translation>قائمة المستخدمين المحظورين</translation></message>
+    <message><source> Voice Call</source><translation> مكالمة صوتية</translation></message>
+    <message><source> Video Call</source><translation> مكالمة فيديو</translation></message>
+    <message><source>Direct Message History</source><translation>سجل الرسائل المباشرة</translation></message>
+    <message><source>No new messages</source><translation>لا توجد رسائل جديدة</translation></message>
+    <message><source>LIVE</source><translation>مباشر</translation></message>
+    <message><source>Muted Locally</source><translation>مكتوم محليًا</translation></message>
+    <message><source>ID Copied</source><translation>تم نسخ المعرّف</translation></message>
+    <message><source>No Server Selected</source><translation>لم يتم تحديد خادم</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>الشريط الجانبي لشجرة قنوات الخادم</translation></message>
+    <message><source>Server Menu</source><translation>قائمة الخادم</translation></message>
+    <message><source>Click to copy server ID</source><translation>انقر لنسخ معرّف الخادم</translation></message>
+    <message><source>Copy Server ID</source><translation>نسخ معرّف الخادم</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>شجرة القنوات النصية والصوتية</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · انقر لتوسيع/طي الأعضاء · انقر نقرًا مزدوجًا للانضمام بالصوت</translation></message>
+    <message><source>Text Channels</source><translation>القنوات النصية</translation></message>
+    <message><source>Voice Channels</source><translation>القنوات الصوتية</translation></message>
+    <message><source>Online - %1</source><translation>متصل - %1</translation></message>
+    <message><source>Offline - %1</source><translation>غير متصل - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>في قناة صوتية</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>قائمة أعضاء الخادم المتصلين وغير المتصلين</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> دعوة أصدقاء / تشكيل فريق  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>دعوة الأصدقاء للانضمام إلى الخادم</translation></message>
+    <message><source>Server Members List</source><translation>قائمة أعضاء الخادم</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>الرسائل المباشرة والأصدقاء</translation></message>
+    <message><source>Create or Join Server</source><translation>إنشاء خادم أو الانضمام إليه</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1 (عدم الإزعاج)</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · انقر لتبديل حالة الاتصال وقائمة الحساب</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>شريط التنقل للأصدقاء والخوادم</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>مدخل الأصدقاء وقائمة الخوادم المنضم إليها</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>حالة المستخدم الحالية وقائمة الحساب</translation></message>
+    <message><source>Friend</source><translation>صديق</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · قناة صوتية</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>ابحث عن أصدقاء أو رسائل مباشرة أو قنوات نصية أو صوتية أو خوادم</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>اكتب للبحث عن أصدقاء أو رسائل مباشرة أو قنوات أو خوادم…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>نتائج بحث المبدّل السريع</translation></message>
+    <message><source>Text Channel</source><translation>قناة نصية</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>مراسلة #%1 — Enter للإرسال (Shift+Enter لسطر جديد)…</translation></message>
+    <message><source>%1 results</source><translation>%1 نتائج</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>قائمة الرسائل المثبتة في القناة</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 الرسائل المثبتة</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>قائمة الرسائل المثبتة بالقناة</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>الرسائل المثبتة (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>مساحة عمل القناة النصية</translation></message>
+    <message><source> Invite</source><translation> دعوة</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>دعوة الأصدقاء إلى القناة</translation></message>
+    <message><source>Search messages in this channel...</source><translation>ابحث عن رسائل في هذه القناة…</translation></message>
+    <message><source>Search Channel Messages</source><translation>البحث في رسائل القناة</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>إغلاق شريط بحث القناة</translation></message>
+    <message><source>Text Channel Messages</source><translation>رسائل القناة النصية</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>الإعدادات السريعة لعدم إزعاج القناة</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>قائمة عدم إزعاج القناة</translation></message>
+    <message><source>View Pinned Messages</source><translation>عرض الرسائل المثبتة</translation></message>
+    <message><source>Pinned Messages</source><translation>الرسائل المثبتة</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>إظهار أو إخفاء قائمة الأعضاء</translation></message>
+    <message><source>Toggle Member Roster</source><translation>تبديل قائمة الأعضاء</translation></message>
+    <message><source>Toggle Channel Search</source><translation>تبديل البحث في القناة</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>البطاقات المزدوجة لمنصة الصوت النقي</translation></message>
+    <message><source>Waiting for Members</source><translation>بانتظار الأعضاء</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>ادعُ أصدقاءك للانضمام أو شارك شاشتك بجودة HD</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # العودة إلى القناة النصية</translation></message>
+    <message><source>HD Share</source><translation>مشاركة HD</translation></message>
+    <message><source>Camera Video</source><translation>فيديو الكاميرا</translation></message>
+    <message><source>Original · High FPS</source><translation>أصلي · إطارات عالية</translation></message>
+    <message><source>HD Video</source><translation>فيديو HD</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 جميع الأعضاء (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>دردشة القناة الصوتية</translation></message>
+    <message><source>Message this voice channel...</source><translation>أرسل رسالة إلى هذه القناة الصوتية…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>مساحة عمل القناة الصوتية ومنصة مشاركة الشاشة</translation></message>
+    <message><source>Free Mode</source><translation>الوضع الحر</translation></message>
+    <message><source>Share Focus</source><translation>التركيز على المشاركة</translation></message>
+    <message><source>Share Focus Mode</source><translation>وضع التركيز على المشاركة</translation></message>
+    <message><source>Grid View Mode</source><translation>وضع الشبكة</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>بدء أو إيقاف مشاركة الشاشة</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>زر مشاركة الشاشة السريع</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>إظهار أو إخفاء الدردشة النصية للقناة الصوتية</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>تبديل دردشة القناة الصوتية</translation></message>
+    <message><source>App Audio</source><translation>صوت التطبيق</translation></message>
+    <message><source>Stream Receive Volume</source><translation>مستوى صوت استقبال البث</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>بطاقات أعضاء منصة الصوت</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>درج جميع أعضاء القناة الصوتية</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>العودة إلى آخر قناة نصية تمت مشاهدتها (مع بقاء الاتصال الصوتي)</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>العودة إلى آخر قناة نصية</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>تبديل درج جميع الأعضاء النشطين بالصوت</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>طي دردشة القناة الصوتية</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>إغلاق دردشة القناة الصوتية</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>دردشة فورية مخصصة لهذه القناة الصوتية — شارك الروابط دون مقاطعة الصوت.</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>رسائل دردشة القناة الصوتية</translation></message>
+    <message><source>Mouse Button</source><translation>زر الماوس</translation></message>
+    <message><source>Push to Talk</source><translation>اضغط للتحدث</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>الإعدادات (بانتظار إعادة التشغيل للتبديل إلى وضع القنوات)</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>التبديل إلى وضع القنوات</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>هل تريد مغادرة الاجتماع الحالي وإعادة التشغيل فورًا للتبديل إلى وضع القنوات؟</translation></message>
+    <message><source>Edit Category</source><translation>تعديل الفئة</translation></message>
+    <message><source>Type</source><translation>النوع</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 قناة صوتية</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 فئة قناة</translation></message>
+    <message><source>Category Name</source><translation>اسم الفئة</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>مثال: فريق الألعاب / الإعلانات</translation></message>
+    <message><source>Create Category</source><translation>إنشاء فئة</translation></message>
+    <message><source>Please enter a category name.</source><translation>يرجى إدخال اسم الفئة.</translation></message>
+    <message><source>Failed to create</source><translation>فشل الإنشاء</translation></message>
+    <message><source>Server Display Nickname</source><translation>اللقب المعروض في الخادم</translation></message>
+    <message><source>Server Nickname</source><translation>لقب الخادم</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>أدخل لقبًا لهذا الخادم</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>يسري هذا اللقب في هذا الخادم فقط. اتركه فارغًا واحفظ لاستعادة لقب ملفك الشخصي الافتراضي.</translation></message>
+    <message><source>Failed to save nickname</source><translation>تعذر حفظ اللقب</translation></message>
+    <message><source>Delete "%1"</source><translation>حذف «%1»</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ هل أنت متأكد من حذف %1؟ سيتم فقدان جميع المحتويات نهائيًا ولا يمكن التراجع عن ذلك!</translation></message>
+    <message><source>Enter Server Name</source><translation>أدخل اسم الخادم</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>اكتب «%1» لتأكيد الحذف</translation></message>
+    <message><source>Delete Server</source><translation>حذف الخادم</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>تعذر حذف الخادم. تأكد من أن الخادم محدّث وحاول مرة أخرى.</translation></message>
+    <message><source>Untitled Server</source><translation>خادم بلا عنوان</translation></message>
+    <message><source>Private Server</source><translation>خادم خاص</translation></message>
+    <message><source>%1 Online</source><translation>%1 متصل</translation></message>
+    <message><source>Text</source><translation>نص</translation></message>
+    <message><source>Category</source><translation>فئة</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>الحد %1 · %2 كيلوبت/ث</translation></message>
+    <message><source>Unlimited</source><translation>غير محدود</translation></message>
+    <message><source>Channel category group</source><translation>مجموعة فئة القناة</translation></message>
+    <message><source>No channel topic yet</source><translation>لا يوجد موضوع للقناة بعد</translation></message>
+    <message><source>Kick</source><translation>طرد</translation></message>
+    <message><source>Roles</source><translation>الأدوار</translation></message>
+    <message><source>Owner</source><translation>المالك</translation></message>
+    <message><source>In Voice · %1</source><translation>في الصوت · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>متصل · المعرّف: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>غير متصل · المعرّف: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>الأدوار والصلاحيات</translation></message>
+    <message><source>Management</source><translation>الإدارة</translation></message>
+    <message><source>Channels</source><translation>القنوات</translation></message>
+    <message><source>User Management</source><translation>إدارة المستخدمين</translation></message>
+    <message><source>Members</source><translation>الأعضاء</translation></message>
+    <message><source>Invites</source><translation>الدعوات</translation></message>
+    <message><source>Personal Preferences</source><translation>التفضيلات الشخصية</translation></message>
+    <message><source>Server Settings Navigation</source><translation>التنقل في إعدادات الخادم</translation></message>
+    <message><source>Server Overview</source><translation>نظرة عامة على الخادم</translation></message>
+    <message><source>Server Basic Info</source><translation>المعلومات الأساسية للخادم</translation></message>
+    <message><source>Server Icon Text</source><translation>نص أيقونة الخادم</translation></message>
+    <message><source>1–2 characters</source><translation>حرف إلى حرفين</translation></message>
+    <message><source>Server Icon</source><translation>أيقونة الخادم</translation></message>
+    <message><source>Server Description</source><translation>وصف الخادم</translation></message>
+    <message><source>Briefly describe your server</source><translation>صف خادمك بإيجاز</translation></message>
+    <message><source>Edit Server Info</source><translation>تعديل معلومات الخادم</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>تدرج لون بطاقة الخادم</translation></message>
+    <message><source>Card Color %1</source><translation>لون البطاقة %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>منطقة الخادم ومعرّفه</translation></message>
+    <message><source>Server Region</source><translation>منطقة الخادم</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>جنوب الصين (شينزين)</translation></message>
+    <message><source>East China (Shanghai)</source><translation>شرق الصين (شنغهاي)</translation></message>
+    <message><source>North China (Beijing)</source><translation>شمال الصين (بكين)</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>جنوب غرب الصين (تشنغدو)</translation></message>
+    <message><source>Hong Kong, China</source><translation>هونغ كونغ، الصين</translation></message>
+    <message><source>Singapore</source><translation>سنغافورة</translation></message>
+    <message><source>Server ID</source><translation>معرّف الخادم</translation></message>
+    <message><source>Copy ID</source><translation>نسخ المعرّف</translation></message>
+    <message><source>+ Create Category</source><translation>+ إنشاء فئة</translation></message>
+    <message><source>+ Create Channel</source><translation>+ إنشاء قناة</translation></message>
+    <message><source>Channel Management List</source><translation>قائمة إدارة القنوات</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>هل أنت متأكد من حذف «%1» نهائيًا؟ لا يمكن التراجع عن هذا الإجراء.</translation></message>
+    <message><source>Confirm Delete</source><translation>تأكيد الحذف</translation></message>
+    <message><source>Search Server Members</source><translation>البحث في أعضاء الخادم</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>ابحث عن الأعضاء بالاسم أو معرّف المستخدم…</translation></message>
+    <message><source>Server Member Management List</source><translation>قائمة إدارة أعضاء الخادم</translation></message>
+    <message><source>Remove from Server</source><translation>إزالة من الخادم</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>هل أنت متأكد من إزالة «%1» من هذا الخادم؟</translation></message>
+    <message><source>Confirm Remove</source><translation>تأكيد الإزالة</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>شارك رمز الدعوة أدناه أو معرّف الخادم المكوّن من 8 أرقام ليتمكن أصدقاؤك من الانضمام مباشرة.</translation></message>
+    <message><source>Generate New Invite Code</source><translation>إنشاء رمز دعوة جديد</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>عدم الإزعاج للخادم</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>مدة عدم الإزعاج للخادم</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>إخفاء القنوات المكتومة في قائمة القنوات</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>اتركه فارغًا لاستخدام لقبك الافتراضي</translation></message>
+    <message><source>Save Nickname</source><translation>حفظ اللقب</translation></message>
+    <message><source>No description yet</source><translation>لا يوجد وصف بعد</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>لا يمكن أن يكون اسم الخادم فارغًا.</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>تعذر تحديث معلومات الخادم. تأكد من أن الخادم محدّث.</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>تعذر حفظ لون البطاقة. تأكد من أن الخادم محدّث.</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>تعذر حفظ منطقة الخادم. تأكد من أن الخادم محدّث.</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

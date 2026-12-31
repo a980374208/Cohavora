@@ -23,6 +23,7 @@
 #include <QtCore/QItemSelectionModel>
 #include <QtCore/QMimeData>
 #include <QtCore/QPointer>
+#include <QtCore/qscopeguard.h>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
@@ -42,6 +43,7 @@
 #include <QtGui/QPainterPath>
 #include <QtGui/QShowEvent>
 #include <QtGui/QTextCursor>
+#include <QtGui/QTextDocument>
 #include <QtCore/qglobal.h>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QtGui/QActionGroup>
@@ -749,6 +751,7 @@ CopilotSidebarWidget::CopilotSidebarWidget(AgentCoordinator *coordinator, QWidge
 		{},
 		this);
 	_dictationAutoSendTimer = new QTimer(this);
+	_dictationAutoSendTimer->setObjectName(QStringLiteral("CopilotDictationAutoSendTimer"));
 	_dictationAutoSendTimer->setSingleShot(true);
 	connect(_dictationAutoSendTimer, &QTimer::timeout, this, [this] {
 		if (!_speechService || !_speechService->isDictationActive()) {
@@ -2486,9 +2489,13 @@ void CopilotSidebarWidget::scrollToBottomIfFollowing(bool force) {
 }
 
 void CopilotSidebarWidget::onSendOrStopClicked() {
-	if (!_coordinator) {
+	if (!_coordinator || _submittingDraft) {
 		return;
 	}
+	const QPointer<CopilotSidebarWidget> self(this);
+	_submittingDraft = true;
+	const auto reset = qScopeGuard([self] { if (self) self->_submittingDraft = false; });
+	if (_dictationAutoSendTimer) _dictationAutoSendTimer->stop();
 	if (_coordinator->isStreaming()) {
 		_coordinator->stopActiveRequest();
 		return;
@@ -2516,31 +2523,50 @@ void CopilotSidebarWidget::onSendOrStopClicked() {
 		}
 	}
 
-	if (_historyVisible) {
-		setHistoryViewVisible(false);
-	}
 	const QVector<AgentImageAttachment> imagesToSend = _pendingImages;
 	const QVector<AgentContextChip> chipsToSend = _pendingContextChips;
 	const QString editingId = _editingMessageId;
-	_lastAttachmentError.clear();
+	const auto coordinator = _coordinator;
+	const auto sessionId = coordinator->activeSessionId();
+	const int revision = _inputEdit->document()->revision();
+	// Direct publication can replace the conversation or start a new draft.
+	const auto sameDraft = [&] {
+		return self && coordinator && coordinator == _coordinator && coordinator->activeSessionId() == sessionId &&
+			_editingMessageId == editingId && _inputEdit->document()->revision() == revision &&
+			_pendingImages == imagesToSend && _pendingContextChips == chipsToSend;
+	};
+	if (_historyVisible) setHistoryViewVisible(false);
+	if (!sameDraft()) return;
 	clearRequestError();
-	hideCompletionPopup();
-	cancelEditingMessage();
-	if (_dictationAutoSendTimer) {
-		_dictationAutoSendTimer->stop();
+	if (!sameDraft() || coordinator->isStreaming()) return;
+	const auto acceptedId = coordinator->submitUserMessage(prompt, imagesToSend, chipsToSend, editingId);
+	if (!sameDraft()) return;
+	if (acceptedId.isEmpty() || (!editingId.isEmpty() && acceptedId != editingId)) {
+		if (_errorBanner && _errorBanner->isHidden()) {
+			showRequestError(QCoreApplication::translate(
+				"MeetingUI", "Message not sent. Your draft has been kept."));
+		}
+		return;
 	}
+	hideCompletionPopup();
+	if (!sameDraft()) return;
+	// Retire only the accepted draft before clear() publishes textChanged.
+	// A direct slot can populate a new draft, including images and chips.
+	_editingMessageId.clear();
+	_pendingImages.clear();
+	_pendingThumbnails.clear();
+	_pendingContextChips.clear();
+	_lastAttachmentError.clear();
+	_dictationTracker.beginSession(0);
 	_applyingDictationEdit = true;
 	_inputEdit->clear();
-	static_cast<MeetingUI::ImePlaceholderPlainTextEdit *>(_inputEdit)->syncPlaceholderForPreedit();
+	if (!self) return;
 	_applyingDictationEdit = false;
-	_dictationTracker.beginSession(0);
-	clearPendingImages();
-	clearPendingContextChips();
-	if (!editingId.isEmpty()) {
-		_coordinator->editAndResendUserMessage(editingId, prompt, &chipsToSend);
-	} else {
-		_coordinator->sendUserMessage(prompt, imagesToSend, chipsToSend);
-	}
+	static_cast<MeetingUI::ImePlaceholderPlainTextEdit *>(_inputEdit)->syncPlaceholderForPreedit();
+	if (self && _editingBanner) _editingBanner->setVisible(!_editingMessageId.isEmpty());
+	if (self) rebuildAttachmentPreviewStrip();
+	if (self) rebuildContextChipsStrip();
+	if (self) syncActionButton();
 }
 
 void CopilotSidebarWidget::onClearClicked() {
@@ -2574,8 +2600,12 @@ void CopilotSidebarWidget::onAttachImageClicked() {
 	Theme::styleChoiceControls(*dlg, tone);
 	QPointer<CopilotSidebarWidget> self(this);
 	QPointer<QFileDialog> dlgGuard(dlg);
-	connect(dlg, &QDialog::finished, this, [self, dlgGuard](int result) {
-		if (!self || !self->_coordinator || !self->_coordinator->isConfigured() ||
+	const auto coordinator = _coordinator;
+	const auto sessionId = coordinator->activeSessionId();
+	const auto editingId = _editingMessageId;
+	connect(dlg, &QDialog::finished, this, [self, dlgGuard, coordinator, sessionId, editingId](int result) {
+		if (!self || !coordinator || self->_coordinator != coordinator || !coordinator->isConfigured() ||
+			coordinator->activeSessionId() != sessionId || self->_editingMessageId != editingId ||
 			!dlgGuard || result != QDialog::Accepted) {
 			return;
 		}
@@ -2709,14 +2739,6 @@ void CopilotSidebarWidget::removePendingImageAt(int index) {
 		_pendingThumbnails.removeAt(index);
 	}
 	syncHeaderAndState();
-	syncActionButton();
-}
-
-void CopilotSidebarWidget::clearPendingImages() {
-	_pendingImages.clear();
-	_pendingThumbnails.clear();
-	_lastAttachmentError.clear();
-	rebuildAttachmentPreviewStrip();
 	syncActionButton();
 }
 
@@ -3941,13 +3963,23 @@ void CopilotSidebarWidget::onExportConversationClicked() {
 	MeetingUI::prepareSharePopup(*dlg, excludeCapture);
 }
 
-void CopilotSidebarWidget::beginEditingMessage(
-		const QString &messageId,
-		const QString &content,
-		const QVector<AgentContextChip> &chips) {
+void CopilotSidebarWidget::beginEditingMessage(const QString &messageId) {
 	if (!_coordinator || _coordinator->isStreaming() || messageId.isEmpty()) {
 		return;
 	}
+	const auto &messages = _coordinator->messages();
+	const auto target = std::find_if(messages.cbegin(), messages.cend(), [&](const auto &message) {
+		return message.id == messageId && message.role == AgentChatMessage::Role::User;
+	});
+	if (target == messages.cend()) return;
+	if (!_pendingImages.isEmpty() || !_pendingContextChips.isEmpty() ||
+			(_inputEdit && !_inputEdit->toPlainText().isEmpty())) {
+		showRequestError(QCoreApplication::translate("MeetingUI",
+			"Send or clear the current draft before editing another message."));
+		return;
+	}
+	const auto content = target->content;
+	const auto chips = target->contextChips;
 	if (_historyVisible) {
 		setHistoryViewVisible(false);
 	}
@@ -3955,7 +3987,6 @@ void CopilotSidebarWidget::beginEditingMessage(
 	if (_editingBanner) {
 		_editingBanner->show();
 	}
-	clearPendingImages();
 	_pendingContextChips = chips;
 	rebuildContextChipsStrip();
 	if (_inputEdit) {
@@ -4233,6 +4264,10 @@ bool CopilotSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
 
 	if (watched == _inputEdit && event->type() == QEvent::KeyPress) {
 		const auto *keyEvent = static_cast<QKeyEvent *>(event);
+		if (keyEvent->isAutoRepeat() && !(keyEvent->modifiers() & Qt::ShiftModifier) &&
+				(keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter)) {
+			return true;
+		}
 		if (_completionPopup && _completionPopup->isVisible() && _completionList && _completionModel) {
 			const int rowCount = _completionModel->rowCount();
 			const int curRow = _completionList->currentIndex().isValid()

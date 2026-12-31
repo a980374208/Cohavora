@@ -99,6 +99,9 @@ void CameraPreviewWidget::startPreview(
 
 	_meetingSource.reset();
 	if (_effectController && !_effectPipeline) setVideoEffectController(_effectController);
+	// A hot switch reuses VideoSource. Retire the previous preview's pending
+	// conversions before accepting frames during the new probe.
+	_input.Detach();
 	_input.Attach(_source);
 	livekit::CameraCaptureConfig config;
 	config.device_path = deviceId.toStdString();
@@ -111,7 +114,6 @@ void CameraPreviewWidget::startPreview(
 	_renderTimer.stop();
 	_firstFrameWait.invalidate();
 	_frame = {};
-	_input.TakeLatest();
 	setStatus(QCoreApplication::translate("MeetingUI", "Starting camera preview..."), false);
 
 	if (!_camera->IsRunning()) {
@@ -131,7 +133,7 @@ void CameraPreviewWidget::startPreview(
 			QMetaObject::invokeMethod(qApp, [guard, generation, success, error] {
 				if (!guard || guard->_previewGeneration != generation) return;
 				if (success) {
-					guard->_input.TakeLatest();
+					guard->_input.CommitLatestCapture();
 					guard->_firstFrameWait.start();
 					guard->_renderTimer.start();
 				} else {

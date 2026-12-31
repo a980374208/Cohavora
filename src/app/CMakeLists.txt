@@ -74,6 +74,41 @@ add_library(cohavora_app_shell OBJECT
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_detail_dialog.h
     ${PROJECT_SOURCE_DIR}/src/ui/schedule_widget.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/schedule_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/main_shell_window.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_context_menus.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_context_menus.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_game_overlay_window.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_game_overlay_window.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_main_window.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_main_window.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_message_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_message_view.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_modals.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_modals.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_ui_palette.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_ui_palette.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_voice_console_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/channel_voice_console_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/create_guild_wizard_dialog.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/create_guild_wizard_dialog.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/friends_sidebar_panel.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/friends_sidebar_panel.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/friends_workspace_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/friends_workspace_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_channel_sidebar_panel.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_channel_sidebar_panel.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_channel_tree_model.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_channel_tree_model.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_member_roster_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_member_roster_view.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_rail_view.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/guild_rail_view.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/quick_switcher_dialog.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/quick_switcher_dialog.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/text_channel_workspace_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/text_channel_workspace_widget.h
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/voice_stage_workspace_widget.cpp
+    ${PROJECT_SOURCE_DIR}/src/ui/channel/voice_stage_workspace_widget.h
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_main_window.cpp
     ${PROJECT_SOURCE_DIR}/src/ui/meeting_main_window.h
     ${PROJECT_SOURCE_DIR}/src/ui/detail/settings_ui_helpers.h
@@ -143,6 +178,12 @@ if(WIN32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(TARGET ${COHAVORA_QT_NS}::WaylandClient)
         target_link_libraries(cohavora_app_shell PRIVATE ${COHAVORA_QT_NS}::WaylandClient)
+    endif()
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(cohavora_app_shell PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    if(COHAVORA_QT_NS STREQUAL "Qt5" AND TARGET Qt5::GuiPrivate)
+        target_link_libraries(cohavora_app_shell PRIVATE Qt5::GuiPrivate)
     endif()
 endif()
 target_compile_definitions(cohavora_app_shell PRIVATE

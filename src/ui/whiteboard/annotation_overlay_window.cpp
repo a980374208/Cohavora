@@ -426,6 +426,7 @@ void AnnotationOverlayWindow::setDesktopMode(bool desktopMode) {
 }
 
 void AnnotationOverlayWindow::setInteractionEnabled(bool enabled) {
+    if (invalidated_ && enabled) return;
     if (interactionEnabled_ == enabled) return;
     interactionEnabled_ = enabled;
     setDesktopMode(!enabled || desktopMode_);

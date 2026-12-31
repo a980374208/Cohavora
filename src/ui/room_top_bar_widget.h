@@ -90,6 +90,8 @@ protected:
 private:
 	void paintChrome(QPainter &p) const;
 	void syncChromeLayer();
+	void copyMeetingId();
+	void updateWindowActionNames();
 	friend class ::ParticipantWindowInspectionAccess;
 	friend class TopBarChromeCanvas;
 	enum class HoverBtn {
@@ -138,8 +140,13 @@ private:
 	QRect _qualityRect;
 	QPushButton *_agentButton = nullptr;
 	QPushButton *_uiaTelemetry = nullptr;
+	QPushButton *_uiaMeetingId = nullptr;
+	QPushButton *_uiaMinimize = nullptr;
+	QPushButton *_uiaMaximize = nullptr;
+	QPushButton *_uiaClose = nullptr;
 	QRect _consoleRect;
 	QPushButton *_uiaConsole = nullptr;
+	QPushButton *_uiaSimulate = nullptr;
 	QRect _simulateRect;
 	QRect _minRect;
 	QRect _maxRect;

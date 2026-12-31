@@ -51,6 +51,7 @@ public:
 	void setVideoEnabled(bool enabled);
 	bool isVideoEnabled() const { return _videoEnabled; }
 	void setScreenShareState(livekit::ScreenShareState state);
+	void setScreenShareRunState(livekit::ScreenShareState state, quint64 runId);
 	void setScreenShareAvailable(bool available);
 	void setWhiteboardHasContent(bool hasContent);
 
@@ -114,6 +115,7 @@ public:
 	bool inRecovery() const { return _inRecovery; }
 
 protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
 	void showEvent(QShowEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
@@ -134,6 +136,20 @@ private:
 		std::shared_ptr<OpenMeeting::QtCallbackGate<RoomBottomBarWidget>> callbacks;
 	};
 	std::array<PendingDeviceAction, 3> _pendingDeviceActions;
+	struct ToggleIntent {
+		quint64 revision = 0;
+		bool pending = false;
+		void project(QPushButton *button, bool checked, bool invalidate) {
+			if (invalidate) {
+				++revision;
+				pending = false;
+			}
+			// A repeated snapshot must not look like a second press cancelling the first.
+			if (!pending) button->setChecked(checked);
+		}
+	};
+	ToggleIntent _audioIntent, _speakerIntent, _videoIntent, _shareIntent;
+	void cancelQueuedToggles(bool keepShareStop = false);
 	CameraDeviceDiscovery *_cameraDiscovery = nullptr;
 	AudioDeviceDiscovery *_microphoneDiscovery = nullptr;
 	AudioDeviceDiscovery *_speakerDiscovery = nullptr;
@@ -142,6 +158,7 @@ private:
 	void cancelDeviceAction(DeviceKind kind);
 	void requestDeviceEnable(DeviceKind kind);
 	QMenu *createDeviceMenu(const char *name);
+	void retireDeviceMenu(const char *name = nullptr);
 	void showAudioEndpointMenu(const QPoint &globalPos, bool speaker);
 	void toggleAudio();
 	void toggleVideo();
@@ -181,6 +198,7 @@ private:
 	bool _speakerMuted = false;
 	bool _videoEnabled = true;
 	livekit::ScreenShareState _screenShareState = livekit::ScreenShareState::Idle;
+	quint64 _screenShareRunId = 0;
 	bool _screenShareAvailable = true;
 	int _participantCount = 1;
 	int _raisedHandCount = 0;
@@ -210,8 +228,11 @@ private:
 	QPushButton *_uiaEffects = nullptr;
 	QPushButton *_uiaCopilot = nullptr;
 	QPushButton *_uiaAudio = nullptr;
+	QPushButton *_uiaSpeaker = nullptr;
 	QPushButton *_uiaVideo = nullptr;
 	QPushButton *_uiaShare = nullptr;
+	QPushButton *_uiaInvite = nullptr;
+	QPushButton *_uiaMore = nullptr;
 	QPushButton *_uiaEnd = nullptr;
 
 	std::vector<ToolItem> _toolItems;

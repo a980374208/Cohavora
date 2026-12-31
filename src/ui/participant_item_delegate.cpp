@@ -282,32 +282,29 @@ void ParticipantItemDelegate::drawMoreIcon(QPainter *painter, const QRect &rect)
 bool ParticipantItemDelegate::editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option, const QModelIndex &index) {
     if (!index.isValid()) return false;
 
-    if (event->type() == QEvent::MouseButtonPress) {
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
+        event->type() == QEvent::MouseButtonRelease) {
         const auto *mouseEvent = static_cast<QMouseEvent *>(event);
-        if (mouseEvent->button() == Qt::LeftButton &&
-            (getMicRect(option.rect).contains(mouseEvent->pos()) ||
-             getCameraRect(option.rect).contains(mouseEvent->pos()) ||
-             getMoreRect(option.rect).contains(mouseEvent->pos()))) {
-            // Inline buttons must not select a row or start QListView's delayed
-            // EnsureVisible scroll. Execute the action only on release below.
-            return true;
-        }
-    }
-
-    if (event->type() == QEvent::MouseButtonRelease) {
-        auto *mouseEvent = static_cast<QMouseEvent *>(event);
         if (mouseEvent->button() == Qt::LeftButton) {
-            QPoint pos = mouseEvent->pos();
-            QString identity = index.data(IdentityRole).toString();
-
-            if (getMicRect(option.rect).contains(pos)) {
-                emit micClicked(identity);
-                return true;
-            } else if (getCameraRect(option.rect).contains(pos)) {
-                emit cameraClicked(identity);
-                return true;
-            } else if (getMoreRect(option.rect).contains(pos)) {
-                emit moreClicked(identity, mouseEvent->globalPos());
+            const auto pos = mouseEvent->pos();
+            const auto control = getMicRect(option.rect).contains(pos) ? Control::Microphone
+                : getCameraRect(option.rect).contains(pos) ? Control::Camera
+                : getMoreRect(option.rect).contains(pos) ? Control::More : Control::None;
+            if (event->type() != QEvent::MouseButtonRelease) {
+                // Do not select or scroll partially visible rows on inline presses.
+                _pressedControl = control;
+                _pressedRow = control == Control::None ? QModelIndex() : index;
+                if (control != Control::None) return true;
+            } else {
+                const bool matched = _pressedRow == index && _pressedControl == control;
+                _pressedRow = QModelIndex();
+                _pressedControl = Control::None;
+                if (control == Control::None) return QStyledItemDelegate::editorEvent(event, model, option, index);
+                if (!matched) return true;
+                const auto identity = index.data(IdentityRole).toString();
+                if (control == Control::Microphone) emit micClicked(identity);
+                else if (control == Control::Camera) emit cameraClicked(identity);
+                else emit moreClicked(identity, mouseEvent->globalPos());
                 return true;
             }
         }

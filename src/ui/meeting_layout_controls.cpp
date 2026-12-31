@@ -246,8 +246,9 @@ protected:
     void leaveEvent(QEvent *event) override { QAbstractButton::leaveEvent(event); update(); }
     void keyPressEvent(QKeyEvent *event) override {
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-            click();
             event->accept();
+            // Focus can move here while the opening key is still held.
+            if (!event->isAutoRepeat()) click();
             return;
         }
         QAbstractButton::keyPressEvent(event);
@@ -1105,6 +1106,14 @@ void MeetingVideoPager::startFade(double targetOpacity, int durationMs) {
 }
 
 bool MeetingVideoPager::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == jumpInput_ && event && event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->isAutoRepeat() && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            // Do not submit the preselected page with the key that opened the popup.
+            event->accept();
+            return true;
+        }
+    }
     if (!floatingOverlay_ || retired_ || !event) {
         return QWidget::eventFilter(watched, event);
     }
@@ -1311,6 +1320,7 @@ void MeetingVideoPager::openJumpPopup(QWidget *anchor) {
         root->addWidget(new QLabel(layoutText("Jump to page"), jumpPopup_));
         auto *row = new QHBoxLayout;
         jumpInput_ = new QLineEdit(jumpPopup_);
+        jumpInput_->installEventFilter(this);
         jumpInput_->setObjectName(QStringLiteral("videoPageJumpInput"));
         jumpInput_->setAccessibleName(layoutText("Page number"));
         Style::setSurfaceRole(*jumpInput_, Style::SurfaceRole::InputField);

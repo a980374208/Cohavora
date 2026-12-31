@@ -134,16 +134,7 @@ SystemTrayController::SystemTrayController(QObject *parent)
         rebuildMenuTheme();
     });
 
-    if (isTrayAvailable()) {
-        _trayIcon = std::make_unique<QSystemTrayIcon>(this);
-        _trayIcon->setContextMenu(_trayMenu.get());
-        connect(_trayIcon.get(), &QSystemTrayIcon::activated, this, &SystemTrayController::onTrayActivated);
-        connect(_trayIcon.get(), &QSystemTrayIcon::messageClicked, this, &SystemTrayController::onTrayMessageClicked);
-        rebuildTrayIconGraphic();
-        retranslateUi();
-    } else {
-        retranslateUi();
-    }
+    retranslateUi();
 }
 
 SystemTrayController::~SystemTrayController() {
@@ -160,17 +151,24 @@ SystemTrayController::~SystemTrayController() {
     }
 }
 
-void SystemTrayController::setTrayVisible(bool visible) {
-    if (!_trayIcon || !isTrayAvailable()) {
-        return;
+bool SystemTrayController::setTrayVisible(bool visible) {
+    if (!visible) {
+        if (_trayIcon) _trayIcon->hide();
+        return !isTrayVisible();
     }
-    if (visible) {
-        if (!_trayIcon->isVisible()) {
-            _trayIcon->show();
-        }
-    } else if (_trayIcon->isVisible()) {
-        _trayIcon->hide();
+    // A shell can start after the application or disappear before a close.
+    if (!isTrayAvailable()) return false;
+    if (!_trayIcon) {
+        _trayIcon = std::make_unique<QSystemTrayIcon>(this);
+        _trayIcon->setContextMenu(_trayMenu.get());
+        connect(_trayIcon.get(), &QSystemTrayIcon::activated, this, &SystemTrayController::onTrayActivated);
+        connect(_trayIcon.get(), &QSystemTrayIcon::messageClicked, this, &SystemTrayController::onTrayMessageClicked);
+        rebuildTrayIconGraphic();
+        refreshMenuAndTooltip();
     }
+    if (_trayIcon->icon().isNull()) return false;
+    if (!_trayIcon->isVisible()) _trayIcon->show();
+    return isTrayVisible() && isTrayAvailable();
 }
 
 bool SystemTrayController::isTrayAvailable() const {
@@ -221,7 +219,7 @@ bool SystemTrayController::notify(
         return true;
     }
 
-    if (!isTrayAvailable()) {
+    if (!setTrayVisible(true)) {
         return false;
     }
 
@@ -229,7 +227,6 @@ bool SystemTrayController::notify(
     _lastNotificationContextId = contextId;
     trackNotificationContext(request.id, contextId);
     if (_trayIcon) {
-        setTrayVisible(true);
         _trayIcon->showMessage(
             request.title,
             request.body,

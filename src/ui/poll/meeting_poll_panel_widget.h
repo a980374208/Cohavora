@@ -7,12 +7,14 @@
 #include "src/ui/app_theme.h"
 #include "src/ui/poll/meeting_poll_model.h"
 
+#include <QtCore/QPersistentModelIndex>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtWidgets/QWidget>
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -56,6 +58,7 @@ public:
     void updateParticipantNames(QHash<QString, QString> names);
     [[nodiscard]] QWidget *headerBar() const noexcept { return _headerBar; }
     void clear();
+    void revealPoll(const QString &pollId);
 
     [[nodiscard]] MeetingPollModel *model() const noexcept { return _model; }
     [[nodiscard]] QListView *listView() const noexcept { return _listView; }
@@ -93,6 +96,7 @@ signals:
     void closeRequested();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
@@ -120,7 +124,13 @@ private:
     void syncCountdownTimer();
     void showFeedback(const QString &message, bool isError);
     void triggerExportMenu(const QString &pollId, const QPoint &globalPos);
+    QModelIndex footerFor(const QString &pollId) const;
+    void showPollActions(const QModelIndex &index);
     void triggerExportFormat(const QString &pollId, cohavora::poll::PollExportFormat format);
+    struct ExportRequest;
+    void retireExport();
+    void showExportDialog(std::shared_ptr<const ExportRequest> request, cohavora::poll::PollExportFormat format,
+                          const QString &content);
     void requestVoterPage();
     void resetVoterDetail();
     void refreshVoterRows();
@@ -137,6 +147,7 @@ private:
     QString _lastBannerPollId;
     quint64 _lastBannerRev = 0;
     QString _detailPollId;
+    QPersistentModelIndex _detailFooter;
     std::vector<QStringList> _detailVoterIds;
     quint64 _detailRequestId = 0;
     std::uint32_t _detailOffset = 0;
@@ -146,6 +157,7 @@ private:
     int _lastLayoutWidth = -1;
 
     ExportSnapshotFn _exportProvider;
+    std::shared_ptr<const ExportRequest> _exportRequest;
 
     QWidget *_glassTint = nullptr;
     QWidget *_leftEdgeShadowStrip = nullptr;

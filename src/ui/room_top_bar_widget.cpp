@@ -12,6 +12,7 @@
 #include "src/ui/telemetry_dialogs.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QClipboard>
 #include <QtGui/QKeyEvent>
@@ -62,6 +63,8 @@ public:
 	explicit TopBarUiaProxyButton(QWidget *parent)
 		: QPushButton(parent) {
 		setFlat(true);
+		setAutoDefault(false);
+		setFocusPolicy(Qt::TabFocus);
 		setAttribute(Qt::WA_TransparentForMouseEvents, true);
 		setAttribute(Qt::WA_NoSystemBackground, true);
 	}
@@ -69,6 +72,11 @@ public:
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		Q_UNUSED(e);
+		// The interactive Agent pill already has its own focus decoration.
+		if (!hasFocus() || !testAttribute(Qt::WA_TransparentForMouseEvents)) return;
+		QPainter painter(this);
+		Style::Primitives::drawFocusRing(painter, QRectF(rect()).adjusted(1, 1, -1, -1),
+			8.0, themeColor(ColorRole::Accent));
 	}
 };
 
@@ -131,11 +139,26 @@ RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 	setMouseTracking(true);
 	setAttribute(Qt::WA_OpaquePaintEvent, false);
 	_chromeCanvas = new TopBarChromeCanvas(this);
+	const auto accessibleTool = [this](const char *id) {
+		auto *button = new TopBarUiaProxyButton(this);
+		button->setObjectName(QString::fromLatin1(id));
+		button->installEventFilter(this);
+		return button;
+	};
+	_uiaTelemetry = accessibleTool("meetingTelemetry");
+	_uiaTelemetry->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting telemetry"));
+	connect(_uiaTelemetry, &QPushButton::clicked, this, &RoomTopBarWidget::telemetryDetailsRequested);
+	_uiaMeetingId = accessibleTool("meetingCopyId");
+	_uiaMeetingId->hide();
+	connect(_uiaMeetingId, &QPushButton::clicked, this, &RoomTopBarWidget::copyMeetingId);
 #if COHAVORA_SHOW_CONSOLE_BUTTON
-	_uiaConsole = new TopBarUiaProxyButton(this);
-	_uiaConsole->setObjectName(QStringLiteral("meetingConsole"));
+	_uiaConsole = accessibleTool("meetingConsole");
 	_uiaConsole->setAccessibleName(QCoreApplication::translate("MeetingUI", "Console"));
 	connect(_uiaConsole, &QPushButton::clicked, this, [this] { _consoleStream.fire({}); });
+	_uiaSimulate = accessibleTool("meetingSimulate");
+	connect(_uiaSimulate, &QPushButton::clicked, this, [this] {
+		showSimulateScenarioMenu(mapToGlobal(QPoint(_simulateRect.left(), _simulateRect.bottom() + 4)));
+	});
 #endif
 	_agentButton = new TopBarUiaProxyButton(this);
 	_agentButton->setAttribute(Qt::WA_TransparentForMouseEvents, false);
@@ -149,6 +172,7 @@ RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 		emit agentMenuRequested(_agentButton->mapToGlobal(QPoint(0, _agentButton->height() + 3)));
 	});
 	_layoutButton = new MeetingLayoutButton(this);
+	_layoutButton->installEventFilter(this);
 	connect(_layoutButton, &QToolButton::clicked, this, &RoomTopBarWidget::layoutMenuRequested);
 	_videoPageButton = new QToolButton(this);
 	_videoPageButton->setObjectName(QStringLiteral("meetingVideoPageButton"));
@@ -164,17 +188,26 @@ RoomTopBarWidget::RoomTopBarWidget(QWidget *parent)
 	});
 	_raisedHandsButton = new QPushButton(this);
 	_raisedHandsButton->setObjectName(QStringLiteral("meetingRaisedHands"));
+	_raisedHandsButton->installEventFilter(this);
 	Style::setControlRole(*_raisedHandsButton, Style::ControlRole::Secondary);
 	Style::setSizeVariant(*_raisedHandsButton, Style::SizeVariant::Compact);
 	Style::setSemanticState(*_raisedHandsButton, Style::SemanticState::Warning);
 	_raisedHandsButton->hide();
 	connect(_raisedHandsButton, &QPushButton::clicked, this, &RoomTopBarWidget::raisedHandsRequested);
-	_uiaTelemetry = new TopBarUiaProxyButton(this);
-	_uiaTelemetry->setObjectName(QStringLiteral("meetingTelemetry"));
-	_uiaTelemetry->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting telemetry"));
-	connect(_uiaTelemetry, &QPushButton::clicked, this, [this] {
-		emit telemetryDetailsRequested();
-	});
+	_uiaMinimize = accessibleTool("meetingMinimize");
+	_uiaMaximize = accessibleTool("meetingMaximize");
+	_uiaClose = accessibleTool("meetingClose");
+	connect(_uiaMinimize, &QPushButton::clicked, this, [this] { _minStream.fire({}); });
+	connect(_uiaMaximize, &QPushButton::clicked, this, [this] { _maxStream.fire({}); });
+	connect(_uiaClose, &QPushButton::clicked, this, [this] { _closeStream.fire({}); });
+	updateWindowActionNames();
+	QWidget::setTabOrder(_agentButton, _raisedHandsButton);
+	QWidget::setTabOrder(_raisedHandsButton, _videoPageButton);
+	QWidget::setTabOrder(_videoPageButton, _layoutButton);
+#if COHAVORA_SHOW_CONSOLE_BUTTON
+	QWidget::setTabOrder(_layoutButton, _uiaConsole);
+	QWidget::setTabOrder(_uiaConsole, _uiaSimulate);
+#endif
 	syncChromeLayer();
 }
 
@@ -377,15 +410,23 @@ void RoomTopBarWidget::setVideoPageState(bool visible, uint32_t page, uint32_t c
 }
 
 bool RoomTopBarWidget::eventFilter(QObject *watched, QEvent *event) {
-	if (watched == _agentButton && event) {
-		if (event->type() == QEvent::KeyPress) {
-			const auto *key = static_cast<QKeyEvent *>(event);
-			if (key->modifiers() == Qt::NoModifier &&
-				(key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter || key->key() == Qt::Key_Down)) {
-				if (!key->isAutoRepeat()) _agentButton->click();
+	if (event && event->type() == QEvent::KeyPress) {
+		const auto *key = static_cast<QKeyEvent *>(event);
+		const auto plain = key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier;
+		const bool enter = plain && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter);
+		const bool menu = (plain && key->key() == Qt::Key_Menu) ||
+			(key->modifiers() == Qt::ShiftModifier && key->key() == Qt::Key_F10);
+		const bool dropdown = watched == _layoutButton || watched == _agentButton ||
+			watched == _videoPageButton || watched == _uiaSimulate;
+		if (key->isAutoRepeat() && (enter || menu || (plain && key->key() == Qt::Key_Space))) return true;
+		if (enter || (dropdown && (menu || (plain && key->key() == Qt::Key_Down)))) {
+			if (auto *button = qobject_cast<QAbstractButton *>(watched)) {
+				if (!key->isAutoRepeat()) button->click();
 				return true;
 			}
 		}
+	}
+	if (watched == _agentButton && event) {
 		if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut
 			|| event->type() == QEvent::Enter || event->type() == QEvent::Leave) {
 			if (_chromeCanvas) _chromeCanvas->update();
@@ -500,13 +541,24 @@ QString RoomTopBarWidget::agentTooltipText() const {
 void RoomTopBarWidget::setMaximized(bool maximized) {
 	if (_maximized != maximized) {
 		_maximized = maximized;
+		updateWindowActionNames();
 		update();
 	}
+}
+
+void RoomTopBarWidget::updateWindowActionNames() {
+	_uiaMeetingId->setAccessibleName(QCoreApplication::translate("MeetingUI", "Copy Meeting ID"));
+	_uiaMinimize->setAccessibleName(QCoreApplication::translate("MeetingUI", "Minimize"));
+	_uiaMaximize->setAccessibleName(_maximized ? QCoreApplication::translate("MeetingUI", "Restore")
+	                                         : QCoreApplication::translate("MeetingUI", "Maximize"));
+	_uiaClose->setAccessibleName(QCoreApplication::translate("MeetingUI", "Close"));
+	if (_uiaSimulate) _uiaSimulate->setAccessibleName(QCoreApplication::translate("MeetingUI", "Simulate"));
 }
 
 bool RoomTopBarWidget::eventHook(QEvent *event) {
 	const auto handled = Ui::RpWidget::eventHook(event);
 	if (event->type() == QEvent::LanguageChange) {
+		if (_uiaClose) updateWindowActionNames();
 		if (_raisedHandCount > 0 && _raisedHandsButton) {
 			_raisedHandsButton->setText(QCoreApplication::translate("MeetingUI", "Hands raised: %1").arg(_raisedHandCount));
 		}
@@ -568,6 +620,9 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	_closeRect = QRect(w - rightPad - btnW, winY, btnW, btnH);
 	_maxRect = QRect(_closeRect.left() - btnW, winY, btnW, btnH);
 	_minRect = QRect(_maxRect.left() - btnW, winY, btnW, btnH);
+	_uiaMinimize->setGeometry(_minRect);
+	_uiaMaximize->setGeometry(_maxRect);
+	_uiaClose->setGeometry(_closeRect);
 
 	int rightX = twoRows ? (w - 12) : (_minRect.left() - 14);
 	const int rowY = (twoRows ? rowHeight : 0) + (rowHeight - 28) / 2;
@@ -580,6 +635,7 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 #if COHAVORA_SHOW_CONSOLE_BUTTON
 	const int simulateW = buttonWidth(QCoreApplication::translate("MeetingUI", "Simulate"));
 	_simulateRect = QRect(rightX - simulateW, rowY, simulateW, 28);
+	_uiaSimulate->setGeometry(_simulateRect);
 	rightX -= simulateW + 6;
 
 	const int consoleW = buttonWidth(QCoreApplication::translate("MeetingUI", "Console"));
@@ -651,6 +707,8 @@ void RoomTopBarWidget::resizeEvent(QResizeEvent *e) {
 	} else {
 		_meetingIdRect = QRect();
 	}
+	_uiaMeetingId->setGeometry(_meetingIdRect);
+	_uiaMeetingId->setVisible(!_meetingIdRect.isEmpty());
 
 	// 1e. LiveKit Agent online status pill (immediately to the right of the meeting info pill)
 	const int agentLeft = _infoPillRect.right() + 8;
@@ -1101,18 +1159,23 @@ bool RoomTopBarWidget::isWindowDragArea(const QPoint &position) const {
 		!_layoutRect.contains(position);
 }
 
+void RoomTopBarWidget::copyMeetingId() {
+	if (_meetingId.isEmpty() || _meetingIdRect.isEmpty()) return;
+	const QPointer<RoomTopBarWidget> self(this);
+	QApplication::clipboard()->setText(_meetingId);
+	if (!self) return;
+	_copiedAnim = true;
+	update();
+	QTimer::singleShot(1800, this, [this] {
+		_copiedAnim = false;
+		update();
+	});
+}
+
 void RoomTopBarWidget::mousePressEvent(QMouseEvent *e) {
 	if (e->button() == Qt::LeftButton) {
 		if (!_meetingIdRect.isEmpty() && _meetingIdRect.contains(e->pos())) {
-			if (!_meetingId.isEmpty()) {
-				QApplication::clipboard()->setText(_meetingId);
-				_copiedAnim = true;
-				update();
-				QTimer::singleShot(1800, this, [this]() {
-					_copiedAnim = false;
-					update();
-				});
-			}
+			copyMeetingId();
 			return;
 		}
 		if (_qualityRect.contains(e->pos())) {
@@ -1147,6 +1210,7 @@ void RoomTopBarWidget::showSimulateScenarioMenu(const QPoint &globalPos) {
 	}
 	auto *menu = new QMenu(this);
 	menu->setObjectName(QStringLiteral("topSimulateScenarioMenu"));
+	menu->installEventFilter(this);
 	menu->setAttribute(Qt::WA_DeleteOnClose);
 	AppTheme::styleMenu(
 		*menu,

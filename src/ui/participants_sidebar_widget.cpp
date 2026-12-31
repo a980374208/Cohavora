@@ -4,12 +4,15 @@
 #include <QtCore/QCoreApplication>
 #include "src/ui/participants_sidebar_widget.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/share_popup_privacy.h"
 #include "src/ui/style/design_tokens.h"
 #include "src/ui/window/app_surface_host.h"
 #include "src/net/session_manager.h"
 
 #include <QtCore/QDebug>
 #include <QtCore/QEvent>
+#include <QtGui/QContextMenuEvent>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtWidgets/QAccessibleWidget>
@@ -209,6 +212,10 @@ void ParticipantsSidebarWidget::setupUi() {
 
     _listView = new QListView(this);
     _listView->setObjectName("ParticipantList");
+    _listView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Participants"));
+    _listView->setAccessibleDescription(
+        QCoreApplication::translate("MeetingUI", "Press Enter or Shift+F10 for member actions."));
+    _listView->installEventFilter(this);
     _listView->setFrameShape(QFrame::NoFrame);
     _listView->setAutoFillBackground(false);
     Style::setSurfaceRole(*_listView, Style::SurfaceRole::ContentTransparent);
@@ -322,11 +329,55 @@ void ParticipantsSidebarWidget::onSearchTextChanged(const QString &text) {
     _proxyModel->setSearchKeyword(text);
 }
 
+bool ParticipantsSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
+    const bool keyboardMenu = event->type() == QEvent::ContextMenu &&
+        static_cast<QContextMenuEvent *>(event)->reason() == QContextMenuEvent::Keyboard;
+    if (event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const auto modifiers = key->modifiers() & ~Qt::KeypadModifier;
+        const bool activate = modifiers == Qt::NoModifier &&
+            (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter ||
+             key->key() == Qt::Key_Space || key->key() == Qt::Key_Menu);
+        if (!activate && !(key->key() == Qt::Key_F10 && modifiers == Qt::ShiftModifier))
+            return QWidget::eventFilter(watched, event);
+        // The opening key may repeat after focus moves to the popup.
+        if (key->isAutoRepeat()) return true;
+    } else if (!keyboardMenu) {
+        return QWidget::eventFilter(watched, event);
+    }
+    if (watched != _listView) return QWidget::eventFilter(watched, event);
+    const auto index = _listView->currentIndex();
+    if (index.isValid()) {
+        const auto anchor = _listView->visualRect(index).intersected(_listView->viewport()->rect());
+        const auto pos = anchor.isEmpty() ? _listView->viewport()->rect().center() : anchor.center();
+        showParticipantMenu(index.data(IdentityRole).toString(), _listView->viewport()->mapToGlobal(pos), true);
+    }
+    return true;
+}
+
+bool ParticipantsSidebarWidget::isCurrentParticipant(const ParticipantInfo &target) const {
+    if (!_coordinator || target.identity.isEmpty() || target.isAgent) return false;
+    const livekit::ParticipantTicket empty;
+    const bool native = target.participantKey != livekit::ParticipantKey{} ||
+        target.participantTicket.owner_before(empty) || empty.owner_before(target.participantTicket);
+    const auto current = _coordinator->participantInfo(target.identity);
+    // Local and identity-only rosters have no native ticket. A native binding
+    // must still be owned by this Room and by the same participant instance.
+    if (!current) return !native;
+    if (current->isLocal != target.isLocal || current->isAgent ||
+        current->participantKey != target.participantKey ||
+        current->participantTicket.owner_before(target.participantTicket) ||
+        target.participantTicket.owner_before(current->participantTicket)) return false;
+    return !native || (target.participantKey.native_room_generation == _coordinator->nativeRoomGeneration() &&
+        target.participantKey.identity == target.identity.toStdString() &&
+        livekit::IsParticipantTicketActive(target.participantTicket, target.participantKey));
+}
+
 void ParticipantsSidebarWidget::onMicClicked(const QString &identity) {
     if (!_coordinator) return;
 
     ParticipantInfo target = _listModel->findParticipantById(identity);
-    if (target.identity.isEmpty()) return;
+    if (!isCurrentParticipant(target)) return;
 
     if (target.isLocal) {
         emit localMicrophoneRequested(!_pendingAudioMuted.value_or(target.isAudioMuted));
@@ -341,7 +392,7 @@ void ParticipantsSidebarWidget::onCameraClicked(const QString &identity) {
     if (!_coordinator) return;
 
     ParticipantInfo target = _listModel->findParticipantById(identity);
-    if (target.identity.isEmpty()) return;
+    if (!isCurrentParticipant(target)) return;
 
     if (target.isLocal) {
         emit localCameraRequested(!_pendingVideoEnabled.value_or(target.isVideoEnabled));
@@ -353,113 +404,150 @@ void ParticipantsSidebarWidget::onCameraClicked(const QString &identity) {
 }
 
 void ParticipantsSidebarWidget::onMoreClicked(const QString &identity, const QPoint &globalPos) {
-    if (!_coordinator) return;
+    showParticipantMenu(identity, globalPos, false);
+}
 
-    ParticipantInfo target = _listModel->findParticipantById(identity);
-    if (target.identity.isEmpty()) return;
+void ParticipantsSidebarWidget::showParticipantMenu(
+        const QString &identity, const QPoint &globalPos, bool keyboard) {
+    if (!_coordinator) return;
+    const auto source = _listModel->indexForIdentity(identity);
+    const QPersistentModelIndex row(_proxyModel->mapFromSource(source));
+    const auto target = _listModel->participantAt(source.row());
+    if (!row.isValid() || !isCurrentParticipant(target)) return;
+    for (auto *popup : findChildren<QMenu *>(QStringLiteral("participantActionsMenu")))
+        if (popup->isVisible()) return;
 
     auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("participantActionsMenu"));
+    menu->setAccessibleName(target.name.isEmpty() ? identity : target.name);
+    menu->installEventFilter(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    MeetingUI::AppTheme::styleMenu(*menu, MeetingUI::AppTheme::Tone::Dark);
-    QPointer<ParticipantsSidebarWidget> self(this);
+    Theme::styleMenu(*menu, Theme::Tone::Dark);
+    const QPointer<ParticipantsSidebarWidget> self(this);
+    const bool local = target.isLocal;
+    const auto current = [self, identity, local, instance = _listModel->instanceFor(identity),
+                          session = _coordinator->diagnosticContext().session_generation]() -> QModelIndex {
+        if (!self || !instance || self->_listModel->instanceFor(identity) != instance ||
+            self->_coordinator->diagnosticContext().session_generation != session ||
+            (!local && !self->_coordinator->isHost())) return {};
+        const auto index = self->_listModel->indexForIdentity(identity);
+        if (!index.isValid() || !self->isCurrentParticipant(self->_listModel->participantAt(index.row()))) return {};
+        return self->_proxyModel->mapFromSource(index);
+    };
 
-    if (target.isLocal) {
-        const bool audioMuted = _pendingAudioMuted.value_or(target.isAudioMuted);
-        const bool videoEnabled = _pendingVideoEnabled.value_or(target.isVideoEnabled);
-        // Local user menu
-        auto *infoAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Role: Local Participant"));
-        infoAct->setEnabled(false);
-        auto *toggleMicAct = menu->addAction(audioMuted ? QCoreApplication::translate("MeetingUI", "Enable Microphone") : QCoreApplication::translate("MeetingUI", "Mute Myself"));
-        toggleMicAct->setObjectName("participantLocalMicrophoneAction");
-        connect(toggleMicAct, &QAction::triggered, this, [self, identity]() {
-            if (self) self->onMicClicked(identity);
+    if (local) {
+        menu->addAction(QCoreApplication::translate("MeetingUI", "Role: Local Participant"))->setEnabled(false);
+    }
+    if (local || _coordinator->isHost()) {
+        const auto muted = [self, local](const QModelIndex &index) {
+            const bool value = index.data(IsAudioMutedRole).toBool();
+            return local ? self->_pendingAudioMuted.value_or(value) : value;
+        };
+        const auto video = [self, local](const QModelIndex &index) {
+            const bool value = index.data(IsVideoEnabledRole).toBool();
+            return local ? self->_pendingVideoEnabled.value_or(value) : value;
+        };
+        const bool audioMuted = muted(row);
+        const bool videoEnabled = video(row);
+        auto *mic = menu->addAction(local
+            ? (audioMuted ? QCoreApplication::translate("MeetingUI", "Enable Microphone")
+                          : QCoreApplication::translate("MeetingUI", "Mute Myself"))
+            : (audioMuted ? QCoreApplication::translate("MeetingUI", "Request Unmute")
+                          : QCoreApplication::translate("MeetingUI", "Mute Participant")));
+        mic->setObjectName(local ? QStringLiteral("participantLocalMicrophoneAction")
+                                 : QStringLiteral("participantMicrophoneAction"));
+        connect(mic, &QAction::triggered, this, [self, current, identity, muted, audioMuted] {
+            const auto index = current();
+            if (index.isValid() && muted(index) == audioMuted) self->onMicClicked(identity);
         });
-        auto *toggleCamAct = menu->addAction(videoEnabled ? QCoreApplication::translate("MeetingUI", "Turn Off Camera") : QCoreApplication::translate("MeetingUI", "Turn On Camera"));
-        toggleCamAct->setObjectName("participantLocalCameraAction");
-        connect(toggleCamAct, &QAction::triggered, this, [self, identity]() {
-            if (self) self->onCameraClicked(identity);
+        auto *camera = menu->addAction(local
+            ? (videoEnabled ? QCoreApplication::translate("MeetingUI", "Turn Off Camera")
+                            : QCoreApplication::translate("MeetingUI", "Turn On Camera"))
+            : (videoEnabled ? QCoreApplication::translate("MeetingUI", "Turn Off Participant Video")
+                            : QCoreApplication::translate("MeetingUI", "Request Camera On")));
+        camera->setObjectName(local ? QStringLiteral("participantLocalCameraAction")
+                                    : QStringLiteral("participantCameraAction"));
+        connect(camera, &QAction::triggered, this, [self, current, identity, video, videoEnabled] {
+            const auto index = current();
+            if (index.isValid() && video(index) == videoEnabled) self->onCameraClicked(identity);
         });
+    }
+    if (local) {
         const bool handRaised = _coordinator->isLocalHandRaised();
-        auto *toggleHandAct = menu->addAction(handRaised
+        auto *hand = menu->addAction(handRaised
             ? QCoreApplication::translate("MeetingUI", "Lower Hand")
             : QCoreApplication::translate("MeetingUI", "Raise Hand"));
-        toggleHandAct->setObjectName(QStringLiteral("participantLocalHandAction"));
-        connect(toggleHandAct, &QAction::triggered, this, [self]() {
-            if (self && self->_coordinator) self->_coordinator->toggleLocalHandRaised();
+        hand->setObjectName(QStringLiteral("participantLocalHandAction"));
+        connect(hand, &QAction::triggered, this, [self, current, handRaised] {
+            if (current().isValid() && self->_coordinator->isLocalHandRaised() == handRaised)
+                self->_coordinator->toggleLocalHandRaised();
         });
-    } else {
-        // Remote participant
-        bool canAdmin = _coordinator->isHost();
-        if (canAdmin) {
-            auto *toggleMic = menu->addAction(target.isAudioMuted ? QCoreApplication::translate("MeetingUI", "Request Unmute") : QCoreApplication::translate("MeetingUI", "Mute Participant"));
-            connect(toggleMic, &QAction::triggered, this, [self, target]() {
-                if (self && self->_coordinator) self->_coordinator->requestParticipantMicrophone(target.identity, target.isAudioMuted);
+    } else if (_coordinator->isHost()) {
+        if (target.isHandRaised) {
+            auto *lower = menu->addAction(QCoreApplication::translate("MeetingUI", "Lower Hand"));
+            lower->setObjectName(QStringLiteral("participantLowerHandAction"));
+            connect(lower, &QAction::triggered, this, [self, current, identity] {
+                if (current().data(IsHandRaisedRole).toBool()) self->_coordinator->lowerParticipantHand(identity);
             });
-
-            auto *toggleCam = menu->addAction(target.isVideoEnabled ? QCoreApplication::translate("MeetingUI", "Turn Off Participant Video") : QCoreApplication::translate("MeetingUI", "Request Camera On"));
-            connect(toggleCam, &QAction::triggered, this, [self, target]() {
-                if (self && self->_coordinator) self->_coordinator->requestParticipantCamera(target.identity, !target.isVideoEnabled);
-            });
-
-            if (target.isHandRaised) {
-                auto *lowerHandAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Lower Hand"));
-                lowerHandAct->setObjectName(QStringLiteral("participantLowerHandAction"));
-                connect(lowerHandAct, &QAction::triggered, this, [self, target]() {
-                    if (self && self->_coordinator) self->_coordinator->lowerParticipantHand(target.identity);
-                });
-            }
-
-            menu->addSeparator();
-
-            auto *transferAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Transfer Host"));
-            connect(transferAct, &QAction::triggered, this, [self, target]() {
-                if (!self || !self->_coordinator) return;
-                auto *box = new QMessageBox(
-                    QMessageBox::Question,
-                    QCoreApplication::translate("MeetingUI", "Transfer Host"),
-                    QCoreApplication::translate("MeetingUI", "Transfer host permissions to \"%1\"?").arg(target.name),
-                    QMessageBox::Yes | QMessageBox::No,
-                    self);
-                box->setAttribute(Qt::WA_DeleteOnClose);
-                box->setWindowModality(Qt::WindowModal);
-                QPointer<QMessageBox> boxGuard(box);
-                connect(box, &QMessageBox::finished, self, [self, boxGuard, target](int result) {
-                    if (result == QMessageBox::Yes && self && self->_coordinator) {
-                        self->_coordinator->transferHost(target.identity);
-                    }
-                    if (boxGuard) boxGuard->deleteLater();
-                });
-                box->open();
-            });
-
-            auto *kickAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Remove from Meeting"));
-            connect(kickAct, &QAction::triggered, this, [self, target]() {
-                if (!self || !self->_coordinator) return;
-                auto *box = new QMessageBox(
-                    QMessageBox::Warning,
-                    QCoreApplication::translate("MeetingUI", "Confirm Removal"),
-                    QCoreApplication::translate("MeetingUI", "Remove \"%1\" from this meeting?").arg(target.name),
-                    QMessageBox::Yes | QMessageBox::Cancel,
-                    self);
-                box->setAttribute(Qt::WA_DeleteOnClose);
-                box->setWindowModality(Qt::WindowModal);
-                QPointer<QMessageBox> boxGuard(box);
-                connect(box, &QMessageBox::finished, self, [self, boxGuard, target](int result) {
-                    if (result == QMessageBox::Yes && self && self->_coordinator) {
-                        self->_coordinator->kickParticipant(target.identity, QCoreApplication::translate("MeetingUI", "Removed from the meeting by the host"));
-                    }
-                    if (boxGuard) boxGuard->deleteLater();
-                });
-                box->open();
-            });
-        } else {
-            auto *infoAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Participant: %1").arg(target.name));
-            infoAct->setEnabled(false);
         }
+        menu->addSeparator();
+        const auto confirm = [self, current, identity](bool transfer) {
+            const auto index = current();
+            if (!index.isValid()) return;
+            const auto name = index.data(NameRole).toString();
+            const auto title = transfer ? QCoreApplication::translate("MeetingUI", "Transfer Host")
+                                        : QCoreApplication::translate("MeetingUI", "Confirm Removal");
+            const auto prompt = transfer ? QCoreApplication::translate("MeetingUI", "Transfer host permissions to \"%1\"?")
+                                         : QCoreApplication::translate("MeetingUI", "Remove \"%1\" from this meeting?");
+            const auto cancel = transfer ? QMessageBox::No : QMessageBox::Cancel;
+            auto *box = new QMessageBox(transfer ? QMessageBox::Question : QMessageBox::Warning,
+                title, prompt.arg(name.isEmpty() ? identity : name), QMessageBox::Yes | cancel, self);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->setWindowModality(Qt::WindowModal);
+            box->setEscapeButton(cancel);
+            box->installEventFilter(self);
+            for (auto *button : box->buttons()) button->installEventFilter(self);
+            Theme::setTone(*box, Theme::Tone::Dark);
+            connect(box, &QMessageBox::finished, self, [self, current, identity, transfer](int result) {
+                if (result != QMessageBox::Yes || !current().isValid()) return;
+                if (transfer) self->_coordinator->transferHost(identity);
+                else self->_coordinator->kickParticipant(identity,
+                    QCoreApplication::translate("MeetingUI", "Removed from the meeting by the host"));
+            });
+            box->open();
+        };
+        auto *transfer = menu->addAction(QCoreApplication::translate("MeetingUI", "Transfer Host"));
+        transfer->setObjectName(QStringLiteral("participantTransferHostAction"));
+        connect(transfer, &QAction::triggered, this, [confirm] { confirm(true); });
+        auto *remove = menu->addAction(QCoreApplication::translate("MeetingUI", "Remove from Meeting"));
+        remove->setObjectName(QStringLiteral("participantRemoveAction"));
+        connect(remove, &QAction::triggered, this, [confirm] { confirm(false); });
+    } else {
+        menu->addAction(QCoreApplication::translate("MeetingUI", "Participant: %1").arg(target.name))->setEnabled(false);
     }
 
+    const bool exclude = window() && window()->property("cohavoraExcludeFromCapture").toBool();
+    if (!MeetingUI::prepareSharePopup(*menu, exclude)) {
+        menu->deleteLater();
+        return;
+    }
+    if (keyboard) {
+        connect(menu, &QMenu::aboutToHide, this, [self, current] {
+            const auto index = current();
+            if (index.isValid() && !self->_listView->currentIndex().isValid())
+                self->_listView->setCurrentIndex(index);
+        });
+    }
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    const QPointer<QMenu> guard(menu);
     menu->popup(globalPos);
+    if (keyboard && guard && guard->isVisible()) {
+        for (auto *action : guard->actions()) {
+            if (!action->isEnabled() || action->isSeparator()) continue;
+            guard->setActiveAction(action);
+            break;
+        }
+    }
 }
 
 void ParticipantsSidebarWidget::onMuteAllClicked() {

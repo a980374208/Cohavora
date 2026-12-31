@@ -38,6 +38,7 @@
 #include "src/ui/call/outgoing_call_overlay.h"
 #include "src/ui/system_tray_controller.h"
 #include "src/ui/contacts/contacts_page_widget.h"
+#include "src/ui/contacts/initials_avatar_painter.h"
 #include "src/ui/contacts/user_profile_dialog.h"
 #include "src/telemetry/telemetry_report.h"
 #include "styles/style_widgets.h"
@@ -1268,6 +1269,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 	connect(&session, &OpenMeeting::SessionManager::authenticationReset,
 		this, [this](quint64) {
 			clearPendingMeetingEntry();
+			InitialsAvatarPainter::clearAvatarCache();
 			if (_eventStream) _eventStream->stop();
 			dismissIncomingCallUi();
 			if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
@@ -1303,6 +1305,7 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 		});
 	connect(&session, &OpenMeeting::SessionManager::loggedOut,
 		this, [this] {
+			InitialsAvatarPainter::clearAvatarCache();
 			if (_eventStream) _eventStream->stop();
 			dismissIncomingCallUi();
 			if (_outgoingCallOverlay) _outgoingCallOverlay->dismiss();
@@ -1324,6 +1327,10 @@ MeetingMainWindow::MeetingMainWindow(QWidget *parent)
 		this, [this] {
 			syncJoinPresets();
 		});
+	connect(&session, &OpenMeeting::SessionManager::workspaceModeConfigurationChanged,
+		this, [this] {
+			syncSettingsRestartIndicator();
+		});
 	Theme::observeChanges(*this, [this] {
 		refreshThemeVisuals();
 	});
@@ -1335,6 +1342,12 @@ MeetingMainWindow::~MeetingMainWindow() {
 		_closeConfirmBox->reject();
 		_closeConfirmBox->deleteLater();
 		_closeConfirmBox = nullptr;
+	}
+	if (_restartConfirmBox) {
+		disconnect(_restartConfirmBox, nullptr, this, nullptr);
+		_restartConfirmBox->reject();
+		_restartConfirmBox->deleteLater();
+		_restartConfirmBox = nullptr;
 	}
 	closeSettingsDialog();
 	if (_incomingCallWindow) {
@@ -1360,6 +1373,10 @@ void MeetingMainWindow::setQuitRequestedHandler(std::function<void()> handler) {
 	_quitRequestedHandler = std::move(handler);
 }
 
+void MeetingMainWindow::setRestartRequestedHandler(std::function<void()> handler) {
+	_restartRequestedHandler = std::move(handler);
+}
+
 void MeetingMainWindow::setSkipSpontaneousCloseConfirmation(bool skip) {
 	_skipSpontaneousCloseConfirmation = skip;
 }
@@ -1382,6 +1399,9 @@ void MeetingMainWindow::prepareForQuit() {
 	_minimizedToTray = false;
 	if (_closeConfirmBox) {
 		_closeConfirmBox->reject();
+	}
+	if (_restartConfirmBox) {
+		_restartConfirmBox->reject();
 	}
 	closeSettingsDialog();
 	if (_incomingCallWindow) {
@@ -1716,22 +1736,25 @@ void MeetingMainWindow::closeEvent(QCloseEvent *e) {
 		!_sessionEndPending &&
 		OpenMeeting::SessionManager::instance().isLoggedIn() &&
 		!prefs.quitOnMainWindowClose) {
-		_minimizedToTray = true;
 		initSystemTray();
-		if (_trayController) {
-			_trayController->setTrayVisible(true);
-			if (!_trayMinimizedTipShown) {
-				_trayMinimizedTipShown = true;
-				Platform::DesktopNotificationRequest req;
-				req.id = QStringLiteral("tray-minimized");
-				req.title = AppBranding::name();
-				req.body = QCoreApplication::translate(
-					"MeetingUI",
-					"Cohavora has minimized to the system tray and will keep receiving calls and notifications.");
-				req.category = Platform::DesktopNotificationCategory::Generic;
-				req.timeoutMs = 4000;
-				_trayController->notify(req);
-			}
+		if (!_trayController || !_trayController->setTrayVisible(true)) {
+			_minimizedToTray = false;
+			e->ignore();
+			confirmMainWindowClose();
+			return;
+		}
+		_minimizedToTray = true;
+		if (!_trayMinimizedTipShown) {
+			_trayMinimizedTipShown = true;
+			Platform::DesktopNotificationRequest req;
+			req.id = QStringLiteral("tray-minimized");
+			req.title = AppBranding::name();
+			req.body = QCoreApplication::translate(
+				"MeetingUI",
+				"Cohavora has minimized to the system tray and will keep receiving calls and notifications.");
+			req.category = Platform::DesktopNotificationCategory::Generic;
+			req.timeoutMs = 4000;
+			_trayController->notify(req);
 		}
 		e->ignore();
 		hide();
@@ -1763,9 +1786,9 @@ void MeetingMainWindow::closeEvent(QCloseEvent *e) {
 
 void MeetingMainWindow::setupNativeWindow() {
 #if defined(Q_OS_WIN)
-	if (!_handle) {
-		_handle = reinterpret_cast<HWND>(winId());
-	}
+	_handle = testAttribute(Qt::WA_WState_Created)
+		? reinterpret_cast<HWND>(internalWinId())
+		: reinterpret_cast<HWND>(winId());
 	if (!_handle) return;
 
 	// 1. Set WS_CAPTION | WS_THICKFRAME so Windows enables 8-way edge resizing and Aero Snap
@@ -2269,6 +2292,11 @@ void MeetingMainWindow::initLayout() {
 	refreshThemeVisuals();
 	Theme::setStyleVariant(*_headerBar, "main-home-window");
 	Theme::setStyleVariant(*_centerColumn, "main-home-window");
+	winIdValue() | rpl::on_next([this](WId wid) {
+		if (wid != 0 && testAttribute(Qt::WA_WState_Created)) {
+			setupNativeWindow();
+		}
+	}, lifetime());
 	syncSchedule();
 	updateContactsNavBadge();
 	_translationDownloader = new TranslationPackDownloader(
@@ -2843,6 +2871,113 @@ void MeetingMainWindow::syncAccountBadge() {
 	_accountButton->setIcon(_cachedAvatarIcon);
 }
 
+void MeetingMainWindow::syncSettingsRestartIndicator() {
+	if (!_settingsButton) return;
+	const bool restartPending =
+		OpenMeeting::SessionManager::instance().isWorkspaceModeRestartPending();
+	const QString baseLabel = QCoreApplication::translate("MeetingUI", "Settings");
+	const QString tipText = restartPending
+		? QCoreApplication::translate("MeetingUI", "Settings (Restart pending to switch to Channel Mode)")
+		: baseLabel;
+	_settingsButton->setAccessibleName(baseLabel);
+	_settingsButton->setAccessibleDescription(tipText);
+	_settingsButton->setToolTip(tipText);
+	_settingsButton->setIconSize(restartPending ? QSize(18, 18) : QSize(16, 16));
+
+	const SettingsIconCacheKey nextKey{
+		qRound(devicePixelRatioF() * 100.0),
+		static_cast<int>(AppTheme::effectiveTheme()),
+		restartPending,
+	};
+	if (_cachedSettingsIcon.isNull() || !(_cachedSettingsIconKey == nextKey)) {
+		_cachedSettingsIconKey = nextKey;
+		_cachedSettingsIcon = Theme::settingsButtonIcon(restartPending, devicePixelRatioF());
+	}
+	_settingsButton->setIcon(_cachedSettingsIcon);
+}
+
+void MeetingMainWindow::requestWorkspaceModeRestart() {
+	const bool inMeeting = (findActiveMeetingRoomWindow() != nullptr) ||
+		(_activeMeetingCoordinator &&
+			(_activeMeetingCoordinator->state() == OpenMeeting::MeetingState::InMeeting ||
+			 _activeMeetingCoordinator->state() == OpenMeeting::MeetingState::Reconnecting ||
+			 _activeMeetingCoordinator->state() == OpenMeeting::MeetingState::ConnectingRoom ||
+			 _activeMeetingCoordinator->state() == OpenMeeting::MeetingState::StartingLocalMedia));
+	if (!inMeeting) {
+		prepareForQuit();
+		if (_restartRequestedHandler) {
+			_restartRequestedHandler();
+		} else if (_quitRequestedHandler) {
+			_quitRequestedHandler();
+		} else {
+			close();
+		}
+		return;
+	}
+
+	if (_restartConfirmBox) {
+		if (_restartConfirmBox->isMinimized()) {
+			_restartConfirmBox->showNormal();
+		}
+		_restartConfirmBox->raise();
+		_restartConfirmBox->activateWindow();
+		return;
+	}
+
+	const QPointer<QWidget> prevFocus = focusWidget();
+	const QString title = QCoreApplication::translate("MeetingUI", "Switch to Channel Mode");
+	const QString body = QCoreApplication::translate(
+		"MeetingUI",
+		"Leave the current meeting and restart immediately to switch to Channel Mode?");
+	QWidget *modalParent = _settingsDialog && _settingsDialog->isVisible()
+		? static_cast<QWidget *>(_settingsDialog.data())
+		: static_cast<QWidget *>(this);
+	auto *box = new QMessageBox(QMessageBox::Question, title, body, QMessageBox::NoButton, modalParent);
+	box->setObjectName(QStringLiteral("workspaceModeRestartConfirmation"));
+	box->setAttribute(Qt::WA_DeleteOnClose, true);
+	box->setWindowModality(Qt::WindowModal);
+	box->setTextFormat(Qt::PlainText);
+	box->setAccessibleName(body);
+	box->setAccessibleDescription(body);
+	const auto tone = AppTheme::effectiveTheme() == AppTheme::Theme::Dark
+		? AppTheme::Tone::Dark
+		: AppTheme::Tone::Light;
+	AppTheme::setTone(*box, tone);
+	auto *cancelBtn = box->addButton(
+		QCoreApplication::translate("MeetingUI", "Cancel"), QMessageBox::RejectRole);
+	cancelBtn->setObjectName(QStringLiteral("workspaceRestartCancel"));
+	auto *restartBtn = box->addButton(
+		QCoreApplication::translate("MeetingUI", "Leave & Restart"), QMessageBox::DestructiveRole);
+	restartBtn->setObjectName(QStringLiteral("workspaceRestartConfirm"));
+	box->setDefaultButton(cancelBtn);
+	box->setEscapeButton(cancelBtn);
+	_restartConfirmBox = box;
+
+	QPointer<MeetingMainWindow> self(this);
+	QPointer<QMessageBox> boxGuard(box);
+	connect(box, &QMessageBox::finished, this, [self, boxGuard, restartBtn, prevFocus](int) {
+		if (!self) return;
+		if (self->_restartConfirmBox == boxGuard) {
+			self->_restartConfirmBox = nullptr;
+		}
+		if (boxGuard && boxGuard->clickedButton() == restartBtn) {
+			self->prepareForQuit();
+			if (self->_restartRequestedHandler) {
+				self->_restartRequestedHandler();
+			} else if (self->_quitRequestedHandler) {
+				self->_quitRequestedHandler();
+			} else {
+				self->close();
+			}
+			return;
+		}
+		if (prevFocus && prevFocus->isVisible() && prevFocus->isEnabled()) {
+			prevFocus->setFocus(Qt::OtherFocusReason);
+		}
+	});
+	box->open();
+}
+
 void MeetingMainWindow::syncGuestWorkspaceMode() {
 	const auto &session = OpenMeeting::SessionManager::instance();
 	const bool hideContactsForGuest = session.isLoggedIn() && session.isGuestSession();
@@ -2987,7 +3122,7 @@ void MeetingMainWindow::refreshThemeVisuals() {
 			_copilotVisible ? Theme::ColorRole::OnAccent : Theme::ColorRole::Accent));
 	}
 	if (_settingsButton) {
-		_settingsButton->setIcon(Theme::icon(Theme::Icon::Settings, Theme::ColorRole::TextSecondary));
+		syncSettingsRestartIndicator();
 	}
 	if (_quickMeetingButton) {
 		_quickMeetingButton->setIcon(Theme::icon(Theme::Icon::Video, Theme::ColorRole::OnAccent));
@@ -3793,6 +3928,12 @@ void MeetingMainWindow::joinMeetingFromCatalogDetail(
 
 void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coordinator) {
 	using namespace OpenMeeting;
+	// QPointer is already null in destroyed(). Keep a separate identity for the
+	// binding so a late signal cannot release or update its successor.
+	const auto previous = _meetingCatalogBinding.lock();
+	const bool replacingActive = _activeMeetingCoordinator && previous && previous->active;
+	const auto binding = std::make_shared<MeetingCatalogBinding>();
+	_meetingCatalogBinding = binding;
 	_activeMeetingCoordinator = coordinator;
 	auto &session = SessionManager::instance();
 	const auto authGeneration = session.authGeneration();
@@ -3802,28 +3943,45 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 	const QPointer<PresenceWatchController> presence(_presenceWatch);
 	const QPointer<MeetingMainWindow> mainWin(this);
 	const QPointer<MeetingCoordinator> owner(coordinator);
-	const auto active = std::make_shared<std::optional<MeetingRecord>>();
+	const auto currentBinding = [mainWin, owner, binding] {
+		return mainWin && mainWin->_meetingCatalogBinding.lock() == binding &&
+			mainWin->_activeMeetingCoordinator == owner;
+	};
 	const auto currentAccount = [authGeneration, userId, service] {
 		const auto &session = SessionManager::instance();
 		return session.isLoggedIn() && !session.isGuestSession() &&
 			session.authGeneration() == authGeneration &&
 			session.userId() == userId && session.serverBaseUrl() == service;
 	};
-	const auto project = [catalog, presence, owner, active, currentAccount] {
-		if (!catalog || !owner || !currentAccount() ||
-			(owner->state() != MeetingState::InMeeting &&
-			 owner->state() != MeetingState::Reconnecting)) return false;
+	const auto clearProjection = [mainWin, catalog, presence, currentAccount](
+			const std::shared_ptr<MeetingCatalogBinding> &expected) {
+		if (!mainWin || mainWin->_meetingCatalogBinding.lock() != expected ||
+			(expected && expected->active) || !currentAccount()) return;
+		if (presence) presence->setLocalInMeeting(false);
+		// A synchronous presence listener may bind a new room. Until it commits,
+		// the catalog still holds the outgoing room's projection.
+		const auto catalogUnclaimed = [&] {
+			if (!mainWin || !catalog || !currentAccount()) return false;
+			const auto current = mainWin->_meetingCatalogBinding.lock();
+			return !current || !current->active;
+		};
+		if (catalogUnclaimed()) catalog->clearActiveMeeting();
+		if (catalogUnclaimed()) catalog->refreshUpcoming();
+	};
+	const auto project = [catalog, presence, owner, binding, currentBinding, currentAccount] {
+		if (!currentBinding() || !catalog || !owner || !currentAccount()) return;
 		const auto &detail = owner->meetingDetail();
 		const auto meetingId = owner->currentMeetingId();
-		if (meetingId.isEmpty()) return false;
-		if (presence) {
-			presence->setLocalInMeeting(true, meetingId);
-		}
-		if (*active && (*active)->meetingId == meetingId &&
-			(*active)->title == detail.meetingName &&
-			(*active)->creatorUserId == detail.creatorUserId &&
-			(*active)->hostUserId == detail.effectiveHostUserId() &&
-			(*active)->startTimeSeconds == detail.startTime) return false;
+		auto &active = binding->active;
+		if (meetingId.isEmpty()) return;
+		// InMeeting can expose remote media before the startup transaction commits.
+		if (!owner->isMeetingReady() && !(owner->state() == MeetingState::Reconnecting &&
+			active && active->meetingId == meetingId)) return;
+		if (active && active->meetingId == meetingId &&
+			active->title == detail.meetingName &&
+			active->creatorUserId == detail.creatorUserId &&
+			active->hostUserId == detail.effectiveHostUserId() &&
+			active->startTimeSeconds == detail.startTime) return;
 		MeetingRecord record;
 		for (const auto &existing : catalog->upcomingState().meetings) {
 			if (existing.meetingId == meetingId) { record = existing; break; }
@@ -3835,23 +3993,17 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 		record.status = MeetingStatus::InProgress;
 		record.rawStatus = meetingStatusToWire(record.status);
 		record.startTimeSeconds = detail.startTime;
-		*active = record;
+		active = record;
 		catalog->setActiveMeeting(record);
-		return true;
+		if (presence && currentBinding() && currentAccount()) presence->setLocalInMeeting(true, meetingId);
+		if (catalog && currentBinding() && currentAccount()) catalog->refreshUpcoming();
 	};
-	const auto refresh = [catalog, currentAccount] {
-		if (catalog && currentAccount()) catalog->refreshUpcoming();
-	};
-	const auto syncTray = [mainWin, owner] {
-		if (!mainWin) return;
+	const auto syncTray = [mainWin, owner, currentBinding] {
+		if (!currentBinding() || !owner) return;
 		mainWin->syncActiveMeetingBanner();
-		if (!mainWin->_trayController) return;
-		if (!owner ||
-			(owner->state() != MeetingState::InMeeting &&
-			 owner->state() != MeetingState::Reconnecting)) {
-			if (!mainWin->_activeMeetingCoordinator) {
-				mainWin->_trayController->updateInMeetingState(false);
-			}
+		if (!currentBinding() || !owner || !mainWin->_trayController) return;
+		if (owner->state() != MeetingState::InMeeting && owner->state() != MeetingState::Reconnecting) {
+			mainWin->_trayController->updateInMeetingState(false);
 			return;
 		}
 		const QString title = owner->meetingDetail().meetingName.trimmed().isEmpty()
@@ -3863,8 +4015,8 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 			owner->isLocalAudioMuted(),
 			owner->state() == MeetingState::InMeeting);
 	};
-	const auto update = [project, refresh, syncTray] {
-		if (project()) refresh();
+	const auto update = [project, syncTray] {
+		project();
 		syncTray();
 	};
 	connect(coordinator, &MeetingCoordinator::meetingJoinedSuccessfully, this,
@@ -3878,24 +4030,24 @@ void MeetingMainWindow::bindMeetingCatalog(OpenMeeting::MeetingCoordinator *coor
 		[syncTray](MeetingState, const QString &) { syncTray(); });
 	connect(coordinator, &MeetingCoordinator::localAudioMuteChanged, this,
 		[syncTray](bool) { syncTray(); });
-	syncTray();
-	const auto finish = [catalog, presence, mainWin, owner, active, currentAccount, refresh] {
-		if (mainWin && mainWin->_activeMeetingCoordinator == owner) {
-			mainWin->_activeMeetingCoordinator = nullptr;
-			mainWin->syncActiveMeetingBanner();
-			if (mainWin->_trayController) {
-				mainWin->_trayController->updateInMeetingState(false);
-			}
+	const auto finish = [mainWin, binding, currentBinding, clearProjection] {
+		if (!currentBinding()) return;
+		mainWin->_meetingCatalogBinding.reset();
+		mainWin->_activeMeetingCoordinator = nullptr;
+		if (std::exchange(binding->active, std::nullopt)) clearProjection({});
+		if (!mainWin || !mainWin->_meetingCatalogBinding.expired()) return;
+		mainWin->syncActiveMeetingBanner();
+		if (mainWin && mainWin->_meetingCatalogBinding.expired() && mainWin->_trayController) {
+			mainWin->_trayController->updateInMeetingState(false);
 		}
-		if (presence && currentAccount()) {
-			presence->setLocalInMeeting(false);
-		}
-		if (!std::exchange(*active, std::nullopt) || !catalog || !currentAccount()) return;
-		catalog->clearActiveMeeting();
-		refresh();
 	};
 	connect(coordinator, &MeetingCoordinator::meetingLeft, this, finish);
 	connect(coordinator, &QObject::destroyed, this, finish);
+	if (replacingActive) {
+		previous->active.reset();
+		clearProjection(binding);
+	}
+	syncTray();
 }
 
 void MeetingMainWindow::syncSchedule() {
@@ -4498,6 +4650,9 @@ void MeetingMainWindow::openSettingsAtPage(int pageIndex, QWidget *dialogParent,
 		// readable until Cohavora closes.
 		enableInstallerQuitBypass();
 	});
+	connect(dialog, &SettingsDialog::restartApplicationRequested, this, [this] {
+		requestWorkspaceModeRestart();
+	});
 	connect(dialog, &QDialog::finished, this, [this](int) {
 		_settingsBoundRoom = nullptr;
 		syncJoinPresets();
@@ -4534,8 +4689,7 @@ void MeetingMainWindow::retranslateUi() {
 		_copilotButton->setToolTip(QCoreApplication::translate("MeetingUI", "AI Copilot"));
 	}
 	if (_settingsButton) {
-		_settingsButton->setAccessibleName(QCoreApplication::translate("MeetingUI", "Settings"));
-		_settingsButton->setToolTip(QCoreApplication::translate("MeetingUI", "Settings"));
+		syncSettingsRestartIndicator();
 	}
 	if (_accountButton) {
 		_accountButton->setAccessibleName(QCoreApplication::translate("MeetingUI", "Account menu"));

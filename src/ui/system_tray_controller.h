@@ -32,7 +32,7 @@ public:
     explicit SystemTrayController(QObject *parent = nullptr);
     ~SystemTrayController() override;
 
-    void setTrayVisible(bool visible);
+    bool setTrayVisible(bool visible);
     [[nodiscard]] bool isTrayAvailable() const;
     [[nodiscard]] bool isTrayVisible() const;
 

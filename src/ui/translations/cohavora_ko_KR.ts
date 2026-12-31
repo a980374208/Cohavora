@@ -1137,6 +1137,46 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>게스트 접속</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>게스트 세션을 시작하는 중...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>게스트 세션을 시작할 수 없습니다. 서버 연결을 확인해 주세요.</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>오프라인 게스트 모드에서는 LiveKit 서버 URL과 사용자 지정 LiveKit 토큰을 입력하거나, 업무 서버가 복구된 후 다시 연결해 주세요.</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>현재 사용자: %1 (오프라인 직접 토큰 게스트)</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>업무 서버 오프라인</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>게스트 모드로 진입할 때 업무 서버에 연결할 수 없었습니다. 빠른 회의를 시작하려면 '계정 전환 / 로그인'에서 다시 연결하거나 '회의 참가 &gt; 고급 LiveKit 연결'에서 토큰을 사용해 주세요.</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>게스트 세션에서는 계정 비밀번호를 변경할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>계정 필요</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>게스트 세션에서는 회의 참가 및 빠른 회의 시작이 가능합니다. 회의를 예약하려면 계정으로 로그인해 주세요.</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>회의 일정 기록을 보려면 계정으로 로그인해야 합니다.</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ 서버 설정 ▾</translation>
     </message>
@@ -8436,6 +8476,15 @@ Greeting: "%2"</source><translation>%1님에게 연락처 요청을 보냅니다
     <message><source>Audio playback test failed unexpectedly.</source><translation>오디오 재생 테스트가 예기치 않게 실패했습니다.</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>스피커 테스트 스레드를 시작할 수 없습니다.</translation></message>
     <message><source>Screen Sharing Display</source><translation>화면 공유 표시</translation></message>
+    <message><source>Application Workspace Mode</source><translation>애플리케이션 작업 공간 모드</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>기존 예약/즉시 화상 회의 모드와 상시 커뮤니티 서버 및 음성 채널 모드 간에 전환합니다.</translation></message>
+    <message><source>Meeting Mode</source><translation>회의 모드</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>기존 회의 모드: 회의 ID로 참가, 예약 캘린더, 전체 화면 회의실.</translation></message>
+    <message><source>Channel Mode</source><translation>채널 모드</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>커뮤니티 채널 모드: 상시 서버, 자유롭게 참여하는 음성 채널, 텍스트 채팅, 화면 공유.</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>작업 공간 모드가 '%1'(으)로 변경되었습니다. 기본 창을 전환하려면 Cohavora를 다시 시작해 주세요.</translation></message>
+    <message><source>Restart Now</source><translation>지금 다시 시작</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>선택한 작업 공간 모드를 적용하기 위해 지금 Cohavora를 다시 시작합니다.</translation></message>
     <message><source>Display Mode</source><translation>표시 모드</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>스마트 모드는 회의 창이 있는 화면을 공유할 때만 회의 창을 최소화하며, 듀얼 모니터 공유 시에는 기본 창을 계속 표시합니다.</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>스마트 (공유 중인 모니터에서 최소화)</translation></message>
@@ -8490,7 +8539,9 @@ Greeting: "%2"</source><translation>%1님에게 연락처 요청을 보냅니다
     <message><source>Send to:</source><translation>받는 사람:</translation></message>
     <message><source>Everyone</source><translation>모두</translation></message>
     <message><source>Private: %1</source><translation>비공개: %1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>비공개 대화 상대가 회의를 나갔습니다. 받는 사람이 '모두'로 전환되었습니다.</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>비공개 메시지 수신자를 사용할 수 없습니다. 보내기 전에 수신자를 선택하세요.</translation></message>
+    <message><source>Expanded</source><translation>펼쳐짐</translation></message>
+    <message><source>Collapsed</source><translation>접힘</translation></message>
     <message><source>Export Chat History</source><translation>채팅 기록 내보내기</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Markdown 파일 (*.md);;모든 파일 (*.*)</translation></message>
     <message><source>Export Failed</source><translation>내보내기 실패</translation></message>
@@ -9486,6 +9537,482 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>이 대화에서 일정 및 연락처 읽기 허용</translation></message>
     <message><source>In-Meeting</source><translation>회의 중</translation></message>
     <message><source>Hands raised</source><translation>손든 참가자</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>서버를 찾을 수 없거나 더 이상 존재하지 않습니다.</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>초대 코드가 유효하지 않거나 만료되었습니다.</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>이 서버에서 해당 작업을 수행할 권한이 없습니다.</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>채널을 찾을 수 없거나 삭제되었습니다.</translation></message>
+    <message><source>This voice channel is full.</source><translation>이 음성 채널이 가득 찼습니다.</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>이 사용자는 회원님의 다이렉트 메시지를 허용하지 않습니다.</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>서버 소유자는 서버에서 나갈 수 없습니다.</translation></message>
+    <message><source>Member Profile</source><translation>멤버 프로필</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>로컬 수신 음량: %1%</translation></message>
+    <message><source>Direct Message</source><translation>다이렉트 메시지</translation></message>
+    <message><source>1v1 Voice</source><translation>1:1 음성</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>1:1 음성 통화 시작</translation></message>
+    <message><source>1v1 Video</source><translation>1:1 영상</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>1:1 영상 통화 시작</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>'%1' 서버에서 나가시겠습니까? 다시 참가하려면 초대 코드가 필요합니다.</translation></message>
+    <message><source>Leave Server</source><translation>서버 나가기</translation></message>
+    <message><source>For 15 minutes</source><translation>15분 동안</translation></message>
+    <message><source>For 1 hour</source><translation>1시간 동안</translation></message>
+    <message><source>For 8 hours</source><translation>8시간 동안</translation></message>
+    <message><source>For 24 hours</source><translation>24시간 동안</translation></message>
+    <message><source>Until I turn it off</source><translation>직접 해제할 때까지</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>방해 금지 해제</translation></message>
+    <message><source>Unpin Message</source><translation>메시지 고정 해제</translation></message>
+    <message><source>Pin Message</source><translation>메시지 고정</translation></message>
+    <message><source>Copy Message Text</source><translation>메시지 텍스트 복사</translation></message>
+    <message><source>Delete Message</source><translation>메시지 삭제</translation></message>
+    <message><source>Invite People</source><translation>멤버 초대</translation></message>
+    <message><source>Create New Channel</source><translation>새 채널 만들기</translation></message>
+    <message><source>Create New Category</source><translation>새 카테고리 만들기</translation></message>
+    <message><source>Notification Settings</source><translation>알림 설정</translation></message>
+    <message><source>Privacy Settings</source><translation>개인정보 설정</translation></message>
+    <message><source>My Server Nickname</source><translation>내 서버 별명</translation></message>
+    <message><source>Hide Muted Channels</source><translation>음소거된 채널 숨기기</translation></message>
+    <message><source>Mark as Read</source><translation>읽음으로 표시</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>방해 금지 (켜짐)</translation></message>
+    <message><source>Do Not Disturb</source><translation>방해 금지</translation></message>
+    <message><source>Collapse All Folders</source><translation>모든 폴더 접기</translation></message>
+    <message><source>Expand All Folders</source><translation>모든 폴더 펼치기</translation></message>
+    <message><source>Copy Server Name</source><translation>서버 이름 복사</translation></message>
+    <message><source>Join Voice Channel</source><translation>음성 채널 참가</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>채널 방해 금지 (켜짐)</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>채널 방해 금지</translation></message>
+    <message><source>Invite Friends</source><translation>친구 초대</translation></message>
+    <message><source>Follow Channel</source><translation>채널 팔로우</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>이 음성 채널 접기</translation></message>
+    <message><source>Collapse All Categories</source><translation>모든 카테고리 접기</translation></message>
+    <message><source>Locate My Channel</source><translation>내 채널로 이동</translation></message>
+    <message><source>Edit Channel</source><translation>채널 편집</translation></message>
+    <message><source>Copy Channel ID</source><translation>채널 ID 복사</translation></message>
+    <message><source>Delete Channel</source><translation>채널 삭제</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>'%1' 채널을 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.</translation></message>
+    <message><source>View Profile</source><translation>프로필 보기</translation></message>
+    <message><source>@Mention %1</source><translation>@%1 멘션</translation></message>
+    <message><source>User Volume</source><translation>사용자 음량</translation></message>
+    <message><source>Local receive volume for %1</source><translation>%1의 로컬 수신 음량</translation></message>
+    <message><source>Mute User Locally</source><translation>이 사용자 로컬 음소거</translation></message>
+    <message><source>Manage Roles</source><translation>역할 관리</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>음성 채널에서 연결 끊기</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Cohavora 게임 내 음성 발화 오버레이</translation></message>
+    <message><source>Not in Voice</source><translation>음성 미참가</translation></message>
+    <message><source>Voice Channel</source><translation>음성 채널</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Cohavora 음성 대기 중</translation></message>
+    <message><source>User Busy</source><translation>상대방 통화 중</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>상대방이 현재 통화 또는 회의 중입니다.</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>상대방이 통화 초대를 거절했습니다.</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>상대방이 응답하지 않았습니다.</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>음성 채널로 전환</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>현재 1:1 통화 또는 호출 중입니다. 현재 1:1 통화를 종료하고 이 음성 채널에 참가하시겠습니까?</translation></message>
+    <message><source>End Call &amp; Join</source><translation>통화 종료 및 참가</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>받은 편지함 (읽지 않은 메시지 또는 친구 요청 %1건)</translation></message>
+    <message><source>Inbox</source><translation>받은 편지함</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>설정 (회의 모드 전환을 위해 재시작 대기 중)</translation></message>
+    <message><source>Screen Share</source><translation>화면 공유</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>화면 공유를 시작하려면 먼저 음성 채널을 더블 클릭하여 참가하세요.</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>공유할 수 있는 화면이나 창을 찾을 수 없습니다.</translation></message>
+    <message><source>Copy Account ID</source><translation>계정 ID 복사</translation></message>
+    <message><source>Profile...</source><translation>프로필…</translation></message>
+    <message><source>Settings...</source><translation>설정…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>AI Copilot 사이드바</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>AI Copilot 사이드바 전환</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>서버 및 다이렉트 메시지 탐색 바</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>채널 사이드바 및 음성 콘솔</translation></message>
+    <message><source>Channel Main Workspace</source><translation>채널 기본 작업 공간</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>회의 모드로 전환</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>현재 음성 채널에서 나가고 지금 다시 시작하여 회의 모드로 전환하시겠습니까?</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>나가기 및 다시 시작</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>현재 음성 채널에 연결되어 있습니다. %1을(를) 종료하시겠습니까?</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>로그인 세션이 설정되지 않았습니다. 다시 로그인해 주세요.</translation></message>
+    <message><source>Signed In on Another Device</source><translation>다른 기기에서 로그인됨</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>다른 기기에서 계정에 로그인되어 이 클라이언트에서 로그아웃되었습니다.</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>계정 비밀번호가 변경되었습니다. 새 비밀번호로 다시 로그인해 주세요.</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>이 기기의 로그인 세션이 만료되었습니다. 다시 로그인해 주세요.</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora가 시스템 트레이로 최소화되었으며 음성 채널 연결 및 알림이 유지됩니다.</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1: [삭제된 메시지입니다]</translation></message>
+    <message><source>Today</source><translation>오늘</translation></message>
+    <message><source>[This message was deleted]</source><translation>[삭제된 메시지입니다]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>음성 / 라이브 채널 초대 · 클릭하여 참가</translation></message>
+    <message><source>Join Now</source><translation>지금 참가</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>빠른 이모지 반응 팝오버</translation></message>
+    <message><source>Replying to %1: %2</source><translation>%1에게 답장: %2</translation></message>
+    <message><source>Insert Emoji</source><translation>이모지 삽입</translation></message>
+    <message><source>Chat Message Input</source><translation>채팅 메시지 입력</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>현재 음성 채널 초대 카드 보내기</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>음성 초대 카드 보내기</translation></message>
+    <message><source>Send Message</source><translation>메시지 보내기</translation></message>
+    <message><source>Cancel Reply</source><translation>답장 취소</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>기본 탐색, 메시지 전송 및 음성 채팅 권한</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>전체 서버 관리 권한(채널, 역할, 음성 관리, 고정, 초대)</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>텍스트 채널 관리, 공지 고정, 메시지 삭제 및 초대 생성</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>음성 채널 인원 제한/비트레이트 관리 및 음성 멤버 연결 해제</translation></message>
+    <message><source>Friend Request</source><translation>친구 요청</translation></message>
+    <message><source>Create Channel</source><translation>채널 만들기</translation></message>
+    <message><source>Channel Type</source><translation>채널 유형</translation></message>
+    <message><source># Text Channel</source><translation># 텍스트 채널</translation></message>
+    <message><source>Channel Name</source><translation>채널 이름</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>예: 일반 / 게임-음성</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>채널 주제 (선택 사항)</translation></message>
+    <message><source>Channel Topic</source><translation>채널 주제</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>인원 제한 (0 = 무제한)</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>음성 채널 인원 제한</translation></message>
+    <message><source>Audio Bitrate</source><translation>오디오 비트레이트</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>음성 채널 오디오 비트레이트</translation></message>
+    <message><source>Please enter a channel name.</source><translation>채널 이름을 입력해 주세요.</translation></message>
+    <message><source>Failed to save changes</source><translation>변경 사항 저장 실패</translation></message>
+    <message><source>Failed to create channel</source><translation>채널 생성 실패</translation></message>
+    <message><source>Server</source><translation>서버</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>'%1'에 친구 초대</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>'%1 · %2'에 친구 초대</translation></message>
+    <message><source>Server Invite Code</source><translation>서버 초대 코드</translation></message>
+    <message><source>Copy Invite Code</source><translation>초대 코드 복사</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>DM으로 친구 빠르게 초대</translation></message>
+    <message><source>Invitable Friends List</source><translation>초대 가능한 친구 목록</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>'%1' 서버에 초대되었습니다. 초대 코드: %2</translation></message>
+    <message><source>Server Settings · %1</source><translation>서버 설정 · %1</translation></message>
+    <message><source>View Roles</source><translation>역할 보기</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>@everyone 및 전체 알림 차단</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>서버 멤버의 다이렉트 메시지 허용</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>서버 역할 및 권한 목록</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>공유할 화면 또는 창 선택</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>디스플레이 또는 앱 창 캡처:</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>화면 공유 캡처 소스</translation></message>
+    <message><source>Display</source><translation>디스플레이</translation></message>
+    <message><source>Share Resolution</source><translation>공유 해상도</translation></message>
+    <message><source>Frame Rate</source><translation>프레임 속도</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>시스템/게임 오디오 함께 공유 (Cohavora 음성 자동 제외)</translation></message>
+    <message><source>System Audio Output Device</source><translation>시스템 오디오 출력 장치</translation></message>
+    <message><source>System Default Output Device</source><translation>시스템 기본 출력 장치</translation></message>
+    <message><source>Stop Current Share</source><translation>현재 공유 중지</translation></message>
+    <message><source>Start Screen Share</source><translation>화면 공유 시작</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>받은 편지함 알림 팝오버</translation></message>
+    <message><source>Sent you a friend request</source><translation>친구 요청을 보냈습니다</translation></message>
+    <message><source>Sent a new direct message</source><translation>새 다이렉트 메시지를 보냈습니다</translation></message>
+    <message><source>Inbox (%1)</source><translation>받은 편지함 (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>모두 확인했습니다! 읽지 않은 다이렉트 메시지나 대기 중인 친구 요청이 없습니다.</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>읽지 않은 DM 및 대기 중 친구 요청 목록</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>눌러서 말하기 (PTT) 단축키 설정</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>원하는 키보드 키 또는 마우스 측면 버튼(예: V, F4, 마우스 4)을 누르세요:</translation></message>
+    <message><source>Save Hotkey</source><translation>단축키 저장</translation></message>
+    <message><source>Mouse 4</source><translation>마우스 4</translation></message>
+    <message><source>Mouse 5</source><translation>마우스 5</translation></message>
+    <message><source>Mouse 3</source><translation>마우스 3</translation></message>
+    <message><source>Speaking...</source><translation>말하는 중…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>눌러서 말하기 (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>음성 감지</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>전역 눌러서 말하기를 사용하려면 '시스템 설정 &gt; 개인정보 보호 및 보안 &gt; 입력 모니터링'에서 권한을 허용하세요.</translation></message>
+    <message><source>Connecting</source><translation>연결 중</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · 자체 호스팅  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · 자체 호스팅  대기</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>RTC 실시간 연결 품질 팝오버</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>RTC 실시간 연결 품질</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>채널: %1
+왕복 지연 시간 (RTT): %2 ms
+업링크 손실률: %3%   다운링크 손실률: %4%
+코덱: %5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>현재 대기 중입니다(활성 오디오/비디오 연결 없음).
+음성 채널을 더블 클릭하여 LiveKit 노드에 즉시 연결하세요.</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>3단 음성 및 장치 콘솔</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>RTC 노드 지연 시간, 패킷 손실률 및 코덱 세부 정보 보기</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>RTC 노드 및 지연 세부 정보</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>AI 노이즈 억제 전환</translation></message>
+    <message><source>AI Noise Suppression</source><translation>AI 노이즈 억제</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>Wayland에서는 게임 내 클릭 통과 오버레이가 아직 지원되지 않습니다</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>현재 디스플레이 환경에서는 게임 내 클릭 통과 오버레이가 지원되지 않습니다</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>게임 내 발화자 오버레이 전환 (창 모드 및 테두리 없는 전체 화면 지원)</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>게임 내 발화자 오버레이 전환</translation></message>
+    <message><source>Game Overlay Window</source><translation>게임 오버레이 창</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>리소스 및 오디오/비디오 원격 측정 모니터</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>리소스 및 원격 측정 모니터</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>음성 채널 및 화면 공유 스테이지로 돌아가기</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>활성 음성 채널 스테이지로 돌아가기</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>음성 채널 연결 끊기</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>카메라 켜기 또는 끄기</translation></message>
+    <message><source>Toggle Camera</source><translation>카메라 전환</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>로컬 음성 녹음 시작 또는 중지</translation></message>
+    <message><source>Toggle Local Recording</source><translation>로컬 녹음 전환</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>화면 공유 및 프로세스 오디오 설정</translation></message>
+    <message><source>Screen Share Settings</source><translation>화면 공유 설정</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>클릭하여 음성 감지 / 눌러서 말하기 전환, 우클릭하여 단축키 변경</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>음성 입력 모드 전환</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>눌러서 말하기 단축키 변경</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>오디오 및 장치 설정 열기</translation></message>
+    <message><source>Audio Settings</source><translation>오디오 설정</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>마이크 음소거 / 음소거 해제</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>마이크 음소거 전환</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>헤드셋 음소거 (마이크도 함께 음소거)</translation></message>
+    <message><source>Toggle Deafen</source><translation>헤드셋 음소거 전환</translation></message>
+    <message><source>Choose Server Template</source><translation>서버 템플릿 선택</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>서버는 친구들과 언제든 모여 음성 채팅, 화면 공유, 텍스트 메시지를 즐길 수 있는 상시 공간입니다.</translation></message>
+    <message><source>Create from Scratch</source><translation>직접 만들기</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>또는 기본 템플릿 선택</translation></message>
+    <message><source>Gaming with Friends</source><translation>친구와 게임</translation></message>
+    <message><source>Clan / Guild</source><translation>클랜 / 길드</translation></message>
+    <message><source>Grow a Community</source><translation>커뮤니티 키우기</translation></message>
+    <message><source>Fan Club</source><translation>팬 클럽</translation></message>
+    <message><source>Study Hub</source><translation>스터디 허브</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>초대 코드나 서버 ID가 있으신가요? 바로 참가 ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>초대 코드 또는 서버 ID로 기존 서버 참가</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>선택한 서버 템플릿의 채널 및 역할 미리 보기</translation></message>
+    <message><source>Next</source><translation>다음</translation></message>
+    <message><source>Choose This Server Template</source><translation>이 서버 템플릿 선택</translation></message>
+    <message><source>Server Name</source><translation>서버 이름</translation></message>
+    <message><source>Node Label (Optional)</source><translation>노드 레이블 (선택 사항)</translation></message>
+    <message><source>Self-Hosted Node</source><translation>자체 호스팅 노드</translation></message>
+    <message><source>Server Node Label</source><translation>서버 노드 레이블</translation></message>
+    <message><source>← Back to Templates</source><translation>← 템플릿으로 돌아가기</translation></message>
+    <message><source>Back to Templates</source><translation>템플릿으로 돌아가기</translation></message>
+    <message><source>Create Now</source><translation>지금 만들기</translation></message>
+    <message><source>Create Server Now</source><translation>지금 서버 만들기</translation></message>
+    <message><source>Join Existing Server</source><translation>기존 서버 참가</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>친구가 공유한 서버 초대 코드 또는 서버 ID를 입력하세요:</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>초대 코드 또는 서버 ID</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>예: INV-893201 또는 서버 ID</translation></message>
+    <message><source>Join Server</source><translation>서버 참가</translation></message>
+    <message><source>Confirm Join Server</source><translation>서버 참가 확인</translation></message>
+    <message><source>Template Channels</source><translation>템플릿 채널</translation></message>
+    <message><source>Template Roles</source><translation>템플릿 역할</translation></message>
+    <message><source>Customize Your Server</source><translation>서버 사용자 지정</translation></message>
+    <message><source>Create Server from "%1"</source><translation>'%1' 템플릿으로 서버 만들기</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>텍스트 채널 %1개, 음성 채널 %2개 및 전체 역할 권한을 초기화합니다.</translation></message>
+    <message><source>%1 Server</source><translation>%1 서버</translation></message>
+    <message><source>%1's %2</source><translation>%1의 %2</translation></message>
+    <message><source>Please enter a server name.</source><translation>서버 이름을 입력해 주세요.</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>서버 생성에 실패했습니다. 잠시 후 다시 시도해 주세요.</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>초대 코드 또는 서버 ID를 입력해 주세요.</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>초대 코드가 유효하지 않거나 만료되었습니다.</translation></message>
+    <message><source>All</source><translation>전체</translation></message>
+    <message><source>Close Friends</source><translation>친한 친구</translation></message>
+    <message><source>Official</source><translation>공식</translation></message>
+    <message><source>Click to start direct message</source><translation>클릭하여 다이렉트 메시지 시작</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>친구 필터 및 다이렉트 메시지 사이드바</translation></message>
+    <message><source>Friends</source><translation>친구</translation></message>
+    <message><source>Add Friend</source><translation>친구 추가</translation></message>
+    <message><source>Direct Messages</source><translation>다이렉트 메시지</translation></message>
+    <message><source>Start New Direct Message</source><translation>새 다이렉트 메시지 시작</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>빠른 전환기 (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>친구 카테고리 필터 목록</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>다이렉트 메시지 대화 목록</translation></message>
+    <message><source>Message</source><translation>메시지</translation></message>
+    <message><source>Voice</source><translation>음성</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>이 사용자의 모든 다이렉트 메시지 및 통화 요청을 차단했습니다</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>음성 채널 초대 보내기</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>음성 채널 초대 카드를 보내려면 먼저 서버 음성 채널에 참가하세요.</translation></message>
+    <message><source>Online Friends (%1)</source><translation>온라인 친구 (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>친한 친구 (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>전체 친구 (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>친구 요청 (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>차단됨 (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>내 계정 ID: %1#%2 (친구가 계정 또는 사용자 ID를 입력해 추가할 수 있습니다)</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>%1에게 메시지 보내기 — Enter로 전송…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>참가 중인 음성 채널로 초대</translation></message>
+    <message><source>Remove Close Friend</source><translation>친한 친구 해제</translation></message>
+    <message><source>Mark as Close Friend</source><translation>친한 친구로 지정</translation></message>
+    <message><source>Block User</source><translation>사용자 차단</translation></message>
+    <message><source>Remove Friend</source><translation>친구 삭제</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>친구 '%1'을(를) 삭제하시겠습니까?</translation></message>
+    <message><source>Remove</source><translation>제거</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>음성 채널로 초대</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>현재 음성 채널에 참가하고 있지 않습니다. 친구를 초대하기 전에 서버 음성 채널을 더블 클릭하여 참가하세요.</translation></message>
+    <message><source>Searching for user...</source><translation>사용자 검색 중…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>일치하는 사용자를 찾을 수 없습니다. 계정 또는 사용자 ID를 확인해 주세요.</translation></message>
+    <message><source>Failed to send friend request.</source><translation>친구 요청 전송에 실패했습니다.</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>'%1'님과 친구가 되었습니다!</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>'%1'님에게 친구 요청을 보냈습니다.</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>친구 및 다이렉트 메시지 작업 공간</translation></message>
+    <message><source>Search friends by name or account...</source><translation>이름 또는 계정으로 친구 검색…</translation></message>
+    <message><source>Search Friends</source><translation>친구 검색</translation></message>
+    <message><source>Friends Directory List</source><translation>친구 목록</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>계정 또는 사용자 ID 입력 (예: 10001)</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>친구 계정 또는 사용자 ID 입력</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>인증 인사말 (선택 사항)</translation></message>
+    <message><source>Friend Request Greeting</source><translation>친구 요청 인사말</translation></message>
+    <message><source>Send Friend Request</source><translation>친구 요청 보내기</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>대기 중인 친구 요청 목록</translation></message>
+    <message><source>Blocked Users List</source><translation>차단된 사용자 목록</translation></message>
+    <message><source> Voice Call</source><translation> 음성 통화</translation></message>
+    <message><source> Video Call</source><translation> 영상 통화</translation></message>
+    <message><source>Direct Message History</source><translation>다이렉트 메시지 기록</translation></message>
+    <message><source>No new messages</source><translation>새 메시지 없음</translation></message>
+    <message><source>LIVE</source><translation>라이브</translation></message>
+    <message><source>Muted Locally</source><translation>로컬 음소거됨</translation></message>
+    <message><source>ID Copied</source><translation>ID 복사됨</translation></message>
+    <message><source>No Server Selected</source><translation>선택된 서버 없음</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>서버 채널 트리 사이드바</translation></message>
+    <message><source>Server Menu</source><translation>서버 메뉴</translation></message>
+    <message><source>Click to copy server ID</source><translation>클릭하여 서버 ID 복사</translation></message>
+    <message><source>Copy Server ID</source><translation>서버 ID 복사</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>텍스트 및 음성 채널 트리</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · 클릭하여 멤버 펼치기/접기 · 더블 클릭하여 음성 참가</translation></message>
+    <message><source>Text Channels</source><translation>텍스트 채널</translation></message>
+    <message><source>Voice Channels</source><translation>음성 채널</translation></message>
+    <message><source>Online - %1</source><translation>온라인 - %1</translation></message>
+    <message><source>Offline - %1</source><translation>오프라인 - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>음성 채널 참가 중</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>서버 온라인 및 오프라인 멤버 목록</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> 친구 초대 / 파티 구성  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>서버에 친구 초대</translation></message>
+    <message><source>Server Members List</source><translation>서버 멤버 목록</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>다이렉트 메시지 및 친구</translation></message>
+    <message><source>Create or Join Server</source><translation>서버 만들기 또는 참가</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1 (방해 금지)</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · 클릭하여 온라인 상태 및 계정 메뉴 전환</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>친구 및 서버 탐색 바</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>친구 항목 및 참가한 서버 목록</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>현재 사용자 상태 및 계정 메뉴</translation></message>
+    <message><source>Friend</source><translation>친구</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · 음성 채널</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>친구, 다이렉트 메시지, 텍스트/음성 채널 또는 서버 검색</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>친구, DM, 텍스트/음성 채널 또는 서버 검색…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>빠른 전환기 검색 결과</translation></message>
+    <message><source>Text Channel</source><translation>텍스트 채널</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>#%1에 메시지 보내기 — Enter로 전송 (Shift+Enter 줄바꿈)…</translation></message>
+    <message><source>%1 results</source><translation>결과 %1건</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>채널 고정 메시지 팝오버</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 고정된 메시지</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>채널 고정 메시지 목록</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>고정된 메시지 (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>텍스트 채널 작업 공간</translation></message>
+    <message><source> Invite</source><translation> 초대</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>채널에 친구 초대</translation></message>
+    <message><source>Search messages in this channel...</source><translation>이 채널의 메시지 검색…</translation></message>
+    <message><source>Search Channel Messages</source><translation>채널 메시지 검색</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>채널 검색 바 닫기</translation></message>
+    <message><source>Text Channel Messages</source><translation>텍스트 채널 메시지</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>채널 방해 금지 빠른 설정</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>채널 방해 금지 메뉴</translation></message>
+    <message><source>View Pinned Messages</source><translation>고정된 메시지 보기</translation></message>
+    <message><source>Pinned Messages</source><translation>고정된 메시지</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>멤버 목록 표시 또는 숨기기</translation></message>
+    <message><source>Toggle Member Roster</source><translation>멤버 목록 전환</translation></message>
+    <message><source>Toggle Channel Search</source><translation>채널 검색 전환</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>순수 음성 스테이지 듀얼 히어로 카드</translation></message>
+    <message><source>Waiting for Members</source><translation>멤버 대기 중</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>친구를 초대해 함께 음성 채팅하거나 HD 화면을 공유하세요</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # 텍스트 채널로 돌아가기</translation></message>
+    <message><source>HD Share</source><translation>HD 공유</translation></message>
+    <message><source>Camera Video</source><translation>카메라 영상</translation></message>
+    <message><source>Original · High FPS</source><translation>원본 · 고프레임</translation></message>
+    <message><source>HD Video</source><translation>HD 비디오</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 전체 멤버 (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>음성 채널 채팅</translation></message>
+    <message><source>Message this voice channel...</source><translation>이 음성 채널에 메시지 보내기…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>음성 채널 및 화면 공유 스테이지 작업 공간</translation></message>
+    <message><source>Free Mode</source><translation>자유 모드</translation></message>
+    <message><source>Share Focus</source><translation>공유 우선</translation></message>
+    <message><source>Share Focus Mode</source><translation>공유 우선 모드</translation></message>
+    <message><source>Grid View Mode</source><translation>그리드 보기 모드</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>화면 공유 시작 또는 중지</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>화면 공유 빠른 버튼</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>음성 채널 텍스트 채팅 표시 또는 숨기기</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>음성 채널 채팅 전환</translation></message>
+    <message><source>App Audio</source><translation>앱 오디오</translation></message>
+    <message><source>Stream Receive Volume</source><translation>스트림 수신 음량</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>음성 스테이지 멤버 카드</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>음성 채널 전체 멤버 서랍</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>마지막으로 본 텍스트 채널로 돌아가기 (음성 연결 유지)</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>마지막으로 본 텍스트 채널로 돌아가기</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>참가 중인 전체 음성 멤버 서랍 전환</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>음성 채널 채팅 접기</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>음성 채널 채팅 닫기</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>이 음성 채널 전용 실시간 채팅 — 음성 대화를 끊지 않고 링크를 공유하세요.</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>음성 채널 채팅 메시지</translation></message>
+    <message><source>Mouse Button</source><translation>마우스 버튼</translation></message>
+    <message><source>Push to Talk</source><translation>눌러서 말하기</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>설정 (채널 모드 전환을 위해 재시작 대기 중)</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>채널 모드로 전환</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>현재 회의에서 나가고 지금 다시 시작하여 채널 모드로 전환하시겠습니까?</translation></message>
+    <message><source>Edit Category</source><translation>카테고리 편집</translation></message>
+    <message><source>Type</source><translation>유형</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 음성 채널</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 채널 카테고리</translation></message>
+    <message><source>Category Name</source><translation>카테고리 이름</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>예: 게임 스쿼드 / 공지사항</translation></message>
+    <message><source>Create Category</source><translation>카테고리 만들기</translation></message>
+    <message><source>Please enter a category name.</source><translation>카테고리 이름을 입력해 주세요.</translation></message>
+    <message><source>Failed to create</source><translation>만들기 실패</translation></message>
+    <message><source>Server Display Nickname</source><translation>서버 표시 별명</translation></message>
+    <message><source>Server Nickname</source><translation>서버 별명</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>이 서버의 별명 입력</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>이 별명은 현재 서버에서만 적용됩니다. 비워 두고 저장하면 기본 프로필 별명으로 복원됩니다.</translation></message>
+    <message><source>Failed to save nickname</source><translation>별명 저장 실패</translation></message>
+    <message><source>Delete "%1"</source><translation>'%1' 삭제</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ %1을(를) 삭제하시겠습니까? 기존 모든 콘텐츠가 영구적으로 손실되며 되돌릴 수 없습니다!</translation></message>
+    <message><source>Enter Server Name</source><translation>서버 이름 입력</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>삭제를 확인하려면 '%1'을(를) 입력하세요</translation></message>
+    <message><source>Delete Server</source><translation>서버 삭제</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>서버 삭제에 실패했습니다. 서버가 최신 상태인지 확인한 후 다시 시도해 주세요.</translation></message>
+    <message><source>Untitled Server</source><translation>이름 없는 서버</translation></message>
+    <message><source>Private Server</source><translation>비공개 서버</translation></message>
+    <message><source>%1 Online</source><translation>%1 온라인</translation></message>
+    <message><source>Text</source><translation>텍스트</translation></message>
+    <message><source>Category</source><translation>카테고리</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>제한 %1 · %2 kbps</translation></message>
+    <message><source>Unlimited</source><translation>무제한</translation></message>
+    <message><source>Channel category group</source><translation>채널 카테고리 그룹</translation></message>
+    <message><source>No channel topic yet</source><translation>채널 주제 없음</translation></message>
+    <message><source>Kick</source><translation>내보내기</translation></message>
+    <message><source>Roles</source><translation>역할</translation></message>
+    <message><source>Owner</source><translation>소유자</translation></message>
+    <message><source>In Voice · %1</source><translation>음성 중 · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>온라인 · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>오프라인 · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>역할 및 권한</translation></message>
+    <message><source>Management</source><translation>관리</translation></message>
+    <message><source>Channels</source><translation>채널</translation></message>
+    <message><source>User Management</source><translation>사용자 관리</translation></message>
+    <message><source>Members</source><translation>멤버</translation></message>
+    <message><source>Invites</source><translation>초대</translation></message>
+    <message><source>Personal Preferences</source><translation>개인 환경설정</translation></message>
+    <message><source>Server Settings Navigation</source><translation>서버 설정 탐색</translation></message>
+    <message><source>Server Overview</source><translation>서버 개요</translation></message>
+    <message><source>Server Basic Info</source><translation>서버 기본 정보</translation></message>
+    <message><source>Server Icon Text</source><translation>서버 아이콘 텍스트</translation></message>
+    <message><source>1–2 characters</source><translation>1–2자</translation></message>
+    <message><source>Server Icon</source><translation>서버 아이콘</translation></message>
+    <message><source>Server Description</source><translation>서버 설명</translation></message>
+    <message><source>Briefly describe your server</source><translation>서버를 간단히 소개해 주세요</translation></message>
+    <message><source>Edit Server Info</source><translation>서버 정보 편집</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>서버 카드 그라데이션 색상</translation></message>
+    <message><source>Card Color %1</source><translation>카드 색상 %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>서버 리전 및 ID</translation></message>
+    <message><source>Server Region</source><translation>서버 리전</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>화남 (선전)</translation></message>
+    <message><source>East China (Shanghai)</source><translation>화동 (상하이)</translation></message>
+    <message><source>North China (Beijing)</source><translation>화북 (베이징)</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>서남 (청두)</translation></message>
+    <message><source>Hong Kong, China</source><translation>중국 홍콩</translation></message>
+    <message><source>Singapore</source><translation>싱가포르</translation></message>
+    <message><source>Server ID</source><translation>서버 ID</translation></message>
+    <message><source>Copy ID</source><translation>ID 복사</translation></message>
+    <message><source>+ Create Category</source><translation>+ 카테고리 만들기</translation></message>
+    <message><source>+ Create Channel</source><translation>+ 채널 만들기</translation></message>
+    <message><source>Channel Management List</source><translation>채널 관리 목록</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>'%1'을(를) 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.</translation></message>
+    <message><source>Confirm Delete</source><translation>삭제 확인</translation></message>
+    <message><source>Search Server Members</source><translation>서버 멤버 검색</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>이름 또는 사용자 ID로 멤버 검색…</translation></message>
+    <message><source>Server Member Management List</source><translation>서버 멤버 관리 목록</translation></message>
+    <message><source>Remove from Server</source><translation>서버에서 제거</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>'%1'님을 이 서버에서 제거하시겠습니까?</translation></message>
+    <message><source>Confirm Remove</source><translation>삭제 확인</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>아래 초대 코드 또는 8자리 서버 ID를 공유하면 친구가 이 서버에 바로 참가할 수 있습니다.</translation></message>
+    <message><source>Generate New Invite Code</source><translation>새 초대 코드 생성</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>서버 방해 금지</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>서버 방해 금지 기간</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>채널 목록에서 음소거된 채널 숨기기</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>기본 별명을 사용하려면 비워 두세요</translation></message>
+    <message><source>Save Nickname</source><translation>별명 저장</translation></message>
+    <message><source>No description yet</source><translation>아직 설명이 없습니다</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>서버 이름은 비워 둘 수 없습니다.</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>서버 정보 업데이트에 실패했습니다. 서버가 최신 상태인지 확인해 주세요.</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>카드 색상 저장에 실패했습니다. 서버가 최신 상태인지 확인해 주세요.</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>서버 리전 저장에 실패했습니다. 서버가 최신 상태인지 확인해 주세요.</translation></message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

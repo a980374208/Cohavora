@@ -215,4 +215,10 @@ inline void selectScreenShareResolution(QComboBox &combo, int resolution) {
     combo.setCurrentIndex(index >= 0 ? index : combo.findData(static_cast<int>(livekit::ScreenShareResolution::Auto)));
 }
 
+inline bool showingScreenShareResolutionFallback(const QComboBox &combo, int saved) {
+    return saved != static_cast<int>(livekit::ScreenShareResolution::Auto) &&
+        combo.currentData().toInt() == static_cast<int>(livekit::ScreenShareResolution::Auto) &&
+        combo.findData(saved) < 0;
+}
+
 } // namespace MeetingUI

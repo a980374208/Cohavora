@@ -5,6 +5,7 @@
 
 #include "src/core/meeting_chat_types.h"
 #include "src/core/meeting_coordinator.h"
+#include "src/ui/meeting_chat_model.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QMimeData>
@@ -38,8 +39,6 @@ class AppSurfaceHost;
 namespace OpenMeeting {
 
 class MeetingChatItemDelegate;
-class MeetingChatFilterProxyModel;
-class MeetingChatModel;
 
 // ----------------------------------------------------
 // ChatInputEdit: Multi-line input box supporting Enter-to-send and clipboard image paste (Ctrl+V)
@@ -83,7 +82,7 @@ public:
     explicit MeetingChatSidebarWidget(QWidget *parent = nullptr);
     ~MeetingChatSidebarWidget() override = default;
 
-    void appendMessage(const ChatMessageItem &msg);
+    void appendMessage(const ChatMessageItem &msg, const RemoteChatOrigin &origin = {});
     void setPersistedMessages(const QVector<ChatMessageItem> &messages);
     void updateMessageStatus(
         const QString &messageId,
@@ -103,7 +102,8 @@ public:
         bool isPrivate = false,
         const QString &recipientIdentity = QString(),
         const QString &recipientName = QString(),
-        uint64_t displayOrder = 0);
+        uint64_t displayOrder = 0,
+        const RemoteChatSender &sender = {});
     void updateReceivingProgress(const QString &transferId, int progress);
     void completeReceivingMedia(
         const QString &transferId,
@@ -117,6 +117,9 @@ public:
         const QString &actorIdentity,
         const QString &actorName,
         bool bypassSenderCheck = false);
+    [[nodiscard]] ChatRecallResult markRemoteRecalled(
+        const RemoteChatOrigin &origin, bool isPrivate, const QString &recipientIdentity,
+        const QString &actorName);
 
     void setParticipants(const std::vector<ParticipantInfo> &participants);
     void setMeetingInfo(const QString &meetingId, const QString &meetingTitle);
@@ -175,8 +178,25 @@ private:
     void handleDroppedFiles(const QStringList &filePaths);
     void setDropOverlayVisible(bool visible);
     void openImagePreviewForId(const QString &messageId);
+    void showMessageMenu(const QModelIndex &proxyIdx, const QPoint &pos, bool keyboard);
     void handleFileActionForId(const QString &messageId);
     void showTransientStatusHint(const QString &text);
+    struct RecipientBinding {
+        livekit::ParticipantTicket ticket;
+        bool native;
+    };
+    using Recipient = std::shared_ptr<const RecipientBinding>;
+    struct SendTarget {
+        QString meeting;
+        QString identity;
+        Recipient binding;
+    };
+    Recipient availableRecipient(const QString &identity) const;
+    Recipient messageRecipient(const ChatMessageItem &item) const;
+    bool retryRecipientAvailable(const ChatMessageItem &item) const;
+    SendTarget sendTarget() const;
+    bool confirmTarget(const SendTarget &target);
+    void recipientUnavailable();
     static void showImagePreviewDialog(const QImage &img, const QString &title, QWidget *parent = nullptr);
 
     QLabel *_titleLabel = nullptr;
@@ -199,6 +219,9 @@ private:
 
     QWidget *_inputContainer = nullptr;
     QComboBox *_recipientCombo = nullptr;
+    QHash<QString, Recipient> _recipients;
+    QHash<QString, SendTarget> _privateTargets;
+    bool _sendingText = false;
     QLabel *_recipientNoticeLabel = nullptr;
     QTimer *_recipientNoticeTimer = nullptr;
     ChatInputEdit *_inputEdit = nullptr;

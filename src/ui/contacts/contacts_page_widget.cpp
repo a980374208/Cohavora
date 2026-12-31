@@ -28,6 +28,8 @@
 #include <QtCore/QItemSelectionModel>
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
+#include <QtGui/QContextMenuEvent>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtCore/qglobal.h>
@@ -109,6 +111,95 @@ QString deptNamesForProfile(
     }
     return names.join(QStringLiteral(" / "));
 }
+
+class ContactRequestsView final : public QListView {
+public:
+    ContactRequestsView(OpenMeeting::ContactCatalogController &catalog, OpenMeeting::SessionManager &session,
+                        ContactRequestItemDelegate &delegate, QWidget *parent)
+        : QListView(parent), _catalog(catalog), _session(session) {
+        setSelectionMode(SingleSelection);
+        connect(&delegate, &ContactRequestItemDelegate::acceptRequested, this,
+                [this](const QString &id) { submit(id, true); });
+        connect(&delegate, &ContactRequestItemDelegate::declineRequested, this,
+                [this](const QString &id) { submit(id, false); });
+        connect(this, &QListView::activated, this, [this](const QModelIndex &index) {
+            openActions(index, visualRect(index).center());
+        });
+        connect(&_session, &OpenMeeting::SessionManager::authenticationReset, this, [this] {
+            if (_menu) _menu->close();
+        });
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent *event) override {
+        const auto key = event->key();
+        if ((event->modifiers() == Qt::NoModifier &&
+             (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space || key == Qt::Key_Menu)) ||
+            (key == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier)) {
+            if (!event->isAutoRepeat()) openActions(currentIndex(), visualRect(currentIndex()).center());
+            event->accept();
+            return;
+        }
+        QListView::keyPressEvent(event);
+    }
+
+    void contextMenuEvent(QContextMenuEvent *event) override {
+        const bool keyboard = event->reason() == QContextMenuEvent::Keyboard;
+        const auto index = keyboard ? currentIndex() : indexAt(event->pos());
+        openActions(index, keyboard ? visualRect(index).center() : event->pos());
+        event->accept();
+    }
+
+private:
+    void submit(const QString &id, bool accept, const QString &expectedPeer = {}) {
+        if (id.isEmpty() || !_session.isLoggedIn() || _session.isSessionInvalidating()) return;
+        for (const auto &request : _catalog.requests()) {
+            if (request.requestId != id) continue;
+            if (request.toUserId == _session.userId() && !request.fromUserId.isEmpty() &&
+                (expectedPeer.isEmpty() || request.fromUserId == expectedPeer) &&
+                request.status == OpenMeeting::ContactRequestStatus::Pending)
+                _catalog.handleContactRequest(id, accept);
+            return;
+        }
+    }
+
+    void openActions(const QModelIndex &index, const QPoint &position) {
+        if ((_menu && _menu->isVisible()) || !index.isValid() || index.model() != model() ||
+            !index.data(RequestIncomingRole).toBool() ||
+            index.data(RequestStatusRole).toInt() != static_cast<int>(OpenMeeting::ContactRequestStatus::Pending))
+            return;
+        const auto id = index.data(RequestIdRole).toString();
+        const auto peer = index.data(RequestPeerUserIdRole).toString();
+        const auto generation = _session.authGeneration();
+        const auto name = index.data(Qt::AccessibleTextRole).toString();
+        if (id.isEmpty() || peer.isEmpty()) return;
+        setCurrentIndex(index);
+        auto *menu = new QMenu(this);
+        _menu = menu;
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->setObjectName(QStringLiteral("contactRequestActions"));
+        menu->setAccessibleName(name);
+        AppTheme::styleMenu(*menu, currentThemeTone());
+        // The catalog can reorder or resolve the request while the menu is
+        // open. Never use a row number, QModelIndex or the new selection here.
+        const auto act = [this, id, peer, generation](bool accept) {
+            if (_session.authGeneration() == generation && isVisible()) submit(id, accept, peer);
+        };
+        connect(menu->addAction(QCoreApplication::translate("MeetingUI", "Accept")), &QAction::triggered,
+                this, [act] { act(true); });
+        connect(menu->addAction(QCoreApplication::translate("MeetingUI", "Decline")), &QAction::triggered,
+                this, [act] { act(false); });
+        connect(menu, &QMenu::aboutToHide, this, [this] {
+            if (isVisible() && isEnabled()) setFocus(Qt::PopupFocusReason);
+        });
+        menu->popup(viewport()->mapToGlobal(position));
+        menu->setActiveAction(menu->actions().first());
+    }
+
+    OpenMeeting::ContactCatalogController &_catalog;
+    OpenMeeting::SessionManager &_session;
+    QPointer<QMenu> _menu;
+};
 
 class ContactsBadgeLabel final : public QLabel {
 public:
@@ -933,7 +1024,8 @@ void ContactsPageWidget::initUi() {
     auto *addLayout = new QVBoxLayout(addCard);
     addLayout->setContentsMargins(16, 14, 16, 14);
     addLayout->setSpacing(10);
-    auto *addTitle = new QLabel(QCoreApplication::translate("MeetingUI", "Add External Contact"), addCard);
+    auto *addTitle = new QLabel(addCard);
+    addTitle->setObjectName(QStringLiteral("contactQuickAddTitle"));
     Style::setTypographyRole(*addTitle, Style::TypographyRole::Title);
     addTitle->setFont(Style::fontFor(Style::TypographyRole::Title));
     addLayout->addWidget(addTitle);
@@ -943,13 +1035,11 @@ void ContactsPageWidget::initUi() {
     _quickAddAccountEdit = new QLineEdit(addCard);
     _quickAddAccountEdit->setObjectName(QStringLiteral("contactQuickAddAccount"));
     Style::setSizeVariant(*_quickAddAccountEdit, Style::SizeVariant::Compact);
-    _quickAddAccountEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter exact account, email, or employee no."));
     _quickAddGreetingEdit = new QLineEdit(addCard);
     _quickAddGreetingEdit->setObjectName(QStringLiteral("contactQuickAddGreeting"));
     Style::setSizeVariant(*_quickAddGreetingEdit, Style::SizeVariant::Compact);
     _quickAddGreetingEdit->setMaxLength(120);
-    _quickAddGreetingEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Greeting message (optional)"));
-    _quickAddSendBtn = new QPushButton(QCoreApplication::translate("MeetingUI", "Send Request"), addCard);
+    _quickAddSendBtn = new QPushButton(addCard);
     _quickAddSendBtn->setObjectName(QStringLiteral("contactQuickAddSend"));
     Style::setControlRole(*_quickAddSendBtn, Style::ControlRole::Primary);
     Style::setSizeVariant(*_quickAddSendBtn, Style::SizeVariant::Compact);
@@ -972,7 +1062,8 @@ void ContactsPageWidget::initUi() {
     addLayout->addWidget(_quickAddStatusLabel);
     reqOuter->addWidget(addCard);
 
-    auto *inboxTitle = new QLabel(QCoreApplication::translate("MeetingUI", "Contact Requests"), _requestsPage);
+    auto *inboxTitle = new QLabel(_requestsPage);
+    inboxTitle->setObjectName(QStringLiteral("contactsRequestsTitle"));
     inboxTitle->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     Style::setTypographyRole(*inboxTitle, Style::TypographyRole::Title);
     inboxTitle->setFont(Style::fontFor(Style::TypographyRole::Title));
@@ -986,14 +1077,7 @@ void ContactsPageWidget::initUi() {
 
     _requestModel = new ContactRequestListModel(this);
     _requestDelegate = new ContactRequestItemDelegate(this);
-    connect(_requestDelegate, &ContactRequestItemDelegate::acceptRequested, this, [this](const QString &requestId) {
-        _catalog.handleContactRequest(requestId, true);
-    });
-    connect(_requestDelegate, &ContactRequestItemDelegate::declineRequested, this, [this](const QString &requestId) {
-        _catalog.handleContactRequest(requestId, false);
-    });
-
-    _requestsListView = new QListView(_requestsPage);
+    _requestsListView = new ContactRequestsView(_catalog, _session, *_requestDelegate, _requestsPage);
     _requestsListView->setObjectName(QStringLiteral("contactsRequestsListView"));
     _requestsListView->setAutoFillBackground(false);
     Style::setSurfaceRole(*_requestsListView, Style::SurfaceRole::ContentTransparent);
@@ -1004,7 +1088,6 @@ void ContactsPageWidget::initUi() {
     _requestsListView->setModel(_requestModel);
     _requestsListView->setItemDelegate(_requestDelegate);
     _requestsListView->setUniformItemSizes(true);
-    _requestsListView->setSelectionMode(QAbstractItemView::NoSelection);
     _requestsListView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     _requestsListView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     _requestsListView->setFrameShape(QFrame::NoFrame);
@@ -1027,6 +1110,7 @@ void ContactsPageWidget::retranslateUi() {
     }
     if (_requestsEntryTitle) {
         _requestsEntryTitle->setText(QCoreApplication::translate("MeetingUI", "Requests"));
+        _requestsEntryBtn->setAccessibleName(_requestsEntryTitle->text());
     }
     if (_segContactsBtn) {
         _segContactsBtn->setText(QCoreApplication::translate("MeetingUI", "Contacts"));
@@ -1049,6 +1133,17 @@ void ContactsPageWidget::retranslateUi() {
     if (_detailSelfHistoryTitle) {
         _detailSelfHistoryTitle->setText(QCoreApplication::translate("MeetingUI", "My Employee No. & Organization History (Only Visible to You)"));
     }
+    if (auto *title = _requestsPage->findChild<QLabel *>(QStringLiteral("contactQuickAddTitle")))
+        title->setText(QCoreApplication::translate("MeetingUI", "Add External Contact"));
+    _quickAddAccountEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Enter exact account, email, or employee no."));
+    _quickAddAccountEdit->setAccessibleName(_quickAddAccountEdit->placeholderText());
+    _quickAddGreetingEdit->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Greeting message (optional)"));
+    _quickAddGreetingEdit->setAccessibleName(_quickAddGreetingEdit->placeholderText());
+    _quickAddSendBtn->setText(QCoreApplication::translate("MeetingUI", "Send Request"));
+    const auto requestsTitle = QCoreApplication::translate("MeetingUI", "Contact Requests");
+    if (auto *title = _requestsPage->findChild<QLabel *>(QStringLiteral("contactsRequestsTitle")))
+        title->setText(requestsTitle);
+    _requestsListView->setAccessibleName(requestsTitle);
     if (_requestsEmptyLabel) {
         _requestsEmptyLabel->setText(QCoreApplication::translate("MeetingUI", "No contact requests yet."));
     }
@@ -1581,7 +1676,16 @@ void ContactsPageWidget::updateRequestsBadge() {
 
 void ContactsPageWidget::rebuildRequestsView() {
     if (!_requestModel || !_requestsListView) return;
+    const auto selectedId = _requestsListView->currentIndex().data(RequestIdRole).toString();
     _requestModel->setRequests(_catalog.requests(), _session.userId());
+    if (!selectedId.isEmpty()) {
+        for (int row = 0; row < _requestModel->rowCount(); ++row) {
+            if (_requestModel->entryAt(row)->requestId == selectedId) {
+                _requestsListView->setCurrentIndex(_requestModel->index(row, 0));
+                break;
+            }
+        }
+    }
     const bool empty = (_requestModel->rowCount() == 0);
     if (_requestsEmptyLabel) {
         _requestsEmptyLabel->setVisible(empty);

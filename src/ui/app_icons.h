@@ -23,4 +23,5 @@ enum class Icon {
 // decoding every standard-icon resolution during window construction.
 QIcon icon(Icon kind);
 QIcon icon(Icon kind, ColorRole role);
+QIcon settingsButtonIcon(bool restartPending, qreal dpr);
 } // namespace MeetingUI::AppTheme

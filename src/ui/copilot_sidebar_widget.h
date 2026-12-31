@@ -102,7 +102,6 @@ private:
 	bool addPendingImageFromFile(const QString &filePath, QString *outError = nullptr);
 	bool addPendingImageFromQImage(const QImage &image, const QString &sourceName, QString *outError = nullptr);
 	void removePendingImageAt(int index);
-	void clearPendingImages();
 	void rebuildAttachmentPreviewStrip();
 	void showRequestError(const QString &safeError);
 	void clearRequestError();
@@ -134,10 +133,7 @@ private:
 	void handleInternalActionUrl(const QUrl &url);
 	void onNewChatClicked();
 	void onExportConversationClicked();
-	void beginEditingMessage(
-		const QString &messageId,
-		const QString &content,
-		const QVector<AgentContextChip> &chips);
+	void beginEditingMessage(const QString &messageId);
 	void cancelEditingMessage();
 	void syncLeftEdgeShadow();
 	void syncInnerLeftEdgeShadow();
@@ -253,6 +249,7 @@ private:
 	QString _fullModePermText;
 
 	QVector<AgentContextChip> _pendingContextChips;
+	bool _submittingDraft = false;
 	QVector<AgentImageAttachment> _pendingImages;
 	QVector<QPixmap> _pendingThumbnails;
 	QString _lastAttachmentError;

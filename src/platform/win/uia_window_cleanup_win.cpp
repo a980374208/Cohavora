@@ -175,7 +175,8 @@ bool IsSafeForIdleDisconnectAll() noexcept {
 		}
 		if (win->isVisible() &&
 				(win->type() != Qt::Window ||
-				 win->objectName() != QLatin1String("MeetingMainWindowWindow"))) {
+				 (win->objectName() != QLatin1String("MeetingMainWindowWindow") &&
+				  win->objectName() != QLatin1String("ChannelMainWindowWindow")))) {
 			return false;
 		}
 	}

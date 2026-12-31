@@ -993,6 +993,20 @@ void CohavoraStyle::drawPrimitive(PrimitiveElement element,
   }
 
   case PE_FrameFocusRect:
+    if (const auto *btn = qobject_cast<const QAbstractButton *>(widget)) {
+      if (!option->state.testFlag(State_KeyboardFocusChange)) {
+        return;
+      }
+      const QRectF targetRect = QRectF(btn->rect());
+      const qreal radius = (targetRect.height() >= 26.0 &&
+                            targetRect.width() > targetRect.height() * 1.8)
+          ? (targetRect.height() * 0.5)
+          : 6.0;
+      Primitives::drawFocusRing(*painter, targetRect, radius,
+                                AppTheme::color(AppTheme::ColorRole::Accent),
+                                0.72);
+      return;
+    }
     if (option->state.testFlag(State_KeyboardFocusChange) || hasFocus) {
       Primitives::drawFocusRing(*painter, rect, 6.0,
                                 AppTheme::color(AppTheme::ColorRole::Accent),
@@ -1474,17 +1488,29 @@ void CohavoraStyle::drawControl(ControlElement element,
       return;
     }
 
+    const QMenu *menuWidget = qobject_cast<const QMenu *>(widget);
+    const QAction *menuAction =
+        menuWidget ? menuWidget->actionAt(option->rect.center()) : nullptr;
+    const bool isDanger =
+        menuAction && menuAction->property("cohavoraDanger").toBool();
+
     const bool selected = option->state.testFlag(State_Selected) && enabled;
     if (selected) {
+      const QColor dangerSoft = Style::withOpacity(
+          AppTheme::color(AppTheme::ColorRole::Danger),
+          AppTheme::effectiveTheme() == AppTheme::Theme::Dark ? 0.22 : 0.12);
       Primitives::drawPillSelection(
           *painter, rect.adjusted(4.0, 1.0, -4.0, -1.0), 6.0,
-          AppTheme::color(AppTheme::ColorRole::AccentSoft));
+          isDanger ? dangerSoft
+                   : AppTheme::color(AppTheme::ColorRole::AccentSoft));
     }
 
     const QColor fg = disabled
         ? AppTheme::color(AppTheme::ColorRole::TextMuted)
-        : (selected ? AppTheme::color(AppTheme::ColorRole::Accent)
-                    : AppTheme::color(AppTheme::ColorRole::Text));
+        : (isDanger
+               ? AppTheme::color(AppTheme::ColorRole::Danger)
+               : (selected ? AppTheme::color(AppTheme::ColorRole::Accent)
+                           : AppTheme::color(AppTheme::ColorRole::Text)));
 
     int xLeft = option->rect.left() + 12;
     const int xRight = option->rect.right() - 12;

@@ -24,11 +24,14 @@
 #include <QtCore/QEvent>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QPersistentModelIndex>
 #include <QtCore/QPointer>
 #include <QtCore/QSaveFile>
+#include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QClipboard>
+#include <QtGui/QContextMenuEvent>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
@@ -58,6 +61,11 @@ namespace Style = MeetingUI::Style;
 namespace {
 
 constexpr qint64 kRecallWindowMs = 120 * 1000;
+
+bool canRecall(const ChatMessageItem &item) {
+    return !item.id.isEmpty() && !item.isRecalled && item.isMine && item.status == MessageSendStatus::Sent &&
+        (item.timestamp <= 0 || QDateTime::currentMSecsSinceEpoch() - item.timestamp <= kRecallWindowMs);
+}
 constexpr qint64 kMaxMediaFileBytes = 15LL * 1024 * 1024;
 
 struct ConfirmFileEntry {
@@ -631,6 +639,7 @@ void MeetingChatSidebarWidget::setupUi() {
 
     _listView = new QListView(this);
     _listView->setObjectName("MessageListView");
+    _listView->setAccessibleName(QCoreApplication::translate("MeetingUI", "Meeting Chat"));
     _listView->setFrameShape(QFrame::NoFrame);
     _listView->setAutoFillBackground(false);
     Style::setSurfaceRole(*_listView, Style::SurfaceRole::ContentTransparent);
@@ -670,7 +679,15 @@ void MeetingChatSidebarWidget::setupUi() {
             _proxyModel->setSearchKeyword(text);
         }
     });
-    connect(_delegate, &MeetingChatItemDelegate::retryClicked, this, &MeetingChatSidebarWidget::retryRequested);
+    connect(_delegate, &MeetingChatItemDelegate::retryClicked, this, [this](const QString &id) {
+        const auto item = findMessage(id);
+        if (!MeetingChatItemDelegate::canInvoke(MeetingChatItemDelegate::Action::Retry, item)) return;
+        if (!retryRecipientAvailable(item)) {
+            recipientUnavailable();
+            return;
+        }
+        emit retryRequested(id);
+    });
     connect(_delegate, &MeetingChatItemDelegate::imagePreviewRequested, this, &MeetingChatSidebarWidget::openImagePreviewForId);
     connect(_delegate, &MeetingChatItemDelegate::fileActionRequested, this, &MeetingChatSidebarWidget::handleFileActionForId);
     connect(_listView, &QListView::customContextMenuRequested, this, &MeetingChatSidebarWidget::onContextMenuRequested);
@@ -717,12 +734,15 @@ void MeetingChatSidebarWidget::setupUi() {
     Style::setControlRole(*_recipientCombo, Style::ControlRole::CompactChoice);
     Style::setSizeVariant(*_recipientCombo, Style::SizeVariant::Compact);
     _recipientCombo->setObjectName(QStringLiteral("ChatRecipientCombo"));
+    _recipientCombo->setPlaceholderText(QCoreApplication::translate("MeetingUI", "Send to:"));
     _recipientCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     _recipientCombo->addItem(QCoreApplication::translate("MeetingUI", "Everyone"), QString());
+    _recipientCombo->setCurrentIndex(0);
     recipientRow->addWidget(_recipientCombo, 1);
     inputColLayout->addLayout(recipientRow);
 
     _recipientNoticeLabel = new QLabel(_inputContainer);
+    _recipientNoticeLabel->setObjectName(QStringLiteral("ChatRecipientNotice"));
     _recipientNoticeLabel->setWordWrap(true);
     Style::setTypographyRole(*_recipientNoticeLabel, Style::TypographyRole::Caption);
     Style::setSemanticState(*_recipientNoticeLabel, Style::SemanticState::Muted);
@@ -788,6 +808,10 @@ void MeetingChatSidebarWidget::setupUi() {
     Style::setControlRole(*_sendBtn, Style::ControlRole::Primary);
     Style::setSizeVariant(*_sendBtn, Style::SizeVariant::Compact);
     connect(_sendBtn, &QPushButton::clicked, this, &MeetingChatSidebarWidget::onSendClicked);
+    connect(_recipientCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+        _recipientNoticeLabel->hide();
+        onTextChanged();
+    });
     btnRowLayout->addWidget(_sendBtn);
 
     inputColLayout->addLayout(btnRowLayout);
@@ -833,9 +857,15 @@ void MeetingChatSidebarWidget::refreshHeaderTitle() {
     updateEmptyState();
 }
 
-void MeetingChatSidebarWidget::appendMessage(const ChatMessageItem &msg) {
+void MeetingChatSidebarWidget::appendMessage(const ChatMessageItem &msg, const RemoteChatOrigin &origin) {
     if (!_model) return;
-    _model->appendMessage(msg);
+    // Remember the original addressee before insertion can notify direct slots.
+    // Updating the row or merging history cannot grant a new retry target.
+    if (msg.isMine && msg.isPrivate && !msg.id.isEmpty() && !_model->indexForMessage(msg.id).isValid()) {
+        _privateTargets.insert(msg.id, SendTarget{_meetingId, msg.recipientIdentity,
+                                                   availableRecipient(msg.recipientIdentity)});
+    }
+    _model->appendMessage(msg, origin);
     refreshHeaderTitle();
 
     if (_isAtBottom) {
@@ -847,16 +877,7 @@ void MeetingChatSidebarWidget::appendMessage(const ChatMessageItem &msg) {
 
 void MeetingChatSidebarWidget::setPersistedMessages(const QVector<ChatMessageItem> &messages) {
     if (!_model) return;
-    QVector<ChatMessageItem> merged = messages;
-    for (const auto &liveMsg : _model->messages()) {
-        const bool exists = !liveMsg.id.isEmpty() && std::any_of(
-            merged.begin(), merged.end(),
-            [&](const ChatMessageItem &m) { return m.id == liveMsg.id; });
-        if (!exists) {
-            merged.push_back(liveMsg);
-        }
-    }
-    _model->setMessages(merged);
+    _model->mergePersistedMessages(messages);
     refreshHeaderTitle();
     if (_isAtBottom) {
         QTimer::singleShot(0, this, &MeetingChatSidebarWidget::scrollToBottom);
@@ -883,7 +904,8 @@ void MeetingChatSidebarWidget::startReceivingMedia(
     bool isPrivate,
     const QString &recipientIdentity,
     const QString &recipientName,
-    uint64_t displayOrder) {
+    uint64_t displayOrder,
+    const RemoteChatSender &sender) {
     if (!_model) return;
     if (!transferId.isEmpty() && !_model->findMessage(transferId).id.isEmpty()) {
         return;
@@ -906,7 +928,7 @@ void MeetingChatSidebarWidget::startReceivingMedia(
     item.recipientIdentity = recipientIdentity;
     item.recipientName = recipientName;
 
-    appendMessage(item);
+    appendMessage(item, {sender, RemoteChatOrigin::attachmentWireId(seq)});
 }
 
 void MeetingChatSidebarWidget::updateReceivingProgress(const QString &transferId, int progress) {
@@ -949,42 +971,111 @@ bool MeetingChatSidebarWidget::markMessageRecalled(
     if (!_model) {
         return false;
     }
+    const QPointer<QListView> list(_listView);
     const bool updated = _model->markRecalled(messageId, actorIdentity, actorName, bypassSenderCheck);
-    if (updated && _listView) {
-        _listView->doItemsLayout();
-    }
+    if (updated && list) list->doItemsLayout();
     return updated;
+}
+
+ChatRecallResult MeetingChatSidebarWidget::markRemoteRecalled(
+    const RemoteChatOrigin &origin, bool isPrivate, const QString &recipientIdentity,
+    const QString &actorName) {
+    if (!_model) return {};
+    const QPointer<QListView> list(_listView);
+    const auto result = _model->markRemoteRecalled(origin, isPrivate, recipientIdentity, actorName);
+    if (result.updated && list) list->doItemsLayout();
+    return result;
+}
+
+MeetingChatSidebarWidget::Recipient MeetingChatSidebarWidget::availableRecipient(const QString &identity) const {
+    const auto binding = _recipients.value(identity);
+    if (!binding || !binding->native) return binding;
+    const auto member = binding->ticket.lock();
+    if (!member || !member->active.load(std::memory_order_acquire) || member->key.identity != identity.toStdString())
+        return {};
+    return binding;
+}
+
+MeetingChatSidebarWidget::Recipient MeetingChatSidebarWidget::messageRecipient(const ChatMessageItem &item) const {
+    if (item.isMine || item.isRecalled || item.senderIdentity.isEmpty()) return {};
+    const auto binding = availableRecipient(item.senderIdentity);
+    const auto sender = _model->remoteSenderFor(item.id);
+    if (!binding || !binding->native) return sender.valid() ? Recipient{} : binding;
+    const auto member = binding->ticket.lock();
+    if (!member || !sender.valid() || sender.identity != item.senderIdentity ||
+        sender.room != member->key.native_room_generation || sender.incarnation != member->key.incarnation ||
+        sender.sid != QString::fromStdString(member->key.sid)) return {};
+    return binding;
+}
+
+bool MeetingChatSidebarWidget::retryRecipientAvailable(const ChatMessageItem &item) const {
+    const auto target = _privateTargets.constFind(item.id);
+    if (!item.isPrivate) return item.recipientIdentity.isEmpty() && target == _privateTargets.cend();
+    const auto current = availableRecipient(item.recipientIdentity);
+    if (!current) return false;
+    if (target == _privateTargets.cend()) return !current->native;
+    return target->meeting == _meetingId && target->identity == item.recipientIdentity &&
+        (target->binding ? target->binding == current : !current->native);
+}
+
+MeetingChatSidebarWidget::SendTarget MeetingChatSidebarWidget::sendTarget() const {
+    const auto id = currentRecipientIdentity();
+    return {_meetingId, id, availableRecipient(id)};
+}
+
+bool MeetingChatSidebarWidget::confirmTarget(const SendTarget &target) {
+    if (!_recipientCombo->signalsBlocked() && _meetingId == target.meeting &&
+        (target.identity.isEmpty() ? _recipientCombo->currentIndex() == 0
+            : target.binding && target.identity == currentRecipientIdentity() &&
+              target.binding == availableRecipient(target.identity))) return true;
+    recipientUnavailable();
+    return false;
+}
+
+void MeetingChatSidebarWidget::recipientUnavailable() {
+    showTransientStatusHint(QCoreApplication::translate(
+        "MeetingUI", "Private recipient unavailable. Select a recipient before sending."));
 }
 
 void MeetingChatSidebarWidget::setParticipants(const std::vector<ParticipantInfo> &participants) {
     if (!_recipientCombo) return;
-    const QString previousId = currentRecipientIdentity();
+    const auto previous = sendTarget();
+    int restoredIndex = _recipientCombo->currentIndex() == 0 ? 0 : -1;
+    QHash<QString, Recipient> next;
 
-    _recipientCombo->blockSignals(true);
+    QSignalBlocker blocker(_recipientCombo);
     _recipientCombo->clear();
     _recipientCombo->addItem(QCoreApplication::translate("MeetingUI", "Everyone"), QString());
 
-    int restoredIndex = 0;
     for (const auto &p : participants) {
-        if (p.isLocal || p.isAgent || p.identity.trimmed().isEmpty()) {
-            continue;
+        if (p.isLocal || p.isAgent || p.identity.trimmed().isEmpty() || next.contains(p.identity)) continue;
+        const livekit::ParticipantTicket empty;
+        const bool native = p.participantKey != livekit::ParticipantKey{} ||
+            p.participantTicket.owner_before(empty) || empty.owner_before(p.participantTicket);
+        if (native && (p.participantKey.identity != p.identity.toStdString() ||
+                       !livekit::IsParticipantTicketActive(p.participantTicket, p.participantKey))) continue;
+        // Identity-only rosters have no native ticket. Keep a choice only for
+        // uninterrupted membership, never across disappearance and re-entry.
+        auto binding = availableRecipient(p.identity);
+        if (!binding || binding->native != native || binding->ticket.owner_before(p.participantTicket) ||
+            p.participantTicket.owner_before(binding->ticket)) {
+            binding = std::make_shared<RecipientBinding>(RecipientBinding{p.participantTicket, native});
         }
+        next.insert(p.identity, binding);
         const QString display = p.name.trimmed().isEmpty() ? p.identity : p.name.trimmed();
         _recipientCombo->addItem(
             QCoreApplication::translate("MeetingUI", "Private: %1").arg(display),
             p.identity);
         _recipientCombo->setItemData(_recipientCombo->count() - 1, display, Qt::UserRole + 1);
-        if (!previousId.isEmpty() && p.identity == previousId) {
+        if (previous.identity == p.identity && previous.binding == binding) {
             restoredIndex = _recipientCombo->count() - 1;
         }
     }
+    _recipients.swap(next);
     _recipientCombo->setCurrentIndex(restoredIndex);
-    _recipientCombo->blockSignals(false);
-
-    if (!previousId.isEmpty() && restoredIndex == 0) {
-        showTransientStatusHint(QCoreApplication::translate(
-            "MeetingUI", "Private recipient left the meeting. Switched to Everyone."));
-    }
+    blocker.unblock();
+    _sendBtn->setEnabled(restoredIndex >= 0 && !_inputEdit->toPlainText().trimmed().isEmpty());
+    if (restoredIndex < 0 && !previous.identity.isEmpty()) recipientUnavailable();
 }
 
 void MeetingChatSidebarWidget::setMeetingInfo(const QString &meetingId, const QString &meetingTitle) {
@@ -994,14 +1085,12 @@ void MeetingChatSidebarWidget::setMeetingInfo(const QString &meetingId, const QS
 
 void MeetingChatSidebarWidget::setPrivateRecipient(const QString &identity) {
     if (!_recipientCombo) return;
-    const QString target = identity.trimmed();
-    for (int i = 0; i < _recipientCombo->count(); ++i) {
-        if (_recipientCombo->itemData(i, Qt::UserRole).toString() == target) {
-            _recipientCombo->setCurrentIndex(i);
-            return;
-        }
+    const int index = _recipientCombo->findData(identity);
+    if (identity.trimmed().isEmpty() || index <= 0 || !availableRecipient(identity)) {
+        recipientUnavailable();
+        return;
     }
-    _recipientCombo->setCurrentIndex(0);
+    _recipientCombo->setCurrentIndex(index);
 }
 
 QString MeetingChatSidebarWidget::currentRecipientIdentity() const {
@@ -1019,6 +1108,7 @@ QString MeetingChatSidebarWidget::currentRecipientName() const {
 }
 
 void MeetingChatSidebarWidget::clearMessages() {
+    _privateTargets.clear();
     if (_model) {
         _model->clear();
     }
@@ -1055,21 +1145,29 @@ void MeetingChatSidebarWidget::scrollToBottom() {
 void MeetingChatSidebarWidget::onTextChanged() {
     if (!_inputEdit || !_sendBtn) return;
     const QString text = _inputEdit->toPlainText().trimmed();
-    _sendBtn->setEnabled(!text.isEmpty());
+    _sendBtn->setEnabled(!text.isEmpty() && _recipientCombo->currentIndex() >= 0);
     updateInputEditHeight();
 }
 
 void MeetingChatSidebarWidget::onSendClicked() {
-    if (!_inputEdit) return;
+    if (!_inputEdit || _sendingText) return;
     const QString text = _inputEdit->toPlainText().trimmed();
-    if (text.isEmpty()) return;
+    if (text.isEmpty() || !confirmTarget(sendTarget())) return;
 
-    _inputEdit->clear();
-    _inputEdit->syncPlaceholderForPreedit();
+    const QPointer<MeetingChatSidebarWidget> self(this);
+    const auto revision = _inputEdit->document()->revision();
+    _sendingText = true;
     emit messageSent(text);
+    if (!self) return;
+    if (_inputEdit->document()->revision() == revision) _inputEdit->clear();
+    if (!self) return;
+    _sendingText = false;
+    _inputEdit->syncPlaceholderForPreedit();
 }
 
 void MeetingChatSidebarWidget::onChooseImageClicked() {
+    const auto target = sendTarget();
+    if (!confirmTarget(target)) return;
     if (auto *existing = findChild<QFileDialog *>(QStringLiteral("chatChooseImageDialog"))) {
         existing->raise();
         existing->activateWindow();
@@ -1088,8 +1186,8 @@ void MeetingChatSidebarWidget::onChooseImageClicked() {
     Theme::styleChoiceControls(*dlg, tone);
     QPointer<MeetingChatSidebarWidget> self(this);
     QPointer<QFileDialog> dlgGuard(dlg);
-    connect(dlg, &QDialog::finished, this, [self, dlgGuard, tone](int result) {
-        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, tone, target](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted || !self->confirmTarget(target)) return;
         const QStringList files = dlgGuard->selectedFiles();
         if (files.isEmpty() || files.front().isEmpty()) return;
         const QString path = files.front();
@@ -1120,7 +1218,7 @@ void MeetingChatSidebarWidget::onChooseImageClicked() {
         file.close();
         self->_pendingLocalFilePath = fi.absoluteFilePath();
         emit self->imageSent(fi.fileName(), data);
-        self->_pendingLocalFilePath.clear();
+        if (self) self->_pendingLocalFilePath.clear();
     });
     dlg->open();
     const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
@@ -1128,6 +1226,8 @@ void MeetingChatSidebarWidget::onChooseImageClicked() {
 }
 
 void MeetingChatSidebarWidget::onChooseFileClicked() {
+    const auto target = sendTarget();
+    if (!confirmTarget(target)) return;
     if (auto *existing = findChild<QFileDialog *>(QStringLiteral("chatChooseFileDialog"))) {
         existing->raise();
         existing->activateWindow();
@@ -1146,8 +1246,8 @@ void MeetingChatSidebarWidget::onChooseFileClicked() {
     Theme::styleChoiceControls(*dlg, tone);
     QPointer<MeetingChatSidebarWidget> self(this);
     QPointer<QFileDialog> dlgGuard(dlg);
-    connect(dlg, &QDialog::finished, this, [self, dlgGuard, tone](int result) {
-        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, tone, target](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted || !self->confirmTarget(target)) return;
         const QStringList files = dlgGuard->selectedFiles();
         if (files.isEmpty() || files.front().isEmpty()) return;
         const QString path = files.front();
@@ -1178,7 +1278,7 @@ void MeetingChatSidebarWidget::onChooseFileClicked() {
         file.close();
         self->_pendingLocalFilePath = fi.absoluteFilePath();
         emit self->fileSent(fi.fileName(), data);
-        self->_pendingLocalFilePath.clear();
+        if (self) self->_pendingLocalFilePath.clear();
     });
     dlg->open();
     const bool excludeCapture = window() && window()->property("cohavoraExcludeFromCapture").toBool();
@@ -1186,7 +1286,7 @@ void MeetingChatSidebarWidget::onChooseFileClicked() {
 }
 
 void MeetingChatSidebarWidget::onImagePasted(const QImage &image) {
-    if (image.isNull()) return;
+    if (image.isNull() || !confirmTarget(sendTarget())) return;
     QByteArray data;
     QBuffer buffer(&data);
     buffer.open(QIODevice::WriteOnly);
@@ -1263,7 +1363,10 @@ void MeetingChatSidebarWidget::onExportMarkdownClicked() {
 
 void MeetingChatSidebarWidget::onContextMenuRequested(const QPoint &pos) {
     if (!_listView || !_proxyModel || !_model) return;
-    const QModelIndex proxyIdx = _listView->indexAt(pos);
+    showMessageMenu(_listView->indexAt(pos), pos, false);
+}
+
+void MeetingChatSidebarWidget::showMessageMenu(const QModelIndex &proxyIdx, const QPoint &pos, bool keyboard) {
     if (!proxyIdx.isValid()) return;
     const QModelIndex srcIdx = _proxyModel->mapToSource(proxyIdx);
     if (!srcIdx.isValid()) return;
@@ -1272,59 +1375,72 @@ void MeetingChatSidebarWidget::onContextMenuRequested(const QPoint &pos) {
     if (item.id.isEmpty() || item.isRecalled) return;
 
     auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("chatMessageMenu"));
     menu->setAttribute(Qt::WA_DeleteOnClose);
     const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark
         ? Theme::Tone::Dark
         : Theme::Tone::Light;
     Theme::styleMenu(*menu, tone);
 
-    QPointer<MeetingChatSidebarWidget> self(this);
+    const QPointer<MeetingChatSidebarWidget> self(this);
+    // Invalidate even if a new meeting or model reset reuses the message ID.
+    const auto current = [self, row = QPersistentModelIndex(srcIdx), id = item.id, meeting = _meetingId] {
+        if (!self || self->_meetingId != meeting || !row.isValid() || row.model() != self->_model)
+            return ChatMessageItem{};
+        const auto latest = row.data(ItemRole).value<ChatMessageItem>();
+        return !latest.isRecalled && latest.id == id ? latest : ChatMessageItem{};
+    };
+    using Action = MeetingChatItemDelegate::Action;
+    const auto addAction = [&](Action action, const QString &label) {
+        if (!MeetingChatItemDelegate::canInvoke(action, item)) return;
+        const bool open = item.isMine && !item.localFilePath.isEmpty();
+        auto *entry = menu->addAction(label);
+        if (action == Action::Retry) entry->setEnabled(retryRecipientAvailable(item));
+        connect(entry, &QAction::triggered, this, [self, current, action, open] {
+            const auto latest = current();
+            if (action == Action::File && open != (latest.isMine && !latest.localFilePath.isEmpty())) return;
+            if (self) self->_delegate->invoke(action, latest);
+        });
+    };
+    addAction(Action::Retry, QCoreApplication::translate("MeetingUI", "Retry"));
     if (item.type == ChatMessageType::Text && !item.text.isEmpty()) {
         QAction *copyAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Copy"));
-        const QString textCopy = item.text;
-        connect(copyAct, &QAction::triggered, this, [textCopy] {
-            QApplication::clipboard()->setText(textCopy);
+        connect(copyAct, &QAction::triggered, this, [current] {
+            const auto latest = current();
+            if (latest.type == ChatMessageType::Text && !latest.text.isEmpty())
+                QApplication::clipboard()->setText(latest.text);
         });
     }
 
-    if (item.type == ChatMessageType::Image && item.status != MessageSendStatus::Receiving &&
-        (!item.fileData.isEmpty() || !item.localFilePath.isEmpty())) {
-        QAction *previewAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Preview Image"));
-        const QString messageId = item.id;
-        connect(previewAct, &QAction::triggered, this, [self, messageId] {
-            if (self) self->openImagePreviewForId(messageId);
-        });
-    }
-
-    if (item.type == ChatMessageType::File && item.status != MessageSendStatus::Receiving) {
-        QAction *fileAct = menu->addAction(item.isMine && !item.localFilePath.isEmpty()
-            ? QCoreApplication::translate("MeetingUI", "Open File")
-            : QCoreApplication::translate("MeetingUI", "Save File As..."));
-        const QString messageId = item.id;
-        connect(fileAct, &QAction::triggered, this, [self, messageId] {
-            if (self) self->handleFileActionForId(messageId);
-        });
-    }
+    addAction(Action::Preview, QCoreApplication::translate("MeetingUI", "Preview Image"));
+    addAction(Action::File, item.isMine && !item.localFilePath.isEmpty()
+        ? QCoreApplication::translate("MeetingUI", "Open File")
+        : QCoreApplication::translate("MeetingUI", "Save File As..."));
 
     if (!item.isMine && !item.senderIdentity.isEmpty()) {
         const QString who = item.senderName.isEmpty() ? item.senderIdentity : item.senderName;
         QAction *privateAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Send Private Message to %1").arg(who));
+        const auto recipient = messageRecipient(item);
+        privateAct->setEnabled(bool(recipient));
         const QString senderId = item.senderIdentity;
-        connect(privateAct, &QAction::triggered, this, [self, senderId] {
+        connect(privateAct, &QAction::triggered, this, [self, senderId, current, recipient] {
+            const auto latest = current();
             if (!self) return;
+            if (!recipient || latest.senderIdentity != senderId || self->messageRecipient(latest) != recipient) {
+                self->recipientUnavailable();
+                return;
+            }
             self->setPrivateRecipient(senderId);
-            if (self->_inputEdit) self->_inputEdit->setFocus();
+            if (self && self->currentRecipientIdentity() == senderId &&
+                self->availableRecipient(senderId) == recipient && self->_inputEdit) self->_inputEdit->setFocus();
         });
     }
 
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (item.isMine && item.status == MessageSendStatus::Sent &&
-        (item.timestamp <= 0 || now - item.timestamp <= kRecallWindowMs)) {
+    if (canRecall(item)) {
         QAction *recallAct = menu->addAction(QCoreApplication::translate("MeetingUI", "Recall"));
-        const QString messageId = item.id;
-        const QString recipientId = item.recipientIdentity;
-        connect(recallAct, &QAction::triggered, this, [self, messageId, recipientId] {
-            if (self) emit self->recallRequested(messageId, recipientId);
+        connect(recallAct, &QAction::triggered, this, [self, current] {
+            const auto latest = current();
+            if (self && canRecall(latest)) emit self->recallRequested(latest.id, latest.recipientIdentity);
         });
     }
 
@@ -1339,7 +1455,9 @@ void MeetingChatSidebarWidget::onContextMenuRequested(const QPoint &pos) {
         return;
     }
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    const QPointer<QMenu> guard(menu);
     menu->popup(_listView->viewport()->mapToGlobal(pos));
+    if (keyboard && guard && guard->isVisible()) guard->setActiveAction(guard->actions().first());
 }
 
 void MeetingChatSidebarWidget::openImagePreviewForId(const QString &messageId) {
@@ -1399,7 +1517,8 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
         });
         box->open();
     };
-    if (!item.localFilePath.isEmpty() && QFileInfo::exists(item.localFilePath)) {
+    const bool hasLocalCopy = !item.localFilePath.isEmpty() && QFileInfo::exists(item.localFilePath);
+    if (item.isMine && hasLocalCopy) {
         if (isBlockedDirectOpen(item.fileName, item.localFilePath)) {
             showBlockedFileNotice(item.localFilePath);
             return;
@@ -1408,7 +1527,7 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
         return;
     }
     const auto tone = Theme::effectiveTheme() == Theme::Theme::Dark ? Theme::Tone::Dark : Theme::Tone::Light;
-    if (item.fileData.isEmpty()) {
+    if (item.fileData.isEmpty() && !hasLocalCopy) {
         auto *warn = new QMessageBox(
             QMessageBox::Warning,
             QCoreApplication::translate("MeetingUI", "File Unavailable"),
@@ -1440,12 +1559,15 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
     QPointer<QFileDialog> dlgGuard(dlg);
     const QString msgId = item.id;
     const QString origFileName = item.fileName;
-    connect(dlg, &QDialog::finished, this, [self, dlgGuard, msgId, origFileName, isBlockedDirectOpen, showBlockedFileNotice, tone](int result) {
-        if (!self || !dlgGuard || result != QDialog::Accepted) return;
+    const QPersistentModelIndex row(_model->indexForMessage(msgId));
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, msgId, origFileName, isBlockedDirectOpen, showBlockedFileNotice, tone,
+                                          row, meeting = _meetingId](int result) {
+        if (!self || !dlgGuard || result != QDialog::Accepted || self->_meetingId != meeting || !row.isValid()) return;
         const QStringList files = dlgGuard->selectedFiles();
         if (files.isEmpty() || files.front().isEmpty()) return;
         const QString savePath = files.front();
-        const ChatMessageItem latest = self->findMessage(msgId);
+        const auto latest = row.data(ItemRole).value<ChatMessageItem>();
+        if (latest.id != msgId || !MeetingChatItemDelegate::canInvoke(MeetingChatItemDelegate::Action::File, latest)) return;
         QByteArray payload = latest.fileData;
         if (payload.isEmpty() && !latest.localFilePath.isEmpty() && QFileInfo::exists(latest.localFilePath)) {
             QFile src(latest.localFilePath);
@@ -1458,6 +1580,7 @@ void MeetingChatSidebarWidget::handleFileActionForId(const QString &messageId) {
             file.write(payload) == payload.size() && file.commit()) {
             QByteArray{}.swap(payload);
             self->setMessageLocalFilePath(msgId, savePath);
+            if (!self) return;
             if (isBlockedDirectOpen(origFileName, savePath)) {
                 showBlockedFileNotice(savePath);
                 return;
@@ -1624,6 +1747,36 @@ void MeetingChatSidebarWidget::updateInputEditHeight() {
 }
 
 bool MeetingChatSidebarWidget::eventFilter(QObject *watched, QEvent *event) {
+    if (_listView && (watched == _listView || watched == _listView->viewport()) &&
+        (event->type() == QEvent::KeyPress || event->type() == QEvent::ContextMenu)) {
+        bool context = false, activate = false;
+        if (event->type() == QEvent::ContextMenu) {
+            context = static_cast<QContextMenuEvent *>(event)->reason() == QContextMenuEvent::Keyboard;
+        } else {
+            const auto *key = static_cast<QKeyEvent *>(event);
+            context = key->key() == Qt::Key_Menu ||
+                (key->key() == Qt::Key_F10 && key->modifiers() == Qt::ShiftModifier);
+            activate = (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) &&
+                (key->key() == Qt::Key_Space || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter);
+            if ((context || activate) && key->isAutoRepeat()) return true;
+        }
+        if (context || activate) {
+            const auto index = _listView->currentIndex();
+            if (!index.isValid()) return true;
+            if (activate) {
+                const auto item = index.data(ItemRole).value<ChatMessageItem>();
+                using Action = MeetingChatItemDelegate::Action;
+                for (auto action : {Action::Retry, Action::Preview, Action::File}) {
+                    if (_delegate->invoke(action, item)) return true;
+                }
+            }
+            if (!QApplication::activePopupWidget()) {
+                const auto rect = _listView->visualRect(index).intersected(_listView->viewport()->rect());
+                showMessageMenu(index, rect.center(), true);
+            }
+            return true;
+        }
+    }
     if (watched == _listView && event->type() == QEvent::Resize) {
         updateEmptyState();
     }
@@ -1726,7 +1879,8 @@ void MeetingChatSidebarWidget::handleDropMimeData(const QMimeData *mimeData) {
 }
 
 void MeetingChatSidebarWidget::handleDroppedFiles(const QStringList &filePaths) {
-    if (filePaths.isEmpty()) return;
+    const auto target = sendTarget();
+    if (filePaths.isEmpty() || !confirmTarget(target)) return;
 
     if (filePaths.size() == 1) {
         QFileInfo fi(filePaths.first());
@@ -1773,12 +1927,12 @@ void MeetingChatSidebarWidget::handleDroppedFiles(const QStringList &filePaths) 
     dlg->setWindowModality(Qt::WindowModal);
     QPointer<MeetingChatSidebarWidget> self(this);
     QPointer<SendConfirmDialog> dlgGuard(dlg);
-    connect(dlg, &QDialog::finished, this, [self, dlgGuard, filePaths](int result) {
+    connect(dlg, &QDialog::finished, this, [self, dlgGuard, filePaths, target](int result) {
         if (result == QDialog::Accepted && self) {
             static const QStringList imgExts = {"png", "jpg", "jpeg", "bmp", "gif", "webp"};
 
             for (const QString &path : filePaths) {
-                if (!self) break;
+                if (!self || !self->confirmTarget(target)) break;
                 QFileInfo fi(path);
                 if (!fi.exists() || !fi.isFile()) continue;
                 if (fi.size() > kMaxMediaFileBytes) continue;
@@ -1795,7 +1949,7 @@ void MeetingChatSidebarWidget::handleDroppedFiles(const QStringList &filePaths) 
                 } else {
                     emit self->fileSent(fi.fileName(), data);
                 }
-                self->_pendingLocalFilePath.clear();
+                if (self) self->_pendingLocalFilePath.clear();
             }
         }
         if (dlgGuard) {

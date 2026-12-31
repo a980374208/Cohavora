@@ -11,10 +11,12 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QFont>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPalette>
 #include <QtWidgets/QFrame>
@@ -123,12 +125,14 @@ void PollResultBannerWidget::buildUi() {
     Style::setSizeVariant(*_viewBtn, Style::SizeVariant::Compact);
     setFixedPixelFont(_viewBtn, 12, true);
     _viewBtn->setFixedHeight(28);
-    _viewBtn->setFocusPolicy(Qt::NoFocus);
+    _viewBtn->setFocusPolicy(Qt::StrongFocus);
+    _viewBtn->installEventFilter(this);
     _viewBtn->setCursor(Qt::PointingHandCursor);
     connect(_viewBtn, &QPushButton::clicked, this, [this]() {
         const QString pid = _pollId;
+        const QPointer<PollResultBannerWidget> self(this);
         clearBanner();
-        if (!pid.isEmpty()) {
+        if (self && self->_pollId.isEmpty() && !pid.isEmpty()) {
             emit viewPollRequested(pid);
         }
     });
@@ -139,12 +143,14 @@ void PollResultBannerWidget::buildUi() {
     Style::setSizeVariant(*_closeBtn, Style::SizeVariant::Compact);
     _closeBtn->setFixedSize(24, 24);
     _closeBtn->setIconSize(QSize(13, 13));
-    _closeBtn->setFocusPolicy(Qt::NoFocus);
+    _closeBtn->setFocusPolicy(Qt::StrongFocus);
+    _closeBtn->installEventFilter(this);
     _closeBtn->setCursor(Qt::PointingHandCursor);
     connect(_closeBtn, &QToolButton::clicked, this, [this]() {
         const QString pid = _pollId;
+        const QPointer<PollResultBannerWidget> self(this);
         clearBanner();
-        if (!pid.isEmpty()) {
+        if (self && self->_pollId.isEmpty() && !pid.isEmpty()) {
             emit dismissed(pid);
         }
     });
@@ -153,6 +159,22 @@ void PollResultBannerWidget::buildUi() {
     _autoHideTimer = new QTimer(this);
     _autoHideTimer->setSingleShot(true);
     connect(_autoHideTimer, &QTimer::timeout, this, &PollResultBannerWidget::clearBanner);
+}
+
+bool PollResultBannerWidget::eventFilter(QObject *watched, QEvent *event) {
+    if ((watched == _viewBtn || watched == _closeBtn) && event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if ((key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier) &&
+            (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter ||
+             key->key() == Qt::Key_Space || key->key() == Qt::Key_Escape)) {
+            if (!key->isAutoRepeat() && !_pollId.isEmpty()) {
+                if (watched == _viewBtn && key->key() != Qt::Key_Escape) _viewBtn->click();
+                else _closeBtn->click();
+            }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void PollResultBannerWidget::changeEvent(QEvent *event) {
@@ -168,6 +190,7 @@ void PollResultBannerWidget::retranslateUi() {
     }
     if (_closeBtn) {
         _closeBtn->setToolTip(QCoreApplication::translate("MeetingUI", "Dismiss"));
+        _closeBtn->setAccessibleName(_closeBtn->toolTip());
     }
 }
 

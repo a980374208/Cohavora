@@ -9,6 +9,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QEvent>
+#include <QtCore/QPersistentModelIndex>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QHelpEvent>
 #include <QtGui/QKeyEvent>
@@ -17,6 +18,8 @@
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 #include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QMenu>
+#include <QAction>
 #include <QtWidgets/QToolTip>
 
 #include <algorithm>
@@ -158,11 +161,7 @@ QString PollItemDelegate::formatCountdown(qint64 deadlineMs) const {
         .arg(secs, 2, 10, QLatin1Char('0'));
 }
 
-std::vector<PollItemDelegate::FooterButton> PollItemDelegate::computeFooterButtons(
-    const QRect &cardRect,
-    const QFont &baseFont,
-    const QModelIndex &index,
-    int *outTotalHeight) const {
+std::vector<PollItemDelegate::FooterButton> PollItemDelegate::footerActions(const QModelIndex &index) const {
     std::vector<FooterButton> buttons;
     const bool canInteract = index.data(MeetingPollModel::CanInteractOptionRole).toBool();
     const bool canSubmit = index.data(MeetingPollModel::CanSubmitVoteRole).toBool();
@@ -278,6 +277,15 @@ std::vector<PollItemDelegate::FooterButton> PollItemDelegate::computeFooterButto
         true,
     });
 
+    return buttons;
+}
+
+std::vector<PollItemDelegate::FooterButton> PollItemDelegate::computeFooterButtons(
+    const QRect &cardRect,
+    const QFont &baseFont,
+    const QModelIndex &index,
+    int *outTotalHeight) const {
+    auto buttons = footerActions(index);
     const QFont btnFont = fixedFont(baseFont, kButtonFontPx, true);
     const QFontMetrics fm(btnFont);
     constexpr int kBtnHeight = 26;
@@ -380,6 +388,12 @@ void PollItemDelegate::paint(
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setRenderHint(QPainter::TextAntialiasing, true);
 
+    const auto paintFocus = [&](const QRect &rect) {
+        if (!option.state.testFlag(QStyle::State_HasFocus)) return;
+        painter->setPen(QPen(Theme::color(Theme::ColorRole::Accent), 2.0));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6);
+    };
     const auto kind = static_cast<PollRowKind>(index.data(MeetingPollModel::RowKindRole).toInt());
 
     if (kind == PollRowKind::HistorySectionHeader) {
@@ -398,6 +412,7 @@ void PollItemDelegate::paint(
         const QString chevron = expanded ? QStringLiteral("▾ ") : QStringLiteral("▸ ");
         const QString label = chevron + QCoreApplication::translate("MeetingUI", "History (%1)").arg(count);
         painter->drawText(pill.adjusted(10, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, label);
+        paintFocus(pill);
         painter->restore();
         return;
     }
@@ -405,6 +420,7 @@ void PollItemDelegate::paint(
     if (kind == PollRowKind::PollHeader) {
         const QRect card = option.rect.adjusted(kCardSideMargin, 6, -kCardSideMargin, 0);
         drawCardSegmentBackground(painter, card, true, false);
+        paintFocus(card);
 
         const auto status = static_cast<cohavora::poll::PollStatus>(
             index.data(MeetingPollModel::StatusRole).toInt());
@@ -620,6 +636,7 @@ void PollItemDelegate::paint(
                 voterFm.elidedText(voters.join(QStringLiteral(", ")), Qt::ElideRight, voterRect.width()));
         }
 
+        paintFocus(card);
         painter->restore();
         return;
     }
@@ -660,7 +677,39 @@ void PollItemDelegate::paint(
         painter->drawText(btn.rect, Qt::AlignCenter, btn.label);
     }
 
+    paintFocus(card);
     painter->restore();
+}
+
+void PollItemDelegate::populateActions(QMenu &menu, const QModelIndex &footer, const QPoint &globalPos) {
+    const QPersistentModelIndex row(footer);
+    const auto pollId = row.data(MeetingPollModel::PollIdRole).toString();
+    for (const auto &button : footerActions(footer)) {
+        auto *action = menu.addAction(button.label);
+        action->setEnabled(button.enabled);
+        connect(action, &QAction::triggered, this, [this, row, pollId, globalPos, kind = button.kind] {
+            if (!row.isValid() || row.data(MeetingPollModel::PollIdRole).toString() != pollId ||
+                row.data(MeetingPollModel::RowKindRole).toInt() != static_cast<int>(PollRowKind::PollFooter)) return;
+            const auto current = footerActions(row);
+            if (std::any_of(current.begin(), current.end(), [kind](const auto &entry) {
+                    return entry.kind == kind && entry.enabled;
+                })) invokeAction(kind, pollId, globalPos);
+        });
+    }
+}
+
+void PollItemDelegate::invokeAction(FooterButtonKind kind, const QString &pollId, const QPoint &globalPos) {
+    using Action = cohavora::poll::PollManageAction;
+    switch (kind) {
+    case FooterButtonKind::SubmitVote: emit submitVoteRequested(pollId); break;
+    case FooterButtonKind::ClosePoll: emit manageActionRequested(pollId, Action::Close); break;
+    case FooterButtonKind::PublishPoll: emit manageActionRequested(pollId, Action::Publish); break;
+    case FooterButtonKind::UnpublishPoll: emit manageActionRequested(pollId, Action::Unpublish); break;
+    case FooterButtonKind::CancelPoll: emit manageActionRequested(pollId, Action::Cancel); break;
+    case FooterButtonKind::ArchivePoll: emit manageActionRequested(pollId, Action::Archive); break;
+    case FooterButtonKind::ShowVoters: emit detailRequested(pollId); break;
+    case FooterButtonKind::ExportMenu: emit exportRequested(pollId, globalPos); break;
+    }
 }
 
 bool PollItemDelegate::editorEvent(
@@ -678,6 +727,11 @@ bool PollItemDelegate::editorEvent(
     if (event->type() == QEvent::KeyPress) {
         const auto *ke = static_cast<QKeyEvent *>(event);
         if (ke->key() == Qt::Key_Space || ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) {
+            if (ke->isAutoRepeat()) return true;
+            if (kind == PollRowKind::PollFooter && index.data(MeetingPollModel::CanSubmitVoteRole).toBool()) {
+                invokeAction(FooterButtonKind::SubmitVote, pollId, {});
+                return true;
+            }
             if (kind == PollRowKind::HistorySectionHeader) {
                 emit historyToggleRequested();
                 return true;
@@ -727,32 +781,8 @@ bool PollItemDelegate::editorEvent(
             if (!btn.enabled || !btn.rect.contains(me->pos())) {
                 continue;
             }
-            switch (btn.kind) {
-            case FooterButtonKind::SubmitVote:
-                emit submitVoteRequested(pollId);
-                return true;
-            case FooterButtonKind::ClosePoll:
-                emit manageActionRequested(pollId, cohavora::poll::PollManageAction::Close);
-                return true;
-            case FooterButtonKind::PublishPoll:
-                emit manageActionRequested(pollId, cohavora::poll::PollManageAction::Publish);
-                return true;
-            case FooterButtonKind::UnpublishPoll:
-                emit manageActionRequested(pollId, cohavora::poll::PollManageAction::Unpublish);
-                return true;
-            case FooterButtonKind::CancelPoll:
-                emit manageActionRequested(pollId, cohavora::poll::PollManageAction::Cancel);
-                return true;
-            case FooterButtonKind::ArchivePoll:
-                emit manageActionRequested(pollId, cohavora::poll::PollManageAction::Archive);
-                return true;
-            case FooterButtonKind::ShowVoters:
-                emit detailRequested(pollId);
-                return true;
-            case FooterButtonKind::ExportMenu:
-                emit exportRequested(pollId, me->globalPos());
-                return true;
-            }
+            invokeAction(btn.kind, pollId, me->globalPos());
+            return true;
         }
     }
 

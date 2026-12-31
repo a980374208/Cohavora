@@ -15,6 +15,31 @@
 
 namespace OpenMeeting {
 
+// Live provenance only. Persisted ChatMessageItem values cannot grant recall rights.
+struct RemoteChatSender {
+    uint64_t session = 0;
+    uint64_t room = 0;
+    uint64_t incarnation = 0;
+    QString sid;
+    QString identity;
+    bool operator==(const RemoteChatSender &) const = default;
+    [[nodiscard]] bool valid() const {
+        return session && room && incarnation && !sid.isEmpty() && !identity.isEmpty();
+    }
+};
+
+struct RemoteChatOrigin {
+    RemoteChatSender sender;
+    QString wireId;
+    static QString attachmentWireId(qint64 seq);
+    bool operator==(const RemoteChatOrigin &) const = default;
+};
+
+struct ChatRecallResult {
+    bool updated = false;
+    QString receivingTransferId;
+};
+
 enum ChatItemRoles {
     MessageIdRole = Qt::UserRole + 1,
     SenderIdentityRole,
@@ -53,8 +78,9 @@ public:
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
 
-    void appendMessage(const ChatMessageItem &msg);
+    void appendMessage(const ChatMessageItem &msg, const RemoteChatOrigin &origin = {});
     void setMessages(const QVector<ChatMessageItem> &messages);
+    void mergePersistedMessages(const QVector<ChatMessageItem> &messages);
     void clear();
 
     bool updateMessageStatus(
@@ -71,8 +97,14 @@ public:
         const QString &actorIdentity,
         const QString &actorName,
         bool bypassSenderCheck = false);
+    void restoreRemoteSender(const RemoteChatSender &sender);
+    [[nodiscard]] ChatRecallResult markRemoteRecalled(
+        const RemoteChatOrigin &origin, bool isPrivate, const QString &recipientIdentity,
+        const QString &actorName);
 
     [[nodiscard]] ChatMessageItem findMessage(const QString &messageId) const;
+    [[nodiscard]] QModelIndex indexForMessage(const QString &messageId) const;
+    [[nodiscard]] RemoteChatSender remoteSenderFor(const QString &messageId) const;
     [[nodiscard]] const std::vector<ChatMessageItem> &messages() const { return _items; }
     [[nodiscard]] QVector<ChatMessageItem> toVector() const;
     [[nodiscard]] QPixmap thumbnailForId(const QString &messageId) const;
@@ -85,9 +117,12 @@ private:
     void insertThumbnail(const QString &id, const QPixmap &pixmap) const;
     void removeThumbnail(const QString &id) const;
     void maybeReleaseBackedFileData(ChatMessageItem &item);
+    bool recallRow(int row, const QString &actorName);
+    void resetMessages(const QVector<ChatMessageItem> &messages, bool mergeHistory);
 
     std::vector<ChatMessageItem> _items;
     QHash<QString, int> _idToRow;
+    QHash<QString, RemoteChatOrigin> _remoteOrigins;
     mutable QHash<QString, QPixmap> _thumbnails;
     mutable std::vector<QString> _thumbnailOrder;
     uint64_t _lastDisplayOrder = 0;

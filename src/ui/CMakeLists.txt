@@ -32,7 +32,9 @@ add_library(cohavora_desktop_shell_platform STATIC
     ../platform/system_power_monitor.h
     ../platform/desktop_notification.h
     ../platform/os_network_monitor.h
-    ../platform/uia_window_cleanup.h)
+    ../platform/uia_window_cleanup.h
+    ../platform/global_ptt_monitor.h
+    ../platform/game_overlay_support.h)
 if(WIN32)
     target_sources(cohavora_desktop_shell_platform PRIVATE
         ../platform/win/screen_lock_monitor_win.cpp
@@ -40,19 +42,35 @@ if(WIN32)
         ../platform/win/system_power_monitor_win.cpp
         ../platform/win/desktop_notification_win.cpp
         ../platform/win/os_network_monitor_win.cpp
-        ../platform/win/uia_window_cleanup_win.cpp)
-    target_link_libraries(cohavora_desktop_shell_platform PRIVATE user32 wtsapi32 iphlpapi ${COHAVORA_QT_NS}::Gui)
+        ../platform/win/uia_window_cleanup_win.cpp
+        ../platform/win/global_ptt_monitor_win.cpp
+        ../platform/win/game_overlay_support_win.cpp)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE
+        user32 wtsapi32 iphlpapi ${COHAVORA_QT_NS}::Gui ${COHAVORA_QT_NS}::Widgets)
     if(COHAVORA_QT_NS STREQUAL "Qt6")
         target_link_libraries(cohavora_desktop_shell_platform PRIVATE Qt6::CorePrivate)
     endif()
+elseif(APPLE)
+    target_sources(cohavora_desktop_shell_platform PRIVATE
+        ../platform/mac/global_ptt_monitor_mac.mm
+        ../platform/mac/game_overlay_support_mac.mm)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE
+        ${COHAVORA_QT_NS}::Gui ${COHAVORA_QT_NS}::Widgets
+        "-framework AppKit" "-framework ApplicationServices" "-framework CoreFoundation")
 else()
     target_sources(cohavora_desktop_shell_platform PRIVATE
         ../platform/linux/screen_lock_monitor_linux.cpp
         ../platform/linux/camera_device_monitor_linux.cpp
         ../platform/linux/system_power_monitor_linux.cpp
         ../platform/linux/desktop_notification_linux.cpp
-        ../platform/linux/os_network_monitor_linux.cpp)
-    target_link_libraries(cohavora_desktop_shell_platform PRIVATE ${COHAVORA_QT_NS}::DBus)
+        ../platform/linux/os_network_monitor_linux.cpp
+        ../platform/linux/global_ptt_monitor_linux.cpp
+        ../platform/linux/game_overlay_support_linux.cpp)
+    target_link_libraries(cohavora_desktop_shell_platform PRIVATE
+        ${COHAVORA_QT_NS}::DBus ${COHAVORA_QT_NS}::Gui ${COHAVORA_QT_NS}::Widgets ${CMAKE_DL_LIBS})
+    if(COHAVORA_QT_NS STREQUAL "Qt5" AND TARGET Qt5::GuiPrivate)
+        target_link_libraries(cohavora_desktop_shell_platform PRIVATE Qt5::GuiPrivate)
+    endif()
 endif()
 target_include_directories(cohavora_desktop_shell_platform PUBLIC "${LIVEKIT_PROJECT_SOURCE_DIR}")
 target_link_libraries(cohavora_desktop_shell_platform PUBLIC ${COHAVORA_QT_NS}::Core)

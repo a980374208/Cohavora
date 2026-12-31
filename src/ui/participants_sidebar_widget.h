@@ -45,6 +45,7 @@ signals:
     void localCameraRequested(bool enabled);
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
     void showEvent(QShowEvent *e) override;
@@ -63,6 +64,8 @@ private:
     void setupUi();
     void syncStandaloneSurfaceHost();
     void updateHostControlsVisibility();
+    bool isCurrentParticipant(const ParticipantInfo &target) const;
+    void showParticipantMenu(const QString &identity, const QPoint &globalPos, bool keyboard);
     void syncOverlayLayers();
 
     std::shared_ptr<MeetingCoordinator> _coordinator;

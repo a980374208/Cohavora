@@ -5,6 +5,7 @@
 #include "src/core/chat_attachment_core.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtGui/QImage>
@@ -65,10 +66,12 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
                 return QStringLiteral("Sending %1%").arg(item.progress);
             case MessageSendStatus::Receiving:
                 return QStringLiteral("Receiving %1%").arg(item.progress);
-            case MessageSendStatus::Failed:
-                return item.errorMessage.isEmpty()
-                    ? QStringLiteral("Failed")
-                    : QStringLiteral("Failed: %1").arg(item.errorMessage);
+            case MessageSendStatus::Failed: {
+                QString failed = QCoreApplication::translate("MeetingUI", "Operation Failed");
+                if (!item.errorMessage.isEmpty()) failed += QStringLiteral(" · ") + item.errorMessage;
+                if (item.isMine) failed += QStringLiteral(" · ") + QCoreApplication::translate("MeetingUI", "Retry");
+                return failed;
+            }
             case MessageSendStatus::Sent:
                 return QStringLiteral("Sent");
             }
@@ -87,7 +90,7 @@ QVariant MeetingChatModel::data(const QModelIndex &index, int role) const {
                 .arg(item.fileSize)
                 .arg(effectiveBytes);
         }
-        return item.text;
+        return item.status == MessageSendStatus::Failed ? item.text + QStringLiteral(" · ") + statusStr : item.text;
     }
     case MessageIdRole:
         return item.id;
@@ -221,7 +224,17 @@ void MeetingChatModel::maybeReleaseBackedFileData(ChatMessageItem &item) {
     QByteArray{}.swap(item.fileData);
 }
 
-void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
+QString RemoteChatOrigin::attachmentWireId(qint64 seq) {
+    return seq > 0 ? QStringLiteral("attachment-seq/%1").arg(seq) : QString();
+}
+
+void MeetingChatModel::appendMessage(const ChatMessageItem &msg, const RemoteChatOrigin &origin) {
+    const bool authenticated = !msg.isMine && origin.sender.valid() &&
+        origin.sender.identity == msg.senderIdentity && !origin.wireId.isEmpty() &&
+        msg.isPrivate == !msg.recipientIdentity.isEmpty() &&
+        (msg.type == ChatMessageType::Text
+            ? !origin.wireId.startsWith(QStringLiteral("attachment-seq/"))
+            : origin.wireId == RemoteChatOrigin::attachmentWireId(msg.seq));
     ChatMessageItem item = msg;
     if (item.seq <= 0) {
         item.seq = (item.timestamp > 0) ? item.timestamp : QDateTime::currentMSecsSinceEpoch();
@@ -231,9 +244,13 @@ void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
         const int existingRow = _idToRow.value(item.id);
         if (existingRow >= 0 && existingRow < static_cast<int>(_items.size())) {
             const auto &existing = _items[static_cast<std::size_t>(existingRow)];
+            const auto previous = _remoteOrigins.constFind(item.id);
             const bool sameOwner =
                 (existing.isMine == item.isMine) &&
-                (existing.senderIdentity == item.senderIdentity);
+                (existing.senderIdentity == item.senderIdentity) &&
+                (authenticated ? previous != _remoteOrigins.cend() && previous.value() == origin &&
+                    existing.isPrivate == item.isPrivate && existing.recipientIdentity == item.recipientIdentity
+                    : previous == _remoteOrigins.cend());
             if (sameOwner) {
                 if (existing.isRecalled) {
                     return;
@@ -290,18 +307,32 @@ void MeetingChatModel::appendMessage(const ChatMessageItem &msg) {
     beginInsertRows(QModelIndex(), insertIndex, insertIndex);
     _items.insert(_items.begin() + insertIndex, item);
     rebuildIndexMapFrom(insertIndex);
+    if (authenticated && !item.id.isEmpty()) _remoteOrigins.insert(item.id, origin);
     endInsertRows();
 }
 
 void MeetingChatModel::setMessages(const QVector<ChatMessageItem> &messages) {
+    resetMessages(messages, false);
+}
+
+void MeetingChatModel::mergePersistedMessages(const QVector<ChatMessageItem> &messages) {
+    resetMessages(messages, true);
+}
+
+void MeetingChatModel::resetMessages(const QVector<ChatMessageItem> &messages, bool mergeHistory) {
     beginResetModel();
-    _items.clear();
-    _idToRow.clear();
+    if (!mergeHistory) {
+        _items.clear();
+        _idToRow.clear();
+        _remoteOrigins.clear();
+        _lastDisplayOrder = 0;
+    }
     _thumbnails.clear();
     _thumbnailOrder.clear();
-    _lastDisplayOrder = 0;
-    _items.reserve(static_cast<std::size_t>(messages.size()));
+    _items.reserve(_items.size() + static_cast<std::size_t>(messages.size()));
     for (auto item : messages) {
+        // A late history load must never replace an authenticated live row.
+        if (mergeHistory && !item.id.isEmpty() && _idToRow.contains(item.id)) continue;
         if (item.seq <= 0) {
             item.seq = (item.timestamp > 0) ? item.timestamp : QDateTime::currentMSecsSinceEpoch();
         }
@@ -328,6 +359,7 @@ void MeetingChatModel::clear() {
     beginResetModel();
     std::vector<ChatMessageItem>{}.swap(_items);
     _idToRow.clear();
+    _remoteOrigins.clear();
     _thumbnails.clear();
     std::vector<QString>{}.swap(_thumbnailOrder);
     endResetModel();
@@ -436,26 +468,63 @@ bool MeetingChatModel::setMessageLocalFilePath(const QString &messageId, const Q
     return true;
 }
 
+void MeetingChatModel::restoreRemoteSender(const RemoteChatSender &sender) {
+    if (!sender.valid()) return;
+    for (auto it = _remoteOrigins.begin(); it != _remoteOrigins.end();) {
+        auto &previous = it->sender;
+        if (previous.identity != sender.identity || previous == sender) {
+            ++it;
+            continue;
+        }
+        // Follow a stable sender once per Room transition. An identity reused in
+        // the same Room must not inherit the previous participant's messages.
+        if (previous.session == sender.session && previous.room < sender.room && previous.sid == sender.sid) {
+            previous = sender;
+            ++it;
+        } else {
+            it = _remoteOrigins.erase(it);
+        }
+    }
+}
+
+ChatRecallResult MeetingChatModel::markRemoteRecalled(
+    const RemoteChatOrigin &origin, bool isPrivate, const QString &recipientIdentity,
+    const QString &actorName) {
+    if (!origin.sender.valid() || origin.wireId.isEmpty() || isPrivate != !recipientIdentity.isEmpty()) return {};
+    int row = -1;
+    for (auto it = _remoteOrigins.cbegin(); it != _remoteOrigins.cend(); ++it) {
+        if (it.value() != origin) continue;
+        const int candidate = _idToRow.value(it.key(), -1);
+        if (candidate < 0) continue;
+        const auto &item = _items[static_cast<std::size_t>(candidate)];
+        if (item.isPrivate != isPrivate || item.recipientIdentity != recipientIdentity ||
+            !cohavora::chat::CanRemoteRecall(origin.sender.identity.toStdString(),
+                item.isMine, item.senderIdentity.toStdString())) continue;
+        // Count recalled rows too. Replaying a previously consumed sequence
+        // must not select another transfer reusing it.
+        if (row >= 0) return {};
+        row = candidate;
+    }
+    if (row < 0) return {};
+    const auto &item = _items[static_cast<std::size_t>(row)];
+    const QString receiving = item.type != ChatMessageType::Text && item.status == MessageSendStatus::Receiving
+        ? item.id : QString();
+    if (!recallRow(row, actorName)) return {};
+    return {true, receiving};
+}
+
 bool MeetingChatModel::markRecalled(
     const QString &messageId,
     const QString &actorIdentity,
     const QString &actorName,
     bool bypassSenderCheck) {
     int row = _idToRow.value(messageId, -1);
-    const QString prefix = QStringLiteral("attachment-seq/");
-    if (!bypassSenderCheck && row < 0 && messageId.startsWith(prefix)) {
-        bool valid = false;
-        const auto seq = messageId.mid(prefix.size()).toLongLong(&valid);
-        if (!valid || seq <= 0 || actorIdentity.isEmpty()) return false;
-        const auto it = std::find_if(_items.begin(), _items.end(), [&](const auto &entry) {
-            return !entry.isMine && entry.type != ChatMessageType::Text &&
-                entry.seq == seq && entry.senderIdentity == actorIdentity;
-        });
-        if (it == _items.end()) return false;
-        row = static_cast<int>(it - _items.begin());
-    }
-    if (!bypassSenderCheck && row < 0 && !actorIdentity.isEmpty() && !messageId.isEmpty() &&
-        !messageId.startsWith(prefix)) {
+    // The unscoped API only supports legacy public text. Live remote messages
+    // require markRemoteRecalled, even if the supplied id is a local row id.
+    if (!bypassSenderCheck && (actorIdentity.isEmpty() || messageId.isEmpty() ||
+        messageId.startsWith(QStringLiteral("attachment-seq/")) ||
+        messageId.startsWith(QStringLiteral("remote:")) || messageId.startsWith(QStringLiteral("recv:")))) return false;
+    if (!bypassSenderCheck && row < 0) {
         const QString scopedId = QString::fromStdString(cohavora::chat::MakeRemoteChatUiId(
             actorIdentity.toStdString(),
             messageId.toStdString(),
@@ -466,18 +535,22 @@ bool MeetingChatModel::markRecalled(
     if (row < 0 || row >= static_cast<int>(_items.size())) {
         return false;
     }
-    auto &item = _items[static_cast<std::size_t>(row)];
-    if (item.isRecalled) {
-        return false;
-    }
+    const auto &item = _items[static_cast<std::size_t>(row)];
     if (!bypassSenderCheck) {
-        if (!cohavora::chat::CanRemoteRecall(
+        if (item.type != ChatMessageType::Text || item.isPrivate || _remoteOrigins.contains(item.id) ||
+            !cohavora::chat::CanRemoteRecall(
                 actorIdentity.toStdString(),
                 item.isMine,
                 item.senderIdentity.toStdString())) {
             return false;
         }
-    }
+    } else if (!item.isMine) return false;
+    return recallRow(row, actorName);
+}
+
+bool MeetingChatModel::recallRow(int row, const QString &actorName) {
+    auto &item = _items[static_cast<std::size_t>(row)];
+    if (item.isRecalled) return false;
     item.isRecalled = true;
     item.recalledAt = QDateTime::currentMSecsSinceEpoch();
     item.recalledByName = actorName;
@@ -496,15 +569,17 @@ bool MeetingChatModel::markRecalled(
     return true;
 }
 
+QModelIndex MeetingChatModel::indexForMessage(const QString &messageId) const {
+    return messageId.isEmpty() ? QModelIndex{} : index(_idToRow.value(messageId, -1), 0);
+}
+
+RemoteChatSender MeetingChatModel::remoteSenderFor(const QString &messageId) const {
+    return _remoteOrigins.value(messageId).sender;
+}
+
 ChatMessageItem MeetingChatModel::findMessage(const QString &messageId) const {
-    if (messageId.isEmpty() || !_idToRow.contains(messageId)) {
-        return {};
-    }
-    const int row = _idToRow.value(messageId);
-    if (row < 0 || row >= static_cast<int>(_items.size())) {
-        return {};
-    }
-    return _items[static_cast<std::size_t>(row)];
+    const auto row = indexForMessage(messageId);
+    return row.isValid() ? _items[static_cast<std::size_t>(row.row())] : ChatMessageItem{};
 }
 
 QVector<ChatMessageItem> MeetingChatModel::toVector() const {

@@ -111,6 +111,8 @@ function(livekit_add_ui_translations target)
     file(GLOB ui_translation_sources CONFIGURE_DEPENDS
         "${source_root}/src/ui/*.cpp"
         "${source_root}/src/ui/*.h"
+        "${source_root}/src/ui/channel/*.cpp"
+        "${source_root}/src/ui/channel/*.h"
         "${source_root}/src/ui/render/*.cpp"
         "${source_root}/src/ui/whiteboard/*.cpp"
         "${source_root}/src/ui/whiteboard/*.h"
@@ -121,6 +123,7 @@ function(livekit_add_ui_translations target)
     list(APPEND ui_translation_sources
         "${source_root}/src/app/main_meeting_app.cpp"
         "${source_root}/src/core/meeting_coordinator.cpp"
+        "${source_root}/src/core/meeting_coordinator_session.cpp"
         "${source_root}/src/core/meeting_coordinator_events.cpp"
         "${source_root}/src/core/meeting_coordinator_media_transfer.cpp"
         "${source_root}/src/core/meeting_catalog_controller.cpp"

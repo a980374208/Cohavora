@@ -1137,6 +1137,46 @@ Balances clarity and resource usage. The selected layer changes with the display
         <translation>訪客存取</translation>
     </message>
     <message>
+        <source>Starting guest session...</source>
+        <translation>正在進入訪客工作階段...</translation>
+    </message>
+    <message>
+        <source>Unable to start guest session. Check your server connection.</source>
+        <translation>無法進入訪客工作階段，請檢查伺服器連線。</translation>
+    </message>
+    <message>
+        <source>Offline guest mode requires a LiveKit Server URL and Custom LiveKit Token, or reconnect when the business server is reachable.</source>
+        <translation>離線直連訪客模式需要填寫 LiveKit 伺服器位址與自訂 LiveKit Token，或在業務伺服器恢復連線後重新登入。</translation>
+    </message>
+    <message>
+        <source>Current User: %1 (Offline Direct-Token Guest)</source>
+        <translation>目前使用者：%1（離線 Token 直連訪客）</translation>
+    </message>
+    <message>
+        <source>Business Server Offline</source>
+        <translation>業務伺服器未連線</translation>
+    </message>
+    <message>
+        <source>The business server was unreachable when entering guest mode. Reconnect from Switch Account / Sign In to start a Quick Meeting, or use Join Meeting &gt; Advanced LiveKit Connection with a token.</source>
+        <translation>進入訪客模式時無法連線至業務伺服器。如需發起快速會議，請透過「切換帳號 / 登入」重新連線業務伺服器，或前往「加入會議 &gt; 進階 LiveKit 連線」填入 Token 直連。</translation>
+    </message>
+    <message>
+        <source>Guest sessions cannot change account passwords.</source>
+        <translation>訪客工作階段無法變更帳號密碼。</translation>
+    </message>
+    <message>
+        <source>Account Required</source>
+        <translation>需要正式帳號</translation>
+    </message>
+    <message>
+        <source>Guest sessions can join meetings or start a Quick Meeting. Sign in with an account to schedule meetings.</source>
+        <translation>訪客工作階段可加入會議或發起快速會議；如需排程會議，請登入正式帳號。</translation>
+    </message>
+    <message>
+        <source>Meeting schedule history requires a signed-in account.</source>
+        <translation>檢視會議排程與歷史紀錄需要登入正式帳號。</translation>
+    </message>
+    <message>
         <source>⚙ Server Settings ▾</source>
         <translation>⚙ 伺服器設定 ▾</translation>
     </message>
@@ -8436,6 +8476,19 @@ Greeting: "%2"</source><translation>向 %1 傳送聯絡人請求。
     <message><source>Audio playback test failed unexpectedly.</source><translation>音訊播放測試意外失敗。</translation></message>
     <message><source>Unable to start the speaker test thread.</source><translation>無法啟動揚聲器測試執行緒。</translation></message>
     <message><source>Screen Sharing Display</source><translation>螢幕分享顯示</translation></message>
+    <message><source>Application Workspace Mode</source><translation>應用程式工作區模式</translation></message>
+    <message><source>Choose between traditional scheduled/instant meetings and persistent community servers with drop-in voice channels.</source><translation>在傳統排程/即時視訊會議模式與常駐社群語音頻道模式之間切換（重新啟動後生效）。</translation></message>
+    <message><source>Meeting Mode</source><translation>會議模式</translation></message>
+    <message><source>Traditional meeting mode: join by meeting ID, scheduled calendar, and full-screen meeting room.</source><translation>傳統會議模式：透過會議代碼加入、排程行事曆與全螢幕會議室。</translation></message>
+    <message><source>Channel Mode</source><translation>頻道模式</translation></message>
+    <message><source>Show camera button in voice channel console</source><translation>在語音頻道控制台顯示攝影機按鈕</translation></message>
+    <message><source>Watch Stream</source><translation>觀看直播</translation></message>
+    <message><source>Stop Watching</source><translation>退出觀看</translation></message>
+    <message><source>Exit stream view and return to pure voice</source><translation>退出畫面觀看並返回純語音</translation></message>
+    <message><source>Community channel mode: persistent servers, drop-in voice channels, text chat, and screen sharing.</source><translation>社群頻道模式：常駐伺服器、隨時進出的語音頻道、文字聊天與螢幕分享。</translation></message>
+    <message><source>Workspace mode changed to %1. Restart Cohavora to switch the main window shell.</source><translation>工作區模式已切換為「%1」，重新啟動 Cohavora 以套用主視窗介面。</translation></message>
+    <message><source>Restart Now</source><translation>立即重新啟動</translation></message>
+    <message><source>Restart Cohavora now to apply the selected workspace mode.</source><translation>立即重新啟動 Cohavora 以套用所選的工作區模式。</translation></message>
     <message><source>Display Mode</source><translation>顯示模式</translation></message>
     <message><source>Smart minimizes the meeting window only when sharing the screen it resides on; dual-monitor sharing keeps the main window visible.</source><translation>智慧模式僅在分享主視窗所在的螢幕時最小化會議視窗；雙螢幕分享時會保留主視窗可見。</translation></message>
     <message><source>Smart (Minimize on Shared Monitor)</source><translation>智慧模式（分享所在螢幕時最小化）</translation></message>
@@ -8490,7 +8543,9 @@ Greeting: "%2"</source><translation>向 %1 傳送聯絡人請求。
     <message><source>Send to:</source><translation>傳送給：</translation></message>
     <message><source>Everyone</source><translation>所有人</translation></message>
     <message><source>Private: %1</source><translation>私訊：%1</translation></message>
-    <message><source>Private recipient left the meeting. Switched to Everyone.</source><translation>私訊對象已離開會議，已切換為所有人。</translation></message>
+    <message><source>Private recipient unavailable. Select a recipient before sending.</source><translation>私訊對象無法使用。請先選擇收件人再傳送。</translation></message>
+    <message><source>Expanded</source><translation>已展開</translation></message>
+    <message><source>Collapsed</source><translation>已摺疊</translation></message>
     <message><source>Export Chat History</source><translation>匯出聊天紀錄</translation></message>
     <message><source>Markdown Files (*.md);;All Files (*.*)</source><translation>Markdown 檔案 (*.md);;所有檔案 (*.*)</translation></message>
     <message><source>Export Failed</source><translation>匯出失敗</translation></message>
@@ -9486,6 +9541,1108 @@ Unavailable without estimation (never fabricated): camera sensor exposure, pacer
     <message><source>Allow schedule &amp; contacts reading in this chat</source><translation>允許在此對話中讀取行程與聯絡人</translation></message>
     <message><source>In-Meeting</source><translation>會議中</translation></message>
     <message><source>Hands raised</source><translation>舉手名單</translation></message>
+    <message><source>Server not found or no longer exists.</source><translation>找不到該伺服器或伺服器已不存在。</translation></message>
+    <message><source>The invite code is invalid or has expired.</source><translation>邀請碼無效或已過期。</translation></message>
+    <message><source>You do not have permission to perform this action in this server.</source><translation>您沒有權限在此伺服器中執行此操作。</translation></message>
+    <message><source>Channel not found or has been deleted.</source><translation>找不到該頻道或頻道已被刪除。</translation></message>
+    <message><source>This voice channel is full.</source><translation>此語音頻道人數已滿。</translation></message>
+    <message><source>This user does not accept direct messages from you.</source><translation>對方未開放接收您的私訊。</translation></message>
+    <message><source>The server owner cannot leave the server.</source><translation>伺服器擁有者無法退出伺服器。</translation></message>
+    <message><source>Member Profile</source><translation>成員名片</translation></message>
+    <message><source>Local Receive Volume: %1%</source><translation>本機收聽音量：%1%</translation></message>
+    <message><source>Direct Message</source><translation>發送私訊</translation></message>
+    <message><source>1v1 Voice</source><translation>1v1 語音</translation></message>
+    <message><source>Start 1v1 Voice Call</source><translation>發起 1v1 語音通話</translation></message>
+    <message><source>1v1 Video</source><translation>1v1 視訊</translation></message>
+    <message><source>Start 1v1 Video Call</source><translation>發起 1v1 視訊通話</translation></message>
+    <message><source>Are you sure you want to leave server "%1"? You will need an invite code to rejoin.</source><translation>確定要退出伺服器「%1」嗎？退出後需要邀請碼才能重新加入。</translation></message>
+    <message><source>Leave Server</source><translation>退出伺服器</translation></message>
+    <message><source>For 15 minutes</source><translation>15 分鐘</translation></message>
+    <message><source>For 1 hour</source><translation>1 小時</translation></message>
+    <message><source>For 8 hours</source><translation>8 小時</translation></message>
+    <message><source>For 24 hours</source><translation>24 小時</translation></message>
+    <message><source>Until I turn it off</source><translation>直到我手動關閉</translation></message>
+    <message><source>Turn Off Do Not Disturb</source><translation>關閉免打擾</translation></message>
+    <message><source>Unpin Message</source><translation>取消釘選訊息</translation></message>
+    <message><source>Pin Message</source><translation>釘選訊息</translation></message>
+    <message><source>Copy Message Text</source><translation>複製訊息文字</translation></message>
+    <message><source>Delete Message</source><translation>刪除訊息</translation></message>
+    <message><source>Invite People</source><translation>邀請成員</translation></message>
+    <message><source>Create New Channel</source><translation>建立新頻道</translation></message>
+    <message><source>Create New Category</source><translation>建立新分類</translation></message>
+    <message><source>Notification Settings</source><translation>通知設定</translation></message>
+    <message><source>Privacy Settings</source><translation>隱私設定</translation></message>
+    <message><source>My Server Nickname</source><translation>我的伺服器暱稱</translation></message>
+    <message><source>Hide Muted Channels</source><translation>隱藏已靜音頻道</translation></message>
+    <message><source>Mark as Read</source><translation>標記為已讀</translation></message>
+    <message><source>Do Not Disturb (On)</source><translation>免打擾（已開啟）</translation></message>
+    <message><source>Do Not Disturb</source><translation>免打擾</translation></message>
+    <message><source>Collapse All Folders</source><translation>摺疊所有資料夾</translation></message>
+    <message><source>Expand All Folders</source><translation>展開所有資料夾</translation></message>
+    <message><source>Copy Server Name</source><translation>複製伺服器名稱</translation></message>
+    <message><source>Join Voice Channel</source><translation>加入語音頻道</translation></message>
+    <message><source>Channel Do Not Disturb (On)</source><translation>頻道免打擾（已開啟）</translation></message>
+    <message><source>Channel Do Not Disturb</source><translation>頻道免打擾</translation></message>
+    <message><source>Invite Friends</source><translation>邀請好友</translation></message>
+    <message><source>Follow Channel</source><translation>追蹤頻道</translation></message>
+    <message><source>Collapse This Voice Channel</source><translation>摺疊此語音頻道</translation></message>
+    <message><source>Collapse All Categories</source><translation>摺疊所有分類</translation></message>
+    <message><source>Locate My Channel</source><translation>定位我所在的頻道</translation></message>
+    <message><source>Edit Channel</source><translation>編輯頻道</translation></message>
+    <message><source>Copy Channel ID</source><translation>複製頻道 ID</translation></message>
+    <message><source>Delete Channel</source><translation>刪除頻道</translation></message>
+    <message><source>Are you sure you want to permanently delete channel "%1"? This action cannot be undone.</source><translation>確定要永久刪除頻道「%1」嗎？此操作無法復原。</translation></message>
+    <message><source>View Profile</source><translation>檢視個人資料</translation></message>
+    <message><source>@Mention %1</source><translation>@提及 %1</translation></message>
+    <message><source>User Volume</source><translation>使用者音量</translation></message>
+    <message><source>Local receive volume for %1</source><translation>%1 的本機收聽音量</translation></message>
+    <message><source>Mute User Locally</source><translation>在本機靜音此使用者</translation></message>
+    <message><source>Manage Roles</source><translation>管理身分組</translation></message>
+    <message><source>Disconnect from Voice Channel</source><translation>移出語音頻道</translation></message>
+    <message><source>Cohavora In-Game Voice Speaker Overlay</source><translation>Cohavora 遊戲內語音發言懸浮視窗</translation></message>
+    <message><source>Not in Voice</source><translation>未在語音中</translation></message>
+    <message><source>Voice Channel</source><translation>語音頻道</translation></message>
+    <message><source>Cohavora Voice Idle</source><translation>Cohavora 語音閒置</translation></message>
+    <message><source>User Busy</source><translation>對方忙碌中</translation></message>
+    <message><source>The other party is currently in a call or meeting.</source><translation>對方目前正在通話或會議中。</translation></message>
+    <message><source>The other party declined your call invitation.</source><translation>對方拒絕了您的通話邀請。</translation></message>
+    <message><source>The other party did not answer in time.</source><translation>對方未及時接聽。</translation></message>
+    <message><source>Switch to Voice Channel</source><translation>切換至語音頻道</translation></message>
+    <message><source>You are currently in a 1v1 call or call invitation. End the current 1v1 call and join this voice channel?</source><translation>您目前正在進行 1v1 通話或呼叫邀請，是否結束目前的 1v1 通話並加入此語音頻道？</translation></message>
+    <message><source>End Call &amp; Join</source><translation>掛斷並加入</translation></message>
+    <message><source>Inbox (%1 unread messages or friend requests)</source><translation>收件匣（%1 則未讀私訊或好友邀請）</translation></message>
+    <message><source>Inbox</source><translation>收件匣</translation></message>
+    <message><source>Settings (Restart pending to switch to Meeting Mode)</source><translation>設定（待重新啟動以切換至會議模式）</translation></message>
+    <message><source>Screen Share</source><translation>螢幕分享</translation></message>
+    <message><source>Double-click to join a voice channel before starting screen sharing.</source><translation>請先雙擊加入語音頻道，再開始螢幕分享。</translation></message>
+    <message><source>No shareable screens or windows were detected.</source><translation>未偵測到可分享的螢幕或視窗。</translation></message>
+    <message><source>Copy Account ID</source><translation>複製帳號 ID</translation></message>
+    <message><source>Profile...</source><translation>個人資料…</translation></message>
+    <message><source>Settings...</source><translation>設定…</translation></message>
+    <message><source>AI Copilot Sidebar</source><translation>AI 助手側邊欄</translation></message>
+    <message><source>Toggle AI Copilot Sidebar</source><translation>展開或收合 AI 助手側邊欄</translation></message>
+    <message><source>Server and Direct Messages Navigation Rail</source><translation>伺服器與私訊導覽列</translation></message>
+    <message><source>Channel Sidebar and Voice Console</source><translation>頻道側邊欄與語音控制台</translation></message>
+    <message><source>Channel Main Workspace</source><translation>頻道主工作區</translation></message>
+    <message><source>Switch to Meeting Mode</source><translation>切換至會議模式</translation></message>
+    <message><source>Leave the current voice channel and restart immediately to switch to Meeting Mode?</source><translation>是否退出目前的語音頻道並立即重新啟動以切換至會議模式？</translation></message>
+    <message><source>Leave &amp; Restart</source><translation>退出並重新啟動</translation></message>
+    <message><source>You are currently connected to a voice channel. Are you sure you want to quit %1?</source><translation>您目前仍連線在語音頻道中，確定要結束 %1 嗎？</translation></message>
+    <message><source>The login session has not been established. Please sign in again.</source><translation>登入工作階段尚未建立，請重新登入。</translation></message>
+    <message><source>Signed In on Another Device</source><translation>帳號已在其他裝置登入</translation></message>
+    <message><source>Your account was signed in on another device, and this client has been signed out.</source><translation>您的帳號已在其他裝置登入，此用戶端已登出。</translation></message>
+    <message><source>Your account password was changed. Please sign in with your new password.</source><translation>您的帳號密碼已變更，請使用新密碼重新登入。</translation></message>
+    <message><source>The login session on this device has been revoked. Please sign in again.</source><translation>此裝置的登入工作階段已撤銷，請重新登入。</translation></message>
+    <message><source>Cohavora has been minimized to the system tray and will remain connected for voice channels and notifications.</source><translation>Cohavora 已最小化至系統匣，將持續保持語音頻道連線與訊息通知。</translation></message>
+    <message><source>%1: [This message was deleted]</source><translation>%1：[此訊息已刪除]</translation></message>
+    <message><source>Today</source><translation>今天</translation></message>
+    <message><source>[This message was deleted]</source><translation>[此訊息已刪除]</translation></message>
+    <message><source>Voice / Live Channel Invite · Click to Join</source><translation>語音 / 直播頻道邀請 · 點擊加入</translation></message>
+    <message><source>Join Now</source><translation>立即加入</translation></message>
+    <message><source>Quick Emoji Reactions Popover</source><translation>快速表情回應彈出視窗</translation></message>
+    <message><source>Replying to %1: %2</source><translation>回覆 %1：%2</translation></message>
+    <message><source>Insert Emoji</source><translation>插入表情符號</translation></message>
+    <message><source>Chat Message Input</source><translation>聊天訊息輸入框</translation></message>
+    <message><source>Send Current Voice Channel Invite Card</source><translation>發送目前語音頻道邀請卡</translation></message>
+    <message><source>Send Voice Invite Card</source><translation>發送語音邀請卡</translation></message>
+    <message><source>Send Message</source><translation>發送訊息</translation></message>
+    <message><source>Cancel Reply</source><translation>取消回覆</translation></message>
+    <message><source>Basic browsing, messaging, and voice chat permissions</source><translation>基本瀏覽、文字訊息與語音聊天權限</translation></message>
+    <message><source>Full server management permissions (channels, roles, voice moderation, pinning, invites)</source><translation>完整伺服器管理權限（頻道、身分組、語音管理、釘選與邀請）</translation></message>
+    <message><source>Manage text channels, pin announcements, delete messages, and create invites</source><translation>管理文字頻道、釘選公告、刪除訊息與建立邀請</translation></message>
+    <message><source>Manage voice channel limits/bitrates and disconnect voice members</source><translation>管理語音頻道人數上限/位元率及移出語音成員</translation></message>
+    <message><source>Friend Request</source><translation>好友邀請</translation></message>
+    <message><source>Create Channel</source><translation>建立頻道</translation></message>
+    <message><source>Channel Type</source><translation>頻道類型</translation></message>
+    <message><source># Text Channel</source><translation># 文字頻道</translation></message>
+    <message><source>Channel Name</source><translation>頻道名稱</translation></message>
+    <message><source>e.g. general / squad-voice</source><translation>例如：一般討論 / 遊戲語音</translation></message>
+    <message><source>Channel Topic (Optional)</source><translation>頻道主題（選填）</translation></message>
+    <message><source>Channel Topic</source><translation>頻道主題</translation></message>
+    <message><source>User Limit (0 = unlimited)</source><translation>人數上限（0 表示無限制）</translation></message>
+    <message><source>Voice Channel User Limit</source><translation>語音頻道人數上限</translation></message>
+    <message><source>Audio Bitrate</source><translation>音訊位元率</translation></message>
+    <message><source>Voice Channel Audio Bitrate</source><translation>語音頻道音訊位元率</translation></message>
+    <message><source>Please enter a channel name.</source><translation>請輸入頻道名稱。</translation></message>
+    <message><source>Failed to save changes</source><translation>儲存變更失敗</translation></message>
+    <message><source>Failed to create channel</source><translation>建立頻道失敗</translation></message>
+    <message><source>Server</source><translation>伺服器</translation></message>
+    <message><source>Invite Friends to "%1"</source><translation>邀請好友加入「%1」</translation></message>
+    <message><source>Invite Friends to "%1 · %2"</source><translation>邀請好友加入「%1 · %2」</translation></message>
+    <message><source>Server Invite Code</source><translation>伺服器邀請碼</translation></message>
+    <message><source>Copy Invite Code</source><translation>複製邀請碼</translation></message>
+    <message><source>Quick Invite Friends via DM</source><translation>透過私訊快速邀請好友</translation></message>
+    <message><source>Invitable Friends List</source><translation>可邀請好友清單</translation></message>
+    <message><source>Invited you to join server "%1". Invite code: %2</source><translation>邀請您加入伺服器「%1」，邀請碼：%2</translation></message>
+    <message><source>Server Settings · %1</source><translation>伺服器設定 · %1</translation></message>
+    <message><source>View Roles</source><translation>檢視身分組</translation></message>
+    <message><source>Suppress @everyone and broadcast alerts</source><translation>屏蔽 @everyone 與全體廣播通知</translation></message>
+    <message><source>Allow direct messages from server members</source><translation>允許來自此伺服器成員的私訊</translation></message>
+    <message><source>Server Roles and Permissions List</source><translation>伺服器身分組與權限清單</translation></message>
+    <message><source>Select Screen or Window to Share</source><translation>選擇要分享的螢幕或視窗</translation></message>
+    <message><source>Capture Display or Application Window:</source><translation>擷取顯示器或應用程式視窗：</translation></message>
+    <message><source>Screen Share Capture Source</source><translation>螢幕分享擷取來源</translation></message>
+    <message><source>Display</source><translation>顯示器</translation></message>
+    <message><source>Share Resolution</source><translation>分享解析度</translation></message>
+    <message><source>Frame Rate</source><translation>影格率</translation></message>
+    <message><source>Also share system/game audio (automatically excludes Cohavora voice)</source><translation>同時分享系統/遊戲音訊（自動排除 Cohavora 語音）</translation></message>
+    <message><source>System Audio Output Device</source><translation>系統音訊輸出裝置</translation></message>
+    <message><source>System Default Output Device</source><translation>系統預設輸出裝置</translation></message>
+    <message><source>Stop Current Share</source><translation>停止目前分享</translation></message>
+    <message><source>Start Screen Share</source><translation>開始共享螢幕</translation></message>
+    <message><source>Inbox Notifications Popover</source><translation>收件匣通知彈出視窗</translation></message>
+    <message><source>Sent you a friend request</source><translation>向您發送了好友邀請</translation></message>
+    <message><source>Sent a new direct message</source><translation>發來一則新私訊</translation></message>
+    <message><source>Inbox (%1)</source><translation>收件匣 (%1)</translation></message>
+    <message><source>All caught up! No unread direct messages or pending friend requests.</source><translation>已全部處理！目前沒有未讀私訊或待處理的好友邀請。</translation></message>
+    <message><source>Unread Direct Messages and Pending Friend Requests List</source><translation>未讀私訊與待處理好友邀請清單</translation></message>
+    <message><source>Set Push-to-Talk (PTT) Hotkey</source><translation>設定按鍵說話（PTT）快捷鍵</translation></message>
+    <message><source>Press any keyboard key or mouse side button (e.g. V, F4, Mouse 4):</source><translation>請按下任意鍵盤按鍵或滑鼠側鍵（例如 V、F4、滑鼠側鍵 4）：</translation></message>
+    <message><source>Save Hotkey</source><translation>儲存快捷鍵</translation></message>
+    <message><source>Mouse 4</source><translation>滑鼠側鍵 4</translation></message>
+    <message><source>Mouse 5</source><translation>滑鼠側鍵 5</translation></message>
+    <message><source>Mouse 3</source><translation>滑鼠中鍵</translation></message>
+    <message><source>Speaking...</source><translation>正在發言…</translation></message>
+    <message><source>Push-to-Talk (%1)</source><translation>按鍵說話 (%1)</translation></message>
+    <message><source>Voice Activity</source><translation>語音感應</translation></message>
+    <message><source>Grant Input Monitoring permission in System Settings &gt; Privacy &amp; Security for global Push-to-Talk.</source><translation>請在「系統設定 &gt; 隱私權與安全性 &gt; 輸入監控」中授權，以啟用全域按鍵說話。</translation></message>
+    <message><source>Connecting</source><translation>連線中</translation></message>
+    <message><source>LiveKit · Self-Hosted  %1</source><translation>LiveKit · 自架節點  %1</translation></message>
+    <message><source>LiveKit · Self-Hosted  Idle</source><translation>LiveKit · 自架節點  閒置</translation></message>
+    <message><source>RTC Live Connection Quality Popover</source><translation>RTC 即時連線品質彈出視窗</translation></message>
+    <message><source>RTC Live Connection Quality</source><translation>RTC 即時連線品質</translation></message>
+    <message><source>Channel: %1
+Round-Trip Time (RTT): %2 ms
+Uplink Loss: %3%   Downlink Loss: %4%
+Codec: %5</source><translation>頻道：%1
+往返延遲 (RTT)：%2 ms
+上行封包遺失：%3%   下行封包遺失：%4%
+編解碼器：%5</translation></message>
+    <message><source>Currently idle (no active audio/video connection).
+Double-click any voice channel to join the LiveKit node instantly.</source><translation>目前閒置（尚無使用中的音訊/視訊連線）。
+雙擊任意語音頻道即可立即連線至 LiveKit 節點。</translation></message>
+    <message><source>Three-Tier Voice and Device Console</source><translation>三段式語音與裝置控制台</translation></message>
+    <message><source>View RTC node latency, packet loss, and codec details</source><translation>檢視 RTC 節點延遲、封包遺失率與編解碼器詳情</translation></message>
+    <message><source>RTC Node and Latency Details</source><translation>RTC 節點與延遲詳情</translation></message>
+    <message><source>Toggle AI Noise Suppression</source><translation>開啟或關閉 AI 降噪</translation></message>
+    <message><source>AI Noise Suppression</source><translation>AI 降噪</translation></message>
+    <message><source>In-game click-through overlay is not supported on Wayland yet</source><translation>Wayland 暫不支援遊戲內穿透懸浮視窗</translation></message>
+    <message><source>In-game click-through overlay is not supported in this display environment</source><translation>目前顯示環境暫不支援遊戲內穿透懸浮視窗</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay (supports windowed and borderless fullscreen games)</source><translation>切換遊戲內語音發言懸浮視窗（支援視窗化與無邊框全螢幕遊戲）</translation></message>
+    <message><source>Toggle In-Game Speaker Overlay</source><translation>切換遊戲內語音發言懸浮視窗</translation></message>
+    <message><source>Game Overlay Window</source><translation>遊戲內懸浮視窗</translation></message>
+    <message><source>Resource and Audio/Video Telemetry Monitor</source><translation>資源與音視訊遙測監控</translation></message>
+    <message><source>Resource and Telemetry Monitor</source><translation>資源與遙測監控</translation></message>
+    <message><source>Return to Voice Channel and Screen Share Stage</source><translation>返回語音頻道與螢幕分享舞台</translation></message>
+    <message><source>Return to Active Voice Channel Stage</source><translation>返回目前語音頻道舞台</translation></message>
+    <message><source>Disconnect Voice Channel</source><translation>中斷語音頻道連線</translation></message>
+    <message><source>Turn Camera On or Off</source><translation>開啟或關閉攝影機</translation></message>
+    <message><source>Toggle Camera</source><translation>切換攝影機</translation></message>
+    <message><source>Start or Stop Local Voice Recording</source><translation>開始或停止本機語音錄製</translation></message>
+    <message><source>Toggle Local Recording</source><translation>切換本機錄製</translation></message>
+    <message><source>Screen Share and Process Audio Settings</source><translation>螢幕分享與處理程序音訊設定</translation></message>
+    <message><source>Screen Share Settings</source><translation>螢幕分享設定</translation></message>
+    <message><source>Click to switch Voice Activity / Push-to-Talk; right-click to rebind hotkey</source><translation>點擊切換語音感應 / 按鍵說話；右鍵重新設定快捷鍵</translation></message>
+    <message><source>Switch Voice Input Mode</source><translation>切換語音輸入模式</translation></message>
+    <message><source>Change Push-to-Talk Hotkey</source><translation>變更按鍵說話快捷鍵</translation></message>
+    <message><source>Open Audio and Device Settings</source><translation>開啟音訊與裝置設定</translation></message>
+    <message><source>Audio Settings</source><translation>音訊設定</translation></message>
+    <message><source>Mute / Unmute Microphone</source><translation>靜音 / 解除靜音麥克風</translation></message>
+    <message><source>Toggle Microphone Mute</source><translation>切換麥克風靜音</translation></message>
+    <message><source>Deafen Audio (also mutes microphone)</source><translation>關閉聽筒音訊（同時靜音麥克風）</translation></message>
+    <message><source>Toggle Deafen</source><translation>切換聽筒靜音</translation></message>
+    <message><source>Choose Server Template</source><translation>選擇伺服器範本</translation></message>
+    <message><source>A server is your persistent hangout where you and friends can drop in anytime for voice chat, screen sharing, and text messaging.</source><translation>伺服器是您與好友的常駐空間，隨時加入即可語音聊天、螢幕分享與文字互動。</translation></message>
+    <message><source>Create from Scratch</source><translation>自行建立</translation></message>
+    <message><source>Or Pick a Preset Template</source><translation>或從預設範本開始</translation></message>
+    <message><source>Gaming with Friends</source><translation>好友開黑</translation></message>
+    <message><source>Clan / Guild</source><translation>公會 / 戰隊</translation></message>
+    <message><source>Grow a Community</source><translation>興趣社群</translation></message>
+    <message><source>Fan Club</source><translation>粉絲俱樂部</translation></message>
+    <message><source>Study Hub</source><translation>學習自習室</translation></message>
+    <message><source>Have an invite code or server ID? Join directly ›</source><translation>已有邀請碼或伺服器 ID？直接加入 ›</translation></message>
+    <message><source>Join Existing Server by Invite Code or ID</source><translation>透過邀請碼或伺服器 ID 加入現有伺服器</translation></message>
+    <message><source>Selected Server Template Channels and Roles Preview</source><translation>所選伺服器範本的頻道與身分組預覽</translation></message>
+    <message><source>Next</source><translation>下一步</translation></message>
+    <message><source>Choose This Server Template</source><translation>選擇此伺服器範本</translation></message>
+    <message><source>Server Name</source><translation>伺服器名稱</translation></message>
+    <message><source>Node Label (Optional)</source><translation>節點標籤（選填）</translation></message>
+    <message><source>Self-Hosted Node</source><translation>自架節點</translation></message>
+    <message><source>Server Node Label</source><translation>伺服器節點標籤</translation></message>
+    <message><source>← Back to Templates</source><translation>← 返回範本選擇</translation></message>
+    <message><source>Back to Templates</source><translation>返回範本選擇</translation></message>
+    <message><source>Create Now</source><translation>立即建立</translation></message>
+    <message><source>Create Server Now</source><translation>立即建立伺服器</translation></message>
+    <message><source>Join Existing Server</source><translation>加入現有伺服器</translation></message>
+    <message><source>Enter the server invite code or server ID shared by a friend:</source><translation>輸入好友分享的伺服器邀請碼或伺服器 ID：</translation></message>
+    <message><source>Invite Code or Server ID</source><translation>邀請碼或伺服器 ID</translation></message>
+    <message><source>e.g. INV-893201 or server ID</source><translation>例如：INV-893201 或伺服器 ID</translation></message>
+    <message><source>Join Server</source><translation>加入伺服器</translation></message>
+    <message><source>Confirm Join Server</source><translation>確認加入伺服器</translation></message>
+    <message><source>Template Channels</source><translation>預設頻道</translation></message>
+    <message><source>Template Roles</source><translation>預設身分組</translation></message>
+    <message><source>Customize Your Server</source><translation>自訂您的伺服器</translation></message>
+    <message><source>Create Server from "%1"</source><translation>使用「%1」範本建立伺服器</translation></message>
+    <message><source>Initializes %1 text channels, %2 voice channels, and full role permissions.</source><translation>將初始化 %1 個文字頻道、%2 個語音頻道與完整身分組權限。</translation></message>
+    <message><source>%1 Server</source><translation>%1 伺服器</translation></message>
+    <message><source>%1's %2</source><translation>%1 的 %2</translation></message>
+    <message><source>Please enter a server name.</source><translation>請輸入伺服器名稱。</translation></message>
+    <message><source>Failed to create server. Please try again later.</source><translation>建立伺服器失敗，請稍後再試。</translation></message>
+    <message><source>Please enter an invite code or server ID.</source><translation>請輸入邀請碼或伺服器 ID。</translation></message>
+    <message><source>Invite code is invalid or expired.</source><translation>邀請碼無效或已過期。</translation></message>
+    <message><source>All</source><translation>全部</translation></message>
+    <message><source>Close Friends</source><translation>摯友</translation></message>
+    <message><source>Official</source><translation>官方</translation></message>
+    <message><source>Click to start direct message</source><translation>點擊發起私訊</translation></message>
+    <message><source>Friends Filter and Direct Messages Sidebar</source><translation>好友篩選與私訊側邊欄</translation></message>
+    <message><source>Friends</source><translation>好友</translation></message>
+    <message><source>Add Friend</source><translation>新增好友</translation></message>
+    <message><source>Direct Messages</source><translation>私訊</translation></message>
+    <message><source>Start New Direct Message</source><translation>發起新私訊</translation></message>
+    <message><source>Quick Switcher (Ctrl+K)</source><translation>快速切換 (Ctrl+K)</translation></message>
+    <message><source>Friends Category Filter List</source><translation>好友分類篩選清單</translation></message>
+    <message><source>Direct Message Conversations List</source><translation>私訊對話清單</translation></message>
+    <message><source>Message</source><translation>私訊</translation></message>
+    <message><source>Voice</source><translation>語音</translation></message>
+    <message><source>Blocked all direct messages and call requests from this user</source><translation>已封鎖此使用者的所有私訊與通話請求</translation></message>
+    <message><source>Send Voice Channel Invite</source><translation>發送語音頻道邀請</translation></message>
+    <message><source>Join a server voice channel first to send a voice channel invite card.</source><translation>請先加入任意伺服器語音頻道，再發送語音頻道邀請卡。</translation></message>
+    <message><source>Online Friends (%1)</source><translation>線上好友 (%1)</translation></message>
+    <message><source>Close Friends (%1)</source><translation>摯友 (%1)</translation></message>
+    <message><source>All Friends (%1)</source><translation>所有好友 (%1)</translation></message>
+    <message><source>Friend Requests (%1)</source><translation>好友邀請 (%1)</translation></message>
+    <message><source>Blocked (%1)</source><translation>已封鎖 (%1)</translation></message>
+    <message><source>Your Account ID: %1#%2 (Friends can enter your account or user ID to add you)</source><translation>您的帳號 ID：%1#%2（好友可輸入您的帳號或使用者 ID 新增您）</translation></message>
+    <message><source>Message %1 — Enter to send...</source><translation>傳訊息給 %1 — 按 Enter 發送…</translation></message>
+    <message><source>Invite to Active Voice Channel</source><translation>邀請加入目前語音頻道</translation></message>
+    <message><source>Remove Close Friend</source><translation>移除摯友標記</translation></message>
+    <message><source>Mark as Close Friend</source><translation>設為摯友</translation></message>
+    <message><source>Block User</source><translation>封鎖使用者</translation></message>
+    <message><source>Remove Friend</source><translation>移除好友</translation></message>
+    <message><source>Are you sure you want to remove friend "%1"?</source><translation>確定要移除好友「%1」嗎？</translation></message>
+    <message><source>Remove</source><translation>移除</translation></message>
+    <message><source>Invite to Voice Channel</source><translation>邀請加入語音頻道</translation></message>
+    <message><source>You are not currently in any voice channel. Double-click a server voice channel to join before inviting friends.</source><translation>您目前不在任何語音頻道中，請先雙擊加入一個伺服器語音頻道，再邀請好友。</translation></message>
+    <message><source>Searching for user...</source><translation>正在搜尋使用者…</translation></message>
+    <message><source>No matching user found. Please check the account or user ID.</source><translation>找不到相符的使用者，請檢查帳號或使用者 ID。</translation></message>
+    <message><source>Failed to send friend request.</source><translation>發送好友邀請失敗。</translation></message>
+    <message><source>You are now friends with "%1"!</source><translation>您已與「%1」成為好友！</translation></message>
+    <message><source>Friend request sent to "%1".</source><translation>已向「%1」發送好友邀請。</translation></message>
+    <message><source>Friends and Direct Messages Workspace</source><translation>好友與私訊工作區</translation></message>
+    <message><source>Search friends by name or account...</source><translation>依名稱或帳號搜尋好友…</translation></message>
+    <message><source>Search Friends</source><translation>搜尋好友</translation></message>
+    <message><source>Friends Directory List</source><translation>好友通訊錄清單</translation></message>
+    <message><source>Enter account or user ID (e.g. 10001)</source><translation>輸入帳號或使用者 ID（例如 10001）</translation></message>
+    <message><source>Enter Friend Account or User ID</source><translation>輸入好友帳號或使用者 ID</translation></message>
+    <message><source>Verification greeting (optional)</source><translation>驗證問候語（選填）</translation></message>
+    <message><source>Friend Request Greeting</source><translation>好友邀請驗證問候語</translation></message>
+    <message><source>Send Friend Request</source><translation>傳送好友邀請</translation></message>
+    <message><source>Pending Friend Requests List</source><translation>待處理好友邀請清單</translation></message>
+    <message><source>Blocked Users List</source><translation>已封鎖使用者清單</translation></message>
+    <message><source> Voice Call</source><translation> 語音通話</translation></message>
+    <message><source> Video Call</source><translation> 視訊通話</translation></message>
+    <message><source>Direct Message History</source><translation>私訊聊天紀錄</translation></message>
+    <message><source>No new messages</source><translation>暫無新訊息</translation></message>
+    <message><source>LIVE</source><translation>直播</translation></message>
+    <message><source>Muted Locally</source><translation>已在本機靜音</translation></message>
+    <message><source>ID Copied</source><translation>已複製 ID</translation></message>
+    <message><source>No Server Selected</source><translation>未選擇伺服器</translation></message>
+    <message><source>Server Channel Tree Sidebar</source><translation>伺服器頻道樹側邊欄</translation></message>
+    <message><source>Server Menu</source><translation>伺服器選單</translation></message>
+    <message><source>Click to copy server ID</source><translation>點擊複製伺服器 ID</translation></message>
+    <message><source>Copy Server ID</source><translation>複製伺服器 ID</translation></message>
+    <message><source>Text and Voice Channels Tree</source><translation>文字與語音頻道樹</translation></message>
+    <message><source>%1 · Click to expand/collapse members · Double-click to join voice</source><translation>%1 · 單擊展開/摺疊成員 · 雙擊加入語音</translation></message>
+    <message><source>Text Channels</source><translation>文字頻道</translation></message>
+    <message><source>Voice Channels</source><translation>語音頻道</translation></message>
+    <message><source>Online - %1</source><translation>線上 - %1</translation></message>
+    <message><source>Offline - %1</source><translation>離線 - %1</translation></message>
+    <message><source>In Voice Channel</source><translation>在語音頻道中</translation></message>
+    <message><source>Server Online and Offline Member Roster</source><translation>伺服器線上與離線成員名單</translation></message>
+    <message><source> Invite Friends / Squad Up  ›</source><translation> 邀請好友 / 組隊開黑  ›</translation></message>
+    <message><source>Invite Friends to Join Server</source><translation>邀請好友加入伺服器</translation></message>
+    <message><source>Server Members List</source><translation>伺服器成員清單</translation></message>
+    <message><source>Direct Messages &amp; Friends</source><translation>私訊與好友</translation></message>
+    <message><source>Create or Join Server</source><translation>建立或加入伺服器</translation></message>
+    <message><source>%1 (Do Not Disturb)</source><translation>%1（免打擾）</translation></message>
+    <message><source>%1 · Click to switch online status and account menu</source><translation>%1 · 點擊切換線上狀態與帳號選單</translation></message>
+    <message><source>Friends and Servers Navigation Rail</source><translation>好友與伺服器導覽列</translation></message>
+    <message><source>Friends Entry and Joined Servers List</source><translation>好友入口與已加入伺服器清單</translation></message>
+    <message><source>Current User Status and Account Menu</source><translation>目前使用者狀態與帳號選單</translation></message>
+    <message><source>Friend</source><translation>好友</translation></message>
+    <message><source>%1 · Voice Channel</source><translation>%1 · 語音頻道</translation></message>
+    <message><source>Search friends, direct messages, text channels, voice channels, or servers</source><translation>搜尋好友、私訊、文字頻道、語音頻道或伺服器</translation></message>
+    <message><source>Type to search friends, DMs, text/voice channels, or servers...</source><translation>輸入關鍵字搜尋好友、私訊、文字/語音頻道或伺服器…</translation></message>
+    <message><source>Quick Switcher Search Results</source><translation>快速切換搜尋結果</translation></message>
+    <message><source>Text Channel</source><translation>文字頻道</translation></message>
+    <message><source>Message #%1 — Enter to send (Shift+Enter for new line)...</source><translation>在 #%1 傳送訊息 — 按 Enter 發送（Shift+Enter 換行）…</translation></message>
+    <message><source>%1 results</source><translation>%1 筆結果</translation></message>
+    <message><source>Channel Pinned Messages Popover</source><translation>頻道釘選訊息彈出視窗</translation></message>
+    <message><source>📌 Pinned Messages</source><translation>📌 釘選訊息</translation></message>
+    <message><source>Channel Pinned Messages List</source><translation>頻道釘選訊息清單</translation></message>
+    <message><source>Pinned Messages (%1)</source><translation>釘選訊息 (%1)</translation></message>
+    <message><source>Text Channel Workspace</source><translation>文字頻道工作區</translation></message>
+    <message><source> Invite</source><translation> 邀請</translation></message>
+    <message><source>Invite Friends to Channel</source><translation>邀請好友加入頻道</translation></message>
+    <message><source>Search messages in this channel...</source><translation>搜尋此頻道中的訊息…</translation></message>
+    <message><source>Search Channel Messages</source><translation>搜尋頻道訊息</translation></message>
+    <message><source>Close Channel Search Bar</source><translation>關閉頻道搜尋列</translation></message>
+    <message><source>Text Channel Messages</source><translation>文字頻道訊息</translation></message>
+    <message><source>Channel Do Not Disturb Quick Settings</source><translation>頻道免打擾快速設定</translation></message>
+    <message><source>Channel Do Not Disturb Menu</source><translation>頻道免打擾選單</translation></message>
+    <message><source>View Pinned Messages</source><translation>檢視釘選訊息</translation></message>
+    <message><source>Pinned Messages</source><translation>釘選訊息</translation></message>
+    <message><source>Show or Hide Member Roster</source><translation>顯示或隱藏成員名單</translation></message>
+    <message><source>Toggle Member Roster</source><translation>切換成員名單顯示</translation></message>
+    <message><source>Toggle Channel Search</source><translation>切換頻道搜尋</translation></message>
+    <message><source>Pure Voice Stage Dual Hero Cards</source><translation>純語音舞台雙操作卡片</translation></message>
+    <message><source>Waiting for Members</source><translation>等待成員加入</translation></message>
+    <message><source>Invite friends to squad up or share screen in HD</source><translation>邀請好友組隊開黑，或開啟高畫質螢幕分享</translation></message>
+    <message><source>&lt; # Back to Text Channel</source><translation>&lt; # 返回文字頻道</translation></message>
+    <message><source>HD Share</source><translation>高畫質分享</translation></message>
+    <message><source>Camera Video</source><translation>攝影機畫面</translation></message>
+    <message><source>Original · High FPS</source><translation>原畫 · 高影格率</translation></message>
+    <message><source>HD Video</source><translation>高畫質視訊</translation></message>
+    <message><source>%1 All Members (%2)</source><translation>%1 所有成員 (%2)</translation></message>
+    <message><source>Voice Channel Chat</source><translation>語音頻道聊天</translation></message>
+    <message><source>Message this voice channel...</source><translation>在此語音頻道傳送訊息…</translation></message>
+    <message><source>Voice Channel and Screen Share Stage Workspace</source><translation>語音頻道與螢幕分享舞台工作區</translation></message>
+    <message><source>Free Mode</source><translation>自由模式</translation></message>
+    <message><source>Share Focus</source><translation>分享優先</translation></message>
+    <message><source>Share Focus Mode</source><translation>分享優先模式</translation></message>
+    <message><source>Grid View Mode</source><translation>格狀檢視模式</translation></message>
+    <message><source>Start or Stop Screen Share</source><translation>開始或停止螢幕分享</translation></message>
+    <message><source>Screen Share Quick Button</source><translation>螢幕分享快捷按鈕</translation></message>
+    <message><source>Show or Hide Voice Channel Text Chat</source><translation>顯示或隱藏語音頻道文字聊天</translation></message>
+    <message><source>Toggle Voice Channel Chat</source><translation>切換語音頻道聊天</translation></message>
+    <message><source>App Audio</source><translation>應用程式音訊</translation></message>
+    <message><source>Stream Receive Volume</source><translation>串流收聽音量</translation></message>
+    <message><source>Voice Stage Member Cards</source><translation>語音舞台成員卡片</translation></message>
+    <message><source>Voice Channel All Members Drawer</source><translation>語音頻道所有成員抽屜</translation></message>
+    <message><source>Return to last viewed text channel (stays connected to voice)</source><translation>返回最近瀏覽的文字頻道（保持語音連線不斷開）</translation></message>
+    <message><source>Return to Last Viewed Text Channel</source><translation>返回最近瀏覽的文字頻道</translation></message>
+    <message><source>Toggle All Active Voice Members Drawer</source><translation>展開或收合目前語音所有成員抽屜</translation></message>
+    <message><source>Collapse Voice Channel Chat</source><translation>收合語音頻道聊天欄</translation></message>
+    <message><source>Close Voice Channel Chat</source><translation>關閉語音頻道聊天</translation></message>
+    <message><source>Dedicated real-time chat for this voice channel — share links without interrupting voice.</source><translation>此語音頻道專屬即時文字聊天 — 分享連結不中斷語音通話。</translation></message>
+    <message><source>Voice Channel Chat Messages</source><translation>語音頻道聊天訊息</translation></message>
+    <message><source>Mouse Button</source><translation>滑鼠按鍵</translation></message>
+    <message><source>Push to Talk</source><translation>按鍵說話</translation></message>
+    <message><source>Settings (Restart pending to switch to Channel Mode)</source><translation>設定（待重新啟動以切換至頻道模式）</translation></message>
+    <message><source>Switch to Channel Mode</source><translation>切換至頻道模式</translation></message>
+    <message><source>Leave the current meeting and restart immediately to switch to Channel Mode?</source><translation>是否離開目前的會議並立即重新啟動以切換至頻道模式？</translation></message>
+    <message><source>Edit Category</source><translation>編輯分類</translation></message>
+    <message><source>Type</source><translation>類型</translation></message>
+    <message><source>🔊 Voice Channel</source><translation>🔊 語音頻道</translation></message>
+    <message><source>📁 Channel Category</source><translation>📁 頻道分類</translation></message>
+    <message><source>Category Name</source><translation>分類名稱</translation></message>
+    <message><source>e.g. Gaming Squad / Announcements</source><translation>例如：遊戲專區 / 公告分區</translation></message>
+    <message><source>Create Category</source><translation>建立分類</translation></message>
+    <message><source>Please enter a category name.</source><translation>請輸入分類名稱。</translation></message>
+    <message><source>Failed to create</source><translation>建立失敗</translation></message>
+    <message><source>Server Display Nickname</source><translation>伺服器內顯示暱稱</translation></message>
+    <message><source>Server Nickname</source><translation>伺服器暱稱</translation></message>
+    <message><source>Enter a nickname for this server</source><translation>輸入此伺服器專屬暱稱</translation></message>
+    <message><source>This nickname only applies in this server. Leave blank and save to restore your default profile nickname.</source><translation>此暱稱僅套用於本伺服器。留空並儲存即可恢復您的預設個人暱稱。</translation></message>
+    <message><source>Failed to save nickname</source><translation>儲存暱稱失敗</translation></message>
+    <message><source>Delete "%1"</source><translation>刪除「%1」</translation></message>
+    <message><source>⚠ Are you sure you want to delete %1? All existing content will be permanently lost and cannot be undone!</source><translation>⚠ 確定要刪除 %1 嗎？所有現有內容將永久遺失且無法復原！</translation></message>
+    <message><source>Enter Server Name</source><translation>輸入伺服器名稱</translation></message>
+    <message><source>Type "%1" to confirm deletion</source><translation>請輸入「%1」以確認刪除</translation></message>
+    <message><source>Delete Server</source><translation>刪除伺服器</translation></message>
+    <message><source>Failed to delete server. Please ensure the server is up to date and try again.</source><translation>刪除伺服器失敗，請確認伺服端已更新並再試一次。</translation></message>
+    <message><source>Untitled Server</source><translation>未命名伺服器</translation></message>
+    <message><source>Private Server</source><translation>私人伺服器</translation></message>
+    <message><source>%1 Online</source><translation>%1 線上</translation></message>
+    <message><source>Text</source><translation>文字</translation></message>
+    <message><source>Category</source><translation>分類</translation></message>
+    <message><source>Limit %1 · %2 kbps</source><translation>上限 %1 人 · %2 kbps</translation></message>
+    <message><source>Unlimited</source><translation>無限制</translation></message>
+    <message><source>Channel category group</source><translation>頻道分類群組</translation></message>
+    <message><source>No channel topic yet</source><translation>尚無頻道主題</translation></message>
+    <message><source>Kick</source><translation>移出</translation></message>
+    <message><source>Roles</source><translation>身分組</translation></message>
+    <message><source>Owner</source><translation>擁有者</translation></message>
+    <message><source>In Voice · %1</source><translation>語音中 · %1</translation></message>
+    <message><source>Online · ID: %1</source><translation>線上 · ID: %1</translation></message>
+    <message><source>Offline · ID: %1</source><translation>離線 · ID: %1</translation></message>
+    <message><source>Roles &amp; Permissions</source><translation>身分組與權限</translation></message>
+    <message><source>Management</source><translation>批次管理</translation></message>
+    <message><source>Channels</source><translation>頻道管理</translation></message>
+    <message><source>User Management</source><translation>使用者管理</translation></message>
+    <message><source>Members</source><translation>成員</translation></message>
+    <message><source>Invites</source><translation>邀請</translation></message>
+    <message><source>Personal Preferences</source><translation>個人偏好設定</translation></message>
+    <message><source>Server Settings Navigation</source><translation>伺服器設定導覽</translation></message>
+    <message><source>Server Overview</source><translation>伺服器概覽</translation></message>
+    <message><source>Server Basic Info</source><translation>伺服器基本資訊</translation></message>
+    <message><source>Server Icon Text</source><translation>伺服器圖示文字</translation></message>
+    <message><source>1–2 characters</source><translation>1–2 個字元</translation></message>
+    <message><source>Server Icon</source><translation>伺服器圖示</translation></message>
+    <message><source>Server Description</source><translation>伺服器簡介</translation></message>
+    <message><source>Briefly describe your server</source><translation>簡短介紹您的伺服器</translation></message>
+    <message><source>Edit Server Info</source><translation>編輯伺服器資訊</translation></message>
+    <message><source>Server Card Gradient Color</source><translation>伺服器卡片漸層色</translation></message>
+    <message><source>Card Color %1</source><translation>卡片顏色 %1</translation></message>
+    <message><source>Server Region &amp; ID</source><translation>伺服器區域與 ID</translation></message>
+    <message><source>Server Region</source><translation>伺服器區域</translation></message>
+    <message><source>South China (Shenzhen)</source><translation>華南（深圳）</translation></message>
+    <message><source>East China (Shanghai)</source><translation>華東（上海）</translation></message>
+    <message><source>North China (Beijing)</source><translation>華北（北京）</translation></message>
+    <message><source>Southwest China (Chengdu)</source><translation>西南（成都）</translation></message>
+    <message><source>Hong Kong, China</source><translation>中國香港</translation></message>
+    <message><source>Singapore</source><translation>新加坡</translation></message>
+    <message><source>Server ID</source><translation>伺服器 ID</translation></message>
+    <message><source>Copy ID</source><translation>複製 ID</translation></message>
+    <message><source>+ Create Category</source><translation>+ 建立分類</translation></message>
+    <message><source>+ Create Channel</source><translation>+ 建立頻道</translation></message>
+    <message><source>Channel Management List</source><translation>頻道管理清單</translation></message>
+    <message><source>Are you sure you want to permanently delete "%1"? This action cannot be undone.</source><translation>確定要永久刪除「%1」嗎？此操作無法復原。</translation></message>
+    <message><source>Confirm Delete</source><translation>確認刪除</translation></message>
+    <message><source>Search Server Members</source><translation>搜尋伺服器成員</translation></message>
+    <message><source>Search members by name or user ID...</source><translation>依名稱或使用者 ID 搜尋成員…</translation></message>
+    <message><source>Server Member Management List</source><translation>伺服器成員管理清單</translation></message>
+    <message><source>Remove from Server</source><translation>移出伺服器</translation></message>
+    <message><source>Are you sure you want to remove "%1" from this server?</source><translation>確定要將「%1」移出此伺服器嗎？</translation></message>
+    <message><source>Confirm Remove</source><translation>確認移除好友？</translation></message>
+    <message><source>Share the invite code below or the 8-digit server ID so friends can join this server directly.</source><translation>分享以下邀請碼或 8 位數伺服器 ID，好友即可直接加入此伺服器。</translation></message>
+    <message><source>Generate New Invite Code</source><translation>產生新邀請碼</translation></message>
+    <message><source>Server Do Not Disturb</source><translation>伺服器免打擾</translation></message>
+    <message><source>Server Do Not Disturb Duration</source><translation>伺服器免打擾時長</translation></message>
+    <message><source>Hide muted channels in channel list</source><translation>在頻道清單中隱藏已靜音頻道</translation></message>
+    <message><source>Leave blank to use your default nickname</source><translation>留空以使用您的預設暱稱</translation></message>
+    <message><source>Save Nickname</source><translation>儲存暱稱</translation></message>
+    <message><source>No description yet</source><translation>尚無簡介</translation></message>
+    <message><source>Server name cannot be empty.</source><translation>伺服器名稱不得為空。</translation></message>
+    <message><source>Failed to update server info. Please ensure the server is up to date.</source><translation>更新伺服器資訊失敗，請確認伺服端已更新。</translation></message>
+    <message><source>Failed to save card color. Please ensure the server is up to date.</source><translation>儲存卡片顏色失敗，請確認伺服端已更新。</translation></message>
+    <message><source>Failed to save server region. Please ensure the server is up to date.</source><translation>儲存伺服器區域失敗，請確認伺服端已更新。</translation></message>
+    <message><source>Basic Settings</source><translation>基本設定</translation></message>
+    <message><source>Your password was changed. Please sign in again.</source><translation>您的密碼已變更，請重新登入。</translation></message>
+    <message><source>Incorrect channel password.</source><translation>頻道密碼錯誤。</translation></message>
+    <message><source>Collapse Category</source><translation>收合分組</translation></message>
+    <message><source>Expand Category</source><translation>展開分組</translation></message>
+    <message><source>Expand All Categories</source><translation>展開所有分組</translation></message>
+    <message><source>Role Permissions</source><translation>角色權限</translation></message>
+    <message><source>Copy Category ID</source><translation>複製分組 ID</translation></message>
+    <message><source>Delete Category</source><translation>刪除分組</translation></message>
+    <message><source>Are you sure you want to delete category "%1"? Channels inside it will be kept at top level.</source><translation>確定要刪除分組「%1」嗎？該分組內的頻道將會保留在頂層。</translation></message>
+    <message><source>Channel Password (Optional)</source><translation>頻道密碼（選填）</translation></message>
+    <message><source>Channel Password</source><translation>頻道密碼</translation></message>
+    <message><source>Leave blank for an unlocked channel</source><translation>留空則不上鎖</translation></message>
+    <message><source>Edit Category · %1</source><translation>編輯分組 · %1</translation></message>
+    <message><source>Edit Channel · %1</source><translation>編輯頻道 · %1</translation></message>
+    <message><source>General Settings</source><translation>一般設定</translation></message>
+    <message><source>Channel Settings Navigation</source><translation>頻道設定導覽</translation></message>
+    <message><source>Collapse Category by Default</source><translation>預設收合分組</translation></message>
+    <message><source>When enabled, this category will be collapsed by default for newly joined server members.</source><translation>開啟此開關後，對新加入伺服器的成員預設收合此分組。</translation></message>
+    <message><source>Add a topic or notice for this channel (optional)</source><translation>填寫頻道主題或公告（選填）</translation></message>
+    <message><source>User Limit</source><translation>人數上限</translation></message>
+    <message><source>0 means unlimited participants</source><translation>0 表示不限人數</translation></message>
+    <message><source>Lock Channel</source><translation>頻道上鎖</translation></message>
+    <message><source>When enabled, regular members must enter a password to enter this channel. The server creator and administrators can enter directly without a password.</source><translation>開啟後，一般成員進入此頻道需輸入密碼，伺服器建立人與管理員無需密碼即可直接進入。</translation></message>
+    <message><source>Show</source><translation>顯示</translation></message>
+    <message><source>Show or hide channel password</source><translation>顯示或隱藏頻道密碼</translation></message>
+    <message><source>Locked — leave blank to keep current password</source><translation>已上鎖，留空保持原密碼不變</translation></message>
+    <message><source>Enter a password to lock this channel</source><translation>請輸入用於上鎖的頻道密碼</translation></message>
+    <message><source>Please enter a password before locking this channel.</source><translation>開啟頻道上鎖前請先輸入頻道密碼。</translation></message>
+    <message><source>Add Role or Member  +</source><translation>新增角色或成員  +</translation></message>
+    <message><source>Add Role or Member</source><translation>新增角色或成員</translation></message>
+    <message><source>Permission Targets List</source><translation>權限對象清單</translation></message>
+    <message><source>Channel Permission Overrides List</source><translation>頻道權限覆寫清單</translation></message>
+    <message><source>@everyone</source><translation>@全體成員</translation></message>
+    <message><source>Deny</source><translation>禁止</translation></message>
+    <message><source>Inherit</source><translation>繼承</translation></message>
+    <message><source>General Permissions</source><translation>通用權限</translation></message>
+    <message><source>Create Invite</source><translation>建立邀請</translation></message>
+    <message><source>Members with this permission can create invite links.</source><translation>擁有此權限的成員可以建立邀請連結。</translation></message>
+    <message><source>Channel Management</source><translation>頻道管理</translation></message>
+    <message><source>Members with this permission can create new channels and edit or delete existing channels (and categories).</source><translation>擁有此權限的成員可以建立新頻道，以及編輯或刪除現有頻道（與分組）。</translation></message>
+    <message><source>Manage Permissions</source><translation>管理權限</translation></message>
+    <message><source>Members with this permission can modify channel permissions.</source><translation>擁有此權限的成員可以變更頻道的權限。</translation></message>
+    <message><source>Category Visible</source><translation>分組可見</translation></message>
+    <message><source>Channel Visible</source><translation>頻道可見</translation></message>
+    <message><source>Members with this permission can see this category.</source><translation>擁有此權限的成員可以看見該分組。</translation></message>
+    <message><source>Members with this permission can see this channel.</source><translation>擁有此權限的成員可以看見該頻道。</translation></message>
+    <message><source>Text Permissions</source><translation>文字權限</translation></message>
+    <message><source>Send Messages &amp; Posts</source><translation>發佈訊息與貼文</translation></message>
+    <message><source>Members with this permission can send messages in text channels and publish posts.</source><translation>擁有此權限的成員可以在文字頻道中發佈訊息，也可以在貼文頻道中發佈貼文。</translation></message>
+    <message><source>Manage Content</source><translation>內容管理</translation></message>
+    <message><source>Members with this permission can manage content sent by other members in text channels.</source><translation>擁有此權限的成員可以在文字頻道與貼文頻道中管理其他成員所發出的內容。</translation></message>
+    <message><source>Upload Files</source><translation>上傳檔案</translation></message>
+    <message><source>Members with this permission can upload files (including images).</source><translation>擁有此權限的成員可以上傳檔案（包含圖片）。</translation></message>
+    <message><source>Mention @everyone, @online and All Roles</source><translation>提及@全體成員、@線上成員與所有角色</translation></message>
+    <message><source>Members with this permission can mention @everyone or @online to notify all members in this channel.</source><translation>擁有此權限的成員可以使用@全體成員、@線上成員提及該頻道中的所有成員，此權限可繞過&quot;允許任何人@提及此角色&quot;限制。</translation></message>
+    <message><source>Add Reactions</source><translation>新增回應</translation></message>
+    <message><source>Members with this permission can add emoji reactions to messages.</source><translation>擁有此權限的成員可以對訊息新增表情回應。</translation></message>
+    <message><source>Reply to Posts</source><translation>回覆貼文</translation></message>
+    <message><source>Members with this permission can reply to posts in post channels.</source><translation>擁有此權限的成員可以在貼文頻道內回覆貼文。</translation></message>
+    <message><source>Voice Permissions</source><translation>語音權限</translation></message>
+    <message><source>Voice Connect</source><translation>語音連線</translation></message>
+    <message><source>Members with this permission can connect to voice channels.</source><translation>擁有此權限的成員可以連線到語音頻道。</translation></message>
+    <message><source>Passive Voice Connect</source><translation>被動連線語音頻道</translation></message>
+    <message><source>Members without Voice Connect permission can still be invited or moved into a voice channel.</source><translation>擁有此權限的成員在沒有語音連線權限時，仍可被邀請或被移動進入語音頻道。</translation></message>
+    <message><source>Speak</source><translation>說話</translation></message>
+    <message><source>Members with this permission can speak in voice channels.</source><translation>擁有此權限的成員可以在語音頻道中說話。</translation></message>
+    <message><source>Play Soundtrack</source><translation>播放伴奏</translation></message>
+    <message><source>Members with this permission can play music accompaniment in voice channels.</source><translation>擁有此權限的成員可在語音頻道中播放音樂伴奏。</translation></message>
+    <message><source>Voice Management</source><translation>語音管理</translation></message>
+    <message><source>Members with this permission can adjust speaking mode, move members between channels, and kick members from voice.</source><translation>擁有此權限的成員可修改頻道發言模式、管理成員上麥、將成員轉移至其他頻道與移出頻道。</translation></message>
+    <message><source>Server Deafen</source><translation>伺服器靜音</translation></message>
+    <message><source>Members with this permission can restrict other members from hearing voice audio in the server.</source><translation>擁有此權限的成員可以限制其他成員在伺服器中的語音接收。</translation></message>
+    <message><source>Server Mute</source><translation>伺服器閉麥</translation></message>
+    <message><source>Members with this permission can restrict other members from speaking or playing audio in voice channels.</source><translation>擁有此權限的成員可以限制其他成員在語音頻道中發言與播放音樂伴奏。</translation></message>
+    <message><source>Use Voice Activity</source><translation>使用自由麥</translation></message>
+    <message><source>Members without this permission must use Push-to-Talk in this channel.</source><translation>沒有此權限的成員，必須在頻道內使用按鍵說話。</translation></message>
+    <message><source>Members with this permission can share their screen with others in the channel.</source><translation>擁有此權限的成員可在頻道中向他人分享自己的螢幕。</translation></message>
+    <message><source>Start Recording</source><translation>開啟錄音</translation></message>
+    <message><source>Members with this permission can start recording in the channel.</source><translation>擁有此權限的成員可在頻道中開啟錄音。</translation></message>
+    <message><source>Start Team Up</source><translation>發起組隊</translation></message>
+    <message><source>Members with this permission can start team-up sessions in the channel.</source><translation>擁有此權限的成員可在頻道中使用組隊工具發起組隊。</translation></message>
+    <message><source>Permissions synced</source><translation>權限已同步</translation></message>
+    <message><source>Failed to save permissions</source><translation>儲存權限失敗</translation></message>
+    <message><source>Role · %1</source><translation>角色 · %1</translation></message>
+    <message><source>Member · %1</source><translation>成員 · %1</translation></message>
+    <message><source>All roles and members already added</source><translation>所有角色與成員均已新增</translation></message>
+    <message><source>Enter Locked Channel</source><translation>進入上鎖頻道</translation></message>
+    <message><source>Channel "%1" is locked. Enter the channel password to join:</source><translation>頻道「%1」已上鎖，請輸入頻道密碼：</translation></message>
+    <message><source>Enter channel password</source><translation>請輸入頻道密碼</translation></message>
+    <message><source>Please enter the channel password.</source><translation>請輸入頻道密碼。</translation></message>
+    <message><source>Join Channel</source><translation>進入頻道</translation></message>
+    <message>
+        <source>Animated Sticker</source>
+        <translation>動態貼圖</translation>
+    </message>
+    <message>
+        <source>Animated Stickers</source>
+        <translation>動態貼圖</translation>
+    </message>
+    <message>
+        <source>Audio &amp; Device Settings...</source>
+        <translation>音訊與裝置設定...</translation>
+    </message>
+    <message>
+        <source>Avatar</source>
+        <translation>頭像</translation>
+    </message>
+    <message>
+        <source>Avatar reset to default.</source>
+        <translation>頭像已恢復預設。</translation>
+    </message>
+    <message>
+        <source>Avatar updated.</source>
+        <translation>頭像已更新。</translation>
+    </message>
+    <message>
+        <source>Celebrate</source>
+        <translation>慶祝</translation>
+    </message>
+    <message>
+        <source>Change Avatar...</source>
+        <translation>更換頭像...</translation>
+    </message>
+    <message>
+        <source>Cheer Fist</source>
+        <translation>加油拳</translation>
+    </message>
+    <message>
+        <source>Choose Avatar Image</source>
+        <translation>選擇頭像圖片</translation>
+    </message>
+    <message>
+        <source>Choose Image to Send</source>
+        <translation>選擇要傳送的圖片</translation>
+    </message>
+    <message>
+        <source>Copy Image</source>
+        <translation>複製圖片</translation>
+    </message>
+    <message>
+        <source>Deafen Audio (also mutes microphone; right-click to select output device)</source>
+        <translation>關閉聽筒（同時閉麥；右鍵選擇輸出裝置）</translation>
+    </message>
+    <message>
+        <source>Default Device (System Default)</source>
+        <translation>預設裝置（系統預設）</translation>
+    </message>
+    <message>
+        <source>Emoji</source>
+        <translation>一般表情</translation>
+    </message>
+    <message>
+        <source>Emoji &amp; Animated Stickers</source>
+        <translation>表情與動態貼圖</translation>
+    </message>
+    <message>
+        <source>Emoji and Animated Stickers Popover</source>
+        <translation>表情與動態貼圖彈層</translation>
+    </message>
+    <message>
+        <source>Failed to load image</source>
+        <translation>圖片載入失敗</translation>
+    </message>
+    <message>
+        <source>Failed to read the selected image file.</source>
+        <translation>無法讀取所選圖片檔案。</translation>
+    </message>
+    <message>
+        <source>Failed to reset avatar.</source>
+        <translation>恢復預設頭像失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to save avatar.</source>
+        <translation>儲存頭像失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to upload avatar.</source>
+        <translation>上傳頭像失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to upload image.</source>
+        <translation>上傳圖片失敗。</translation>
+    </message>
+    <message>
+        <source>Heart Pulse</source>
+        <translation>比心</translation>
+    </message>
+    <message>
+        <source>Image data is empty.</source>
+        <translation>圖片資料為空。</translation>
+    </message>
+    <message>
+        <source>Image exceeds the 4 MB upload limit.</source>
+        <translation>圖片超過 4 MB 上傳限制。</translation>
+    </message>
+    <message>
+        <source>Image from %1</source>
+        <translation>來自 %1 的圖片</translation>
+    </message>
+    <message>
+        <source>Images (*.png *.jpg *.jpeg *.webp)</source>
+        <translation>圖片檔案 (*.png *.jpg *.jpeg *.webp)</translation>
+    </message>
+    <message>
+        <source>Input Device (Microphone)</source>
+        <translation>輸入裝置（麥克風）</translation>
+    </message>
+    <message>
+        <source>Laughing Tears</source>
+        <translation>笑哭</translation>
+    </message>
+    <message>
+        <source>Loading image...</source>
+        <translation>正在載入圖片...</translation>
+    </message>
+    <message>
+        <source>Media response exceeds size limit.</source>
+        <translation>媒體回應超出大小限制。</translation>
+    </message>
+    <message>
+        <source>Mute / Unmute Microphone (right-click to select input device)</source>
+        <translation>開麥 / 閉麥（右鍵選擇輸入裝置）</translation>
+    </message>
+    <message>
+        <source>On Fire</source>
+        <translation>燃起來了</translation>
+    </message>
+    <message>
+        <source>Output Device (Speaker)</source>
+        <translation>輸出裝置（揚聲器）</translation>
+    </message>
+    <message>
+        <source>PNG Image (*.png);;JPEG Image (*.jpg)</source>
+        <translation>PNG 圖片 (*.png);;JPEG 圖片 (*.jpg)</translation>
+    </message>
+    <message>
+        <source>Peeking</source>
+        <translation>暗中觀察</translation>
+    </message>
+    <message>
+        <source>Reset Avatar</source>
+        <translation>恢復預設</translation>
+    </message>
+    <message>
+        <source>Resetting avatar...</source>
+        <translation>正在恢復預設頭像...</translation>
+    </message>
+    <message>
+        <source>Send Image</source>
+        <translation>傳送圖片</translation>
+    </message>
+    <message>
+        <source>Send Image (or paste / drop image)</source>
+        <translation>傳送圖片（支援貼上或拖曳圖片）</translation>
+    </message>
+    <message>
+        <source>Slacking Off</source>
+        <translation>摸魚</translation>
+    </message>
+    <message>
+        <source>Supports PNG / JPG / WebP (automatically cropped to 256×256)</source>
+        <translation>支援 PNG / JPG / WebP（自動置中裁剪為 256×256）</translation>
+    </message>
+    <message>
+        <source>The media URL is not valid for the configured server.</source>
+        <translation>媒體網址不屬於目前設定的伺服器。</translation>
+    </message>
+    <message>
+        <source>The token refresh response contains invalid data.</source>
+        <translation>權杖重新整理回應包含無效資料。</translation>
+    </message>
+    <message>
+        <source>Uploading avatar...</source>
+        <translation>正在上傳頭像...</translation>
+    </message>
+    <message>
+        <source>Victory GG</source>
+        <translation>穩了</translation>
+    </message>
+    <message>
+        <source>You must be signed in with a standard account to change the password.</source>
+        <translation>請使用正式帳號登入後再修改密碼。</translation>
+    </message>
+    <message>
+        <source>[Image]</source>
+        <translation>[圖片]</translation>
+    </message>
+    <message>
+        <source>-- Enter user ID or account manually --</source>
+        <translation>-- 手動輸入使用者ID或帳號 --</translation>
+    </message>
+    <message>
+        <source>1–2 chars</source>
+        <translation>1–2 個字元</translation>
+    </message>
+    <message>
+        <source>Add New Role</source>
+        <translation>新增角色</translation>
+    </message>
+    <message>
+        <source>Add Role +</source>
+        <translation>新增角色 +</translation>
+    </message>
+    <message>
+        <source>Add User</source>
+        <translation>新增使用者</translation>
+    </message>
+    <message>
+        <source>Add User to Blacklist</source>
+        <translation>將使用者加入黑名單</translation>
+    </message>
+    <message>
+        <source>Add to Blacklist</source>
+        <translation>加入黑名單</translation>
+    </message>
+    <message>
+        <source>Add to Server Blacklist</source>
+        <translation>加入伺服器黑名單</translation>
+    </message>
+    <message>
+        <source>Add to Server Blacklist...</source>
+        <translation>加入伺服器黑名單...</translation>
+    </message>
+    <message>
+        <source>Administrator</source>
+        <translation>管理員</translation>
+    </message>
+    <message>
+        <source>Allow "%1" to rejoin this server again?</source>
+        <translation>確定將「%1」移出黑名單，允許其重新加入此伺服器嗎？</translation>
+    </message>
+    <message>
+        <source>Allow anyone to @mention this role</source>
+        <translation>允許任何人@提及此角色</translation>
+    </message>
+    <message>
+        <source>Are you sure you want to blacklist "%1"? They will be removed from this server and blocked from rejoining.</source>
+        <translation>確定將「%1」加入伺服器黑名單嗎？該成員將被移出伺服器且無法再次加入。</translation>
+    </message>
+    <message>
+        <source>Are you sure you want to permanently delete role "%1"? Members holding this role will lose its permissions.</source>
+        <translation>確定永久刪除角色「%1」嗎？擁有該角色的成員將失去其對應權限。</translation>
+    </message>
+    <message>
+        <source>Blacklist</source>
+        <translation>黑名單</translation>
+    </message>
+    <message>
+        <source>By %1</source>
+        <translation>操作者：%1</translation>
+    </message>
+    <message>
+        <source>Channel Invite Link</source>
+        <translation>頻道邀請連結</translation>
+    </message>
+    <message>
+        <source>Copy Invite Link</source>
+        <translation>複製邀請連結</translation>
+    </message>
+    <message>
+        <source>Delete Role</source>
+        <translation>刪除角色權限</translation>
+    </message>
+    <message>
+        <source>Display Settings</source>
+        <translation>顯示設定</translation>
+    </message>
+    <message>
+        <source>Display role members separately from online members</source>
+        <translation>將該角色成員與一般線上成員分開顯示</translation>
+    </message>
+    <message>
+        <source>Enter user ID or account to blacklist</source>
+        <translation>輸入要封鎖的使用者ID或帳號</translation>
+    </message>
+    <message>
+        <source>Failed to add user to blacklist.</source>
+        <translation>加入黑名單失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to delete role.</source>
+        <translation>刪除角色失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to load server blacklist.</source>
+        <translation>載入伺服器黑名單失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to remove user from blacklist.</source>
+        <translation>解除黑名單失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to reset server icon.</source>
+        <translation>還原文字圖示失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to save role permissions.</source>
+        <translation>儲存角色權限失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to save server icon.</source>
+        <translation>儲存伺服器圖示失敗。</translation>
+    </message>
+    <message>
+        <source>Failed to upload server icon.</source>
+        <translation>上傳伺服器圖示失敗。</translation>
+    </message>
+    <message>
+        <source>Invite Friends to #%1</source>
+        <translation>邀請好友加入#%1</translation>
+    </message>
+    <message>
+        <source>Invite Friends to %1</source>
+        <translation>邀請好友加入 %1</translation>
+    </message>
+    <message>
+        <source>Invited</source>
+        <translation>已邀請</translation>
+    </message>
+    <message>
+        <source>Join my live squad in #%1! %2</source>
+        <translation>快來 #%1 一起即時組隊！%2</translation>
+    </message>
+    <message>
+        <source>Launch</source>
+        <translation>發起</translation>
+    </message>
+    <message>
+        <source>Live squad invite for %1: %2</source>
+        <translation>發起 %1 即時組隊邀請：%2</translation>
+    </message>
+    <message>
+        <source>Manage Roles &amp; Permissions</source>
+        <translation>管理角色權限</translation>
+    </message>
+    <message>
+        <source>Manage Text Channels</source>
+        <translation>管理文字頻道</translation>
+    </message>
+    <message>
+        <source>Manage Voice Channels</source>
+        <translation>管理語音頻道</translation>
+    </message>
+    <message>
+        <source>Members with this permission can browse channels in the server.</source>
+        <translation>擁有此權限的成員可以瀏覽伺服器中的頻道。</translation>
+    </message>
+    <message>
+        <source>Members with this permission can create, edit, and delete text channels and categories.</source>
+        <translation>擁有此權限的成員可以建立、編輯和刪除文字頻道及分組。</translation>
+    </message>
+    <message>
+        <source>Members with this permission can create, edit, and delete voice channels and adjust limits/bitrates.</source>
+        <translation>擁有此權限的成員可以建立、編輯和刪除語音頻道，並調整人數上限與位元率。</translation>
+    </message>
+    <message>
+        <source>Members with this permission can manage roles and channel permission overwrites.</source>
+        <translation>擁有此權限的成員可以管理伺服器角色以及頻道權限覆寫。</translation>
+    </message>
+    <message>
+        <source>Members with this permission can start team-up sessions in channels.</source>
+        <translation>擁有此權限的成員可以在頻道中發起即時組隊。</translation>
+    </message>
+    <message>
+        <source>Members with this permission have full server access and bypass channel-specific permission restrictions. High-risk permission.</source>
+        <translation>擁有此權限的成員將獲得伺服器的全部管理權限，並繞過頻道權限限制。屬於高危權限，請謹慎授予。</translation>
+    </message>
+    <message>
+        <source>New Role</source>
+        <translation>新角色</translation>
+    </message>
+    <message>
+        <source>No users in the blacklist</source>
+        <translation>沒有使用者被加入黑名單</translation>
+    </message>
+    <message>
+        <source>Nobody has been blacklisted, which is a good thing. Yet in a way, maybe not entirely.
+When needed, don't hesitate to take action.</source>
+        <translation>沒有任何人被加入黑名單，這是好事。但某種意義上來說，又沒有那麼好。
+有需要的話，請不要手軟。</translation>
+    </message>
+    <message>
+        <source>Note: Members with "Mention @everyone, @online and All Roles" can always mention this role.</source>
+        <translation>請注意：擁有「提及@全體成員、@線上成員和所有角色」權限的成員，可以無視本限制。</translation>
+    </message>
+    <message>
+        <source>Optional reason visible to server admins</source>
+        <translation>選填，僅伺服器管理員可見</translation>
+    </message>
+    <message>
+        <source>Please select a member or enter a user ID / account.</source>
+        <translation>請選擇成員或輸入使用者ID / 帳號。</translation>
+    </message>
+    <message>
+        <source>Reason (Optional)</source>
+        <translation>原因（選填）</translation>
+    </message>
+    <message>
+        <source>Reason: %1</source>
+        <translation>原因：%1</translation>
+    </message>
+    <message>
+        <source>Regenerate Invite Link</source>
+        <translation>重新產生邀請連結</translation>
+    </message>
+    <message>
+        <source>Remove Ban</source>
+        <translation>解除黑名單</translation>
+    </message>
+    <message>
+        <source>Remove from Blacklist</source>
+        <translation>解除黑名單</translation>
+    </message>
+    <message>
+        <source>Reset Server Icon to Text</source>
+        <translation>還原伺服器文字圖示</translation>
+    </message>
+    <message>
+        <source>Role Color</source>
+        <translation>角色顏色</translation>
+    </message>
+    <message>
+        <source>Role Color %1</source>
+        <translation>角色顏色 %1</translation>
+    </message>
+    <message>
+        <source>Role Description</source>
+        <translation>角色描述</translation>
+    </message>
+    <message>
+        <source>Role Name</source>
+        <translation>角色名稱</translation>
+    </message>
+    <message>
+        <source>Role Permissions Switch List</source>
+        <translation>角色權限開關清單</translation>
+    </message>
+    <message>
+        <source>Role name cannot be empty.</source>
+        <translation>角色名稱不可為空。</translation>
+    </message>
+    <message>
+        <source>Roles higher in the list take priority. A member's name uses the color of their highest role.</source>
+        <translation>角色清單中，排列靠上的角色等級越高，可決定權限順序。使用者會預設使用所擁有的最高等級角色的顏色。</translation>
+    </message>
+    <message>
+        <source>Save Role Changes</source>
+        <translation>儲存角色變更</translation>
+    </message>
+    <message>
+        <source>Search Blacklisted Users</source>
+        <translation>搜尋黑名單使用者</translation>
+    </message>
+    <message>
+        <source>Search by username, account or user ID</source>
+        <translation>依使用者名稱、帳號或使用者ID進行搜尋</translation>
+    </message>
+    <message>
+        <source>Select Server Icon Image</source>
+        <translation>選擇伺服器圖示圖片</translation>
+    </message>
+    <message>
+        <source>Select Server Member (Optional)</source>
+        <translation>選擇伺服器成員（選填）</translation>
+    </message>
+    <message>
+        <source>Send your squad invite to the server channel</source>
+        <translation>向伺服器頻道傳送你的組隊邀請</translation>
+    </message>
+    <message>
+        <source>Server Blacklist</source>
+        <translation>伺服器黑名單</translation>
+    </message>
+    <message>
+        <source>Server Icon (Optional)</source>
+        <translation>伺服器圖示（選填）</translation>
+    </message>
+    <message>
+        <source>Server Roles List</source>
+        <translation>伺服器角色清單</translation>
+    </message>
+    <message>
+        <source>Share this link so friends can click to join your channel</source>
+        <translation>分享此連結，好友點擊即可加入你的頻道</translation>
+    </message>
+    <message>
+        <source>Show Invite QR Code</source>
+        <translation>檢視邀請 QR 碼</translation>
+    </message>
+    <message>
+        <source>Shown on member profile cards when hovering over the role</source>
+        <translation>角色描述會顯示在伺服器成員的個人卡片中，伺服器內所有成員皆可見</translation>
+    </message>
+    <message>
+        <source>Start Live Squad Invite</source>
+        <translation>發起即時組隊</translation>
+    </message>
+    <message>
+        <source>Up to 100 roles allowed, %1 configured</source>
+        <translation>目前可設定 100 個角色，已設定 %1 個角色</translation>
+    </message>
+    <message>
+        <source>Upload Image...</source>
+        <translation>上傳圖片...</translation>
+    </message>
+    <message>
+        <source>Upload Server Icon Image</source>
+        <translation>上傳伺服器圖示圖片</translation>
+    </message>
+    <message>
+        <source>Use Text</source>
+        <translation>還原文字</translation>
+    </message>
+    <message>
+        <source>User ID or Account</source>
+        <translation>使用者ID或帳號</translation>
+    </message>
+    <message>
+        <source>View Channels</source>
+        <translation>檢視頻道</translation>
+    </message>
+    <message>
+        <source>Your invite link will expire in %1d %2h %3m.</source>
+        <translation>你的邀請連結將在%1天%2小時%3分鐘後過期。</translation>
+    </message>
 </context>
 <context>
     <name>MeetingUI::InkColorPicker</name>

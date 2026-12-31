@@ -1912,7 +1912,7 @@ void CopilotSettingsPage::buildUi() {
 	connect(_copilotProfileSelector, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated),
 		this, &CopilotSettingsPage::onCopilotProfileSelected);
 	connect(_copilotNewProfileBtn, &QPushButton::clicked, this, [this] {
-		createNewCopilotProfile(false);
+		changeCopilotProfile({});
 	});
 	connect(_copilotProfileMoreBtn, &QToolButton::clicked, this, &CopilotSettingsPage::showCopilotProfileMenu);
 	connect(_copilotProfileName, &QLineEdit::editingFinished, this, [this, commitLive] {
@@ -2891,50 +2891,52 @@ void CopilotSettingsPage::onCopilotProfileSelected(int) {
 	if (_updatingUi || !_copilotProfileSelector) {
 		return;
 	}
-	auto &coord = copilotCoordinator();
 	const QString targetId = _copilotProfileSelector->currentData().toString().trimmed();
-	if (targetId.isEmpty() || targetId == coord.activeProfileId()) {
+	if (targetId.isEmpty() || targetId == copilotCoordinator().activeProfileId()) {
 		return;
 	}
-	const bool oldUpdating = _updatingUi;
-	_updatingUi = true;
-	commitCopilotProfile(false);
-	clearCopilotKeyEditor();
-	const bool switched = coord.switchProfile(targetId);
-	_updatingUi = oldUpdating;
-	if (switched) {
-		_copilotLastModelFetchBaseUrl.clear();
-		if (_copilotModelCombo) {
-			const bool prev = _updatingUi;
-			_updatingUi = true;
-			const QSignalBlocker b(_copilotModelCombo);
-			_copilotModelCombo->clear();
-			_updatingUi = prev;
-		}
-		resetCopilotTestStatus();
-		resetCopilotModelHint();
-		syncControls();
-		maybeAutoRefreshModels();
-	}
+	changeCopilotProfile(targetId);
 }
 
-void CopilotSettingsPage::createNewCopilotProfile(bool duplicateCurrent) {
-	if (_updatingUi) {
+void CopilotSettingsPage::changeCopilotProfile(const QString &targetId, bool duplicateCurrent) {
+	if (_updatingUi || !_controlsSynced) {
 		return;
 	}
-	auto &coord = copilotCoordinator();
-	const bool oldUpdating = _updatingUi;
+	const QPointer<CopilotSettingsPage> self(this);
+	const QPointer<OpenMeeting::AgentCoordinator> coord(&copilotCoordinator());
+	// The multiline edits have no editingFinished signal. Save the chat form
+	// without the key editors before switching or taking the copy template.
+	const auto current = collectCopilotProfileFromUi();
 	_updatingUi = true;
-	commitCopilotProfile(false);
-	clearCopilotKeyEditor();
-	const OpenMeeting::AgentProfile currentProfile = coord.profile();
-	const QString newName = duplicateCurrent
-		? QCoreApplication::translate("MeetingUI", "%1 (Copy)").arg(
-			currentProfile.name.trimmed().isEmpty() ? currentProfile.id : currentProfile.name.trimmed())
-		: QString();
-	coord.createProfile(newName, duplicateCurrent ? &currentProfile : nullptr);
-	_updatingUi = oldUpdating;
+	coord->setProfile(current);
+	if (!self) return;
+	if (!coord || coord.data() != &copilotCoordinator()) {
+		_updatingUi = false;
+		return;
+	}
+	const bool creating = targetId.isEmpty();
+	QString selectedId;
+	if (coord->activeProfileId() == current.id) {
+		if (creating) {
+			const QString newName = duplicateCurrent
+				? QCoreApplication::translate("MeetingUI", "%1 (Copy)").arg(current.name)
+				: QString();
+			selectedId = coord->createProfile(newName, duplicateCurrent ? &current : nullptr);
+		} else if (coord->switchProfile(targetId)) {
+			selectedId = targetId;
+		}
+	}
+	if (!self) return;
+	_updatingUi = false;
+	if (!coord || coord.data() != &copilotCoordinator()) return;
+	if (coord->activeProfileId() == current.id) {
+		// A stale selector can name a removed profile. Restore only the
+		// selection so the original draft and unsaved key remain editable.
+		refreshCopilotProfileSelectors();
+		return;
+	}
 
+	clearCopilotKeyEditor();
 	_copilotLastModelFetchBaseUrl.clear();
 	if (_copilotModelCombo) {
 		const bool prev = _updatingUi;
@@ -2946,7 +2948,10 @@ void CopilotSettingsPage::createNewCopilotProfile(bool duplicateCurrent) {
 	resetCopilotTestStatus();
 	resetCopilotModelHint();
 	syncControls();
-	if (_copilotProfileName) {
+	if (!self || !coord || coord->activeProfileId() != selectedId) return;
+	if (!creating) {
+		maybeAutoRefreshModels();
+	} else if (_copilotProfileName) {
 		_copilotProfileName->setFocus();
 		_copilotProfileName->selectAll();
 	}
@@ -3046,7 +3051,7 @@ void CopilotSettingsPage::showCopilotProfileMenu() {
 		if (!self) {
 			return;
 		}
-		self->createNewCopilotProfile(true);
+		self->changeCopilotProfile({}, true);
 	});
 
 	const bool canDelete = copilotCoordinator().profiles().size() > 1;

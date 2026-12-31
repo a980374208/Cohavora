@@ -121,6 +121,7 @@ signals:
 	void languageChanged();
 	void diagnosticConsoleRequested();
 	void installerStarted();
+	void restartApplicationRequested();
 
 protected:
 	bool event(QEvent *event) override;
@@ -151,6 +152,7 @@ private:
 	void syncMinimumDialogSize();
 	void bindTranslatedText(QWidget *widget, const char *key);
 	void bindCardTitle(QFrame *card, const char *key);
+	void refreshEncoderCapabilitiesIfVisible();
 	void applyVideoEncoderCapabilities(const livekit::VideoEncoderCapabilities &capabilities);
 	void syncVideoCodecChoices(const QString &cameraCodec, const QString &screenShareCodec);
 	void updateScreenShareResolutionCeilingUi();
@@ -160,6 +162,7 @@ private:
 	QWidget *buildSecurityPage();
 	QWidget *buildCopilotPage();
 	QWidget *buildAboutPage();
+	void syncWorkspaceModeControls();
 	void syncUpdateControls();
 	void syncThemeControls();
 	void handleDroppedThemeFile(const QString &filePath);
@@ -195,7 +198,7 @@ private:
 	void installAudioDenoiseSchemaEventFilters();
 	void openVideoEffectsDialog();
 	void updateVideoEffectsSummaryUi();
-	void commitPreferences();
+	void commitPreferences(bool screenShareResolutionChosen = false);
 	void emitCameraSelection();
 	void requestPreviewIfVisible();
 	[[nodiscard]] bool hasActiveOwnedModalOrPopup() const;
@@ -232,6 +235,12 @@ private:
 	bool _retranslating = false;
 
 	QComboBox *_visualEffectCombo = nullptr;
+	QLabel *_workspaceModeDescLabel = nullptr;
+	QPushButton *_workspaceMeetingModeBtn = nullptr;
+	QPushButton *_workspaceChannelModeBtn = nullptr;
+	QFrame *_workspaceModeRestartBanner = nullptr;
+	QLabel *_workspaceModeRestartLabel = nullptr;
+	QPushButton *_workspaceModeRestartBtn = nullptr;
 	ThemeGalleryModel *_themeGalleryModel = nullptr;
 	QListView *_themeGalleryView = nullptr;
 	QFrame *_crashFallbackBanner = nullptr;
@@ -262,6 +271,7 @@ private:
 	QLabel *_panelOpacityLabel = nullptr;
 	QSlider *_panelOpacitySlider = nullptr;
 	QLabel *_panelOpacityValueLabel = nullptr;
+	QTimer *_capabilityTimer = nullptr;
 	QTimer *_panelOpacityPersistTimer = nullptr;
 	QLabel *_customThemeStatusLabel = nullptr;
 	QComboBox *_languageCombo = nullptr;
@@ -300,6 +310,7 @@ private:
 	QComboBox *_screenShareFpsCombo = nullptr;
 	QComboBox *_receiveResolutionMatchCombo = nullptr;
 	QCheckBox *_videoCamera = nullptr;
+	QCheckBox *_showChannelCameraBtn = nullptr;
 	QCheckBox *_highDefinition = nullptr;
 	QCheckBox *_mirrorEnabled = nullptr;
 	QRadioButton *_localMirror = nullptr;
